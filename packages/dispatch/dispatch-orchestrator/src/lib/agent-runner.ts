@@ -1,5 +1,7 @@
+import type { ChildProcess } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { DispatchUnit, PartialBinding } from '@adhd/dispatch-base-spec';
 
 // ---------------------------------------------------------------------------
@@ -200,6 +202,18 @@ export interface McpCallToolResult {
 }
 
 /**
+ * How an agent-mcp child ended: reported by the client's `onExit` hook and carried on
+ * {@link AgentMcpUnavailableError} (backlog 1938474d). `exitCode` is `null` when the child was
+ * killed by a signal (then `signal` names it) or when the client cannot observe it; `stderrTail`
+ * is the bounded tail of the child's stderr, `''` when none was captured.
+ */
+export interface ChildExitInfo {
+  exitCode: number | null;
+  signal: string | null;
+  stderrTail: string;
+}
+
+/**
  * The minimal slice of `@modelcontextprotocol/sdk`'s `Client` that
  * `AgentMcpRunner` depends on. Declared locally (rather than depending on the
  * SDK's own `Client` type directly) so tests can inject a fake implementation
@@ -226,6 +240,16 @@ export interface IMcpToolClient {
     options?: { timeout?: number }
   ): Promise<McpCallToolResult>;
   close(): Promise<void>;
+  /**
+   * Optional liveness hook (backlog 1938474d). Registers a listener fired once when the underlying
+   * child exits or the transport closes, with how it ended. The runner registers one on every client
+   * it creates, so a dead child is dropped and the NEXT call spawns a fresh one. A client without
+   * this hook (an injected fake) is only ever detected dead through a call rejecting as a closed
+   * transport.
+   */
+  onExit?(listener: (info: ChildExitInfo) => void): void;
+  /** Optional: the child's pid (diagnostics; tests use it to kill the child). */
+  readonly pid?: number | undefined;
 }
 
 /**
@@ -243,6 +267,37 @@ export class AgentMcpToolError extends Error {
   ) {
     super(message);
     this.name = 'AgentMcpToolError';
+  }
+}
+
+/**
+ * Thrown when the agent-mcp child cannot serve a call and one reconnect did not fix it (backlog
+ * 1938474d): the reconnect failed, a retried read died again, or a state-changing call died
+ * mid-flight and was deliberately not re-sent. Carries the child's exit code and the tail of its
+ * stderr so the operator sees why without hunting for logs. It is raised after at most ONE
+ * reconnect, never a loop and never a hang.
+ */
+export class AgentMcpUnavailableError extends Error {
+  constructor(
+    message: string,
+    /** The tool the failed call named. */
+    public readonly tool: string,
+    /** Exit code of the child that ended, or `null` (signal, or not observable). */
+    public readonly exitCode: number | null,
+    public readonly signal: string | null,
+    /** Bounded tail of the child's stderr; `''` when none was captured. */
+    public readonly stderrTail: string,
+    /**
+     * `true` when the call may already have executed in the child (it died mid-flight) and was NOT
+     * re-sent, so the caller must check the outcome instead of blindly retrying. `false` when the
+     * call never reached a live child.
+     */
+    public readonly callMayHaveExecuted: boolean,
+    /** The underlying rejection (the SDK's closed-transport error, or the connect failure). */
+    public readonly cause?: unknown
+  ) {
+    super(message);
+    this.name = 'AgentMcpUnavailableError';
   }
 }
 
@@ -402,6 +457,63 @@ export interface AgentMcpRunnerConfig {
    * agent-mcp applies its standardized defaults (D1/D8).
    */
   nativeTooling?: NativeToolingWire;
+  /**
+   * Called once per agent-mcp child that ends (crash, kill, or transport close) with how it ended
+   * (backlog 1938474d). Not called for the deliberate `close()` of the runner. Lets a host log the
+   * exit or react to it; it is also the event a test waits on instead of sleeping.
+   */
+  onChildExit?: (info: ChildExitInfo) => void;
+}
+
+/** Internal: a client's connect failed. Carries the client so its recorded exit can be read. */
+class ConnectFailure extends Error {
+  constructor(
+    readonly client: IMcpToolClient,
+    readonly cause: unknown
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'ConnectFailure';
+  }
+}
+
+/**
+ * agent-mcp tools that only READ, so a call that died mid-flight is safe to send again on a fresh
+ * child (backlog 1938474d). Every other tool may have executed before the child died (a `task` is a
+ * billed model call) and is never re-sent.
+ */
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'agent_read',
+  'agent_list',
+  'result',
+  'task_list',
+  'task_events',
+  'usage_query',
+  'session_list',
+  'pricing_history',
+  'guide',
+]);
+
+/** Node errno codes a write to a dead child's stdin raises. */
+const CLOSED_TRANSPORT_ERRNO: ReadonlySet<string> = new Set([
+  'EPIPE',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+]);
+
+/** Bytes of the child's stderr kept for {@link ChildExitInfo.stderrTail} (the most recent ones). */
+export const STDERR_TAIL_BYTES = 4096;
+
+/** Keeps the last `limit` bytes pushed into it. */
+function createTailBuffer(limit: number): { push(chunk: Buffer): void; text(): string } {
+  let kept = Buffer.alloc(0);
+  return {
+    push(chunk) {
+      kept = Buffer.concat([kept, chunk]);
+      if (kept.length > limit) kept = kept.subarray(kept.length - limit);
+    },
+    // A cut multi-byte character at the start of the window decodes to U+FFFD; drop it.
+    text: () => kept.toString('utf8').replace(/^\uFFFD+/, ''),
+  };
 }
 
 function defaultClientFactory(
@@ -413,13 +525,52 @@ function defaultClientFactory(
       args: config.args ?? [],
       env: { ...process.env, ...config.env } as Record<string, string>,
       ...(config.cwd !== undefined ? { cwd: config.cwd } : {}),
+      // Piped (not inherited) so the tail of the child's stderr can ride on AgentMcpUnavailableError
+      // (backlog 1938474d). The stream is re-emitted on this process's stderr, so the operator still sees it.
+      stderr: 'pipe',
+    });
+    const stderrTail = createTailBuffer(STDERR_TAIL_BYTES);
+    transport.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail.push(chunk);
+      process.stderr.write(chunk);
     });
     const client = new Client(
       { name: 'dispatch-orchestrator', version: '0.0.1' },
       { capabilities: {} }
     );
+
+    // Child-exit observation (backlog 1938474d). The SDK reports a closed transport but not the exit code,
+    // so the exit is read from the child process handle the transport keeps privately. It is reachable
+    // right after `client.connect()` is CALLED (the transport spawns synchronously), which is before the
+    // child can die, so an exit during connect is observed too. When the handle is not reachable (an SDK
+    // change), the closed-transport event is used instead and the exit code is reported as `null`.
+    const listeners: Array<(info: ChildExitInfo) => void> = [];
+    let exit: ChildExitInfo | undefined;
+    let closedByRunner = false;
+    const fireExit = (exitCode: number | null, signal: string | null): void => {
+      if (exit !== undefined || closedByRunner) return;
+      exit = { exitCode, signal, stderrTail: stderrTail.text() };
+      for (const l of listeners) l(exit);
+    };
+    const watchChild = (): void => {
+      const child = (transport as unknown as { _process?: ChildProcess })._process;
+      if (child && typeof child.once === 'function') {
+        child.once('close', (code, signal) => fireExit(code, signal));
+        return;
+      }
+      const sdkOnClose = transport.onclose;
+      transport.onclose = () => {
+        sdkOnClose?.();
+        fireExit(null, null);
+      };
+    };
+
     return {
-      connect: () => client.connect(transport),
+      connect: () => {
+        const connecting = client.connect(transport);
+        watchChild();
+        return connecting;
+      },
       callTool: (params, options) =>
         // `resultSchema` is intentionally `undefined` (the SDK's default) —
         // the runner parses the raw text content itself. `options` carries the
@@ -429,7 +580,17 @@ function defaultClientFactory(
           undefined,
           options
         ) as Promise<McpCallToolResult>,
-      close: () => client.close(),
+      close: () => {
+        closedByRunner = true;
+        return client.close();
+      },
+      onExit: (listener) => {
+        if (exit !== undefined) listener(exit);
+        else listeners.push(listener);
+      },
+      get pid() {
+        return transport.pid ?? undefined;
+      },
     };
   };
 }
@@ -447,6 +608,7 @@ export class AgentMcpRunner implements IDispatchAgentRunner {
   private readonly nativeTooling: NativeToolingWire | undefined;
   private readonly createAgentsIfMissing: boolean;
   private readonly requestTimeoutMs: number | undefined;
+  private readonly onChildExit: ((info: ChildExitInfo) => void) | undefined;
   /**
    * The cwd the spawned agent-mcp child runs in (ADR-0008 D4/D9). `undefined`
    * means the child inherits the parent process cwd. Read by tests/the host to
@@ -455,6 +617,10 @@ export class AgentMcpRunner implements IDispatchAgentRunner {
   readonly cwd: string | undefined;
   private client: IMcpToolClient | null = null;
   private connecting: Promise<IMcpToolClient> | null = null;
+  /** How each client's child ended, for every client whose `onExit` fired (backlog 1938474d). */
+  private readonly exits = new WeakMap<IMcpToolClient, ChildExitInfo>();
+  /** `true` once a client has been live: from then on a new spawn is a RECONNECT. */
+  private everConnected = false;
 
   constructor(config: AgentMcpRunnerConfig) {
     this.makeClient = config.clientFactory ?? defaultClientFactory(config);
@@ -462,20 +628,149 @@ export class AgentMcpRunner implements IDispatchAgentRunner {
     this.nativeTooling = config.nativeTooling;
     this.createAgentsIfMissing = config.createAgentsIfMissing ?? true;
     this.requestTimeoutMs = config.requestTimeoutMs;
+    this.onChildExit = config.onChildExit;
     this.cwd = config.cwd;
   }
 
-  private async getClient(): Promise<IMcpToolClient> {
-    if (this.client) return this.client;
+  /** The live agent-mcp child's pid, or `undefined` when there is none (or the client cannot report it). */
+  get childPid(): number | undefined {
+    return this.client?.pid;
+  }
+
+  /**
+   * Records how a client's child ended and forgets the client if it is the live one, so the NEXT
+   * call spawns a fresh child through the same factory (same env, cwd and stores: the factory is
+   * the single source of the spawn configuration).
+   */
+  private handleExit(client: IMcpToolClient, info: ChildExitInfo): void {
+    this.exits.set(client, info);
+    if (this.client === client) this.client = null;
+    this.onChildExit?.(info);
+  }
+
+  /** Forgets `client` if it is the live one (a call just proved its transport closed). */
+  private drop(client: IMcpToolClient): void {
+    if (this.client === client) this.client = null;
+  }
+
+  /** The live client, or the shared in-flight connect that will produce one. */
+  private getClient(): Promise<IMcpToolClient> {
+    if (this.client) return Promise.resolve(this.client);
     if (!this.connecting) {
-      this.connecting = (async () => {
-        const client = this.makeClient();
-        await client.connect();
-        this.client = client;
-        return client;
-      })();
+      const attempt = this.openClient();
+      this.connecting = attempt;
+      const settled = (): void => {
+        if (this.connecting === attempt) this.connecting = null;
+      };
+      attempt.then(settled, settled);
     }
     return this.connecting;
+  }
+
+  private async openClient(): Promise<IMcpToolClient> {
+    const client = this.makeClient();
+    client.onExit?.((info) => this.handleExit(client, info));
+    try {
+      await client.connect();
+    } catch (cause) {
+      throw new ConnectFailure(client, cause);
+    }
+    this.client = client;
+    this.everConnected = true;
+    return client;
+  }
+
+  /**
+   * A live client for `tool`. A spawn made because a previous client was lost counts against the
+   * call's one reconnect (`budget`); a failed connect is a typed {@link AgentMcpUnavailableError}.
+   */
+  private async acquire(tool: string, budget: { reconnected: boolean }): Promise<IMcpToolClient> {
+    if (!this.client && this.everConnected) budget.reconnected = true;
+    try {
+      return await this.getClient();
+    } catch (err) {
+      if (err instanceof ConnectFailure) {
+        throw this.unavailable(
+          tool,
+          this.exits.get(err.client),
+          err.cause,
+          false,
+          'could not connect to the agent-mcp child'
+        );
+      }
+      throw err;
+    }
+  }
+
+  private isTransportClosed(client: IMcpToolClient, err: unknown): boolean {
+    if (this.exits.has(client)) return true;
+    if (!(err instanceof Error)) return false;
+    const code = (err as { code?: unknown }).code;
+    if (code === ErrorCode.ConnectionClosed) return true;
+    if (typeof code === 'string' && CLOSED_TRANSPORT_ERRNO.has(code)) return true;
+    // The SDK client's own message once its transport has closed.
+    return err.message === 'Not connected';
+  }
+
+  private unavailable(
+    tool: string,
+    info: ChildExitInfo | undefined,
+    cause: unknown,
+    callMayHaveExecuted: boolean,
+    why: string
+  ): AgentMcpUnavailableError {
+    const exitCode = info?.exitCode ?? null;
+    const signal = info?.signal ?? null;
+    const stderrTail = info?.stderrTail ?? '';
+    const ended = info
+      ? `child exited (code ${exitCode ?? 'none'}${signal ? `, signal ${signal}` : ''})`
+      : 'child exit not observed';
+    const causeText = cause instanceof Error ? cause.message : String(cause);
+    const tail = stderrTail ? `; stderr tail: ${stderrTail.slice(-500)}` : '';
+    return new AgentMcpUnavailableError(
+      `agent-mcp is unavailable for '${tool}': ${why}; ${ended}; ${causeText}${tail}`,
+      tool,
+      exitCode,
+      signal,
+      stderrTail,
+      callMayHaveExecuted,
+      cause
+    );
+  }
+
+  /**
+   * Sends one call, reconnecting at most ONCE (backlog 1938474d). A call made after the child died
+   * runs on a fresh child. A call that dies mid-flight is re-sent only when `name` is a read-only
+   * tool; anything else may already have executed (a `task` is a billed model call), so it is NOT
+   * re-sent and surfaces as an {@link AgentMcpUnavailableError} with `callMayHaveExecuted`.
+   */
+  private async send(name: string, args: Record<string, unknown>): Promise<McpCallToolResult> {
+    const options =
+      this.requestTimeoutMs !== undefined ? { timeout: this.requestTimeoutMs } : undefined;
+    const budget = { reconnected: false };
+    let client = await this.acquire(name, budget);
+    for (;;) {
+      try {
+        return await client.callTool({ name, arguments: args }, options);
+      } catch (err) {
+        if (!this.isTransportClosed(client, err)) throw err;
+        this.drop(client);
+        const info = this.exits.get(client);
+        if (!READ_ONLY_TOOLS.has(name)) {
+          throw this.unavailable(
+            name,
+            info,
+            err,
+            true,
+            `the '${name}' call was in flight when the child ended and is not re-sent, because it may already have run`
+          );
+        }
+        if (budget.reconnected) {
+          throw this.unavailable(name, info, err, false, 'the child ended again after one reconnect');
+        }
+        client = await this.acquire(name, budget);
+      }
+    }
   }
 
   /**
@@ -484,18 +779,15 @@ export class AgentMcpRunner implements IDispatchAgentRunner {
    * dispatch-cli's `agents import` (backlog 09e84a88) — can drive
    * `agent_read`/`agent_create`/`agent_update` through the SAME real, wired
    * MCP client lifecycle this runner already manages for dispatch.
+   *
+   * If the agent-mcp child has died, the call reconnects once (see {@link send}); a second
+   * consecutive failure throws {@link AgentMcpUnavailableError}.
    */
   async callTool<T>(
     name: string,
     args: Record<string, unknown>
   ): Promise<T> {
-    const client = await this.getClient();
-    const result = await client.callTool(
-      { name, arguments: args },
-      this.requestTimeoutMs !== undefined
-        ? { timeout: this.requestTimeoutMs }
-        : undefined
-    );
+    const result = await this.send(name, args);
     const text = result.content?.[0]?.text ?? '';
 
     if (result.isError) {
@@ -657,10 +949,9 @@ export class AgentMcpRunner implements IDispatchAgentRunner {
    * tests own this lifecycle step and should invoke it during teardown.
    */
   async close(): Promise<void> {
-    if (this.client) {
-      await this.client.close();
-      this.client = null;
-    }
+    const client = this.client;
+    this.client = null;
     this.connecting = null;
+    if (client) await client.close();
   }
 }

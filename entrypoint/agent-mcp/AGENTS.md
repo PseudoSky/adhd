@@ -383,6 +383,22 @@ npx nx run agent-mcp:serve-stop                  # SIGTERM the supervisor and it
 - A reload SIGTERMs the server without draining the queue; in-flight tasks can be cut (backlog 2353c2cc).
 - Local-testing procedure (MCP client calls, usage fields, tool advertisement, shell-policy PATH requirements): [docs/dev-server-local-testing.md](./docs/dev-server-local-testing.md). e2e is CI-only locally (backlog 8963c3cb).
 
+## Shared loopback model for e2e (32d5fc6f)
+
+`test/helpers/loopback-anthropic.ts` is the one loopback Anthropic server every e2e that spawns the built
+agent-mcp reuses (here, `dispatch-orchestrator`'s reconnect e2e, and the dispatch-cli session, guard and
+write-coordination e2e). It serves a scripted reply queue (text, or a `tool_use` block such as
+`builtin__request_human_input`), scripted usage, a latch (`hold()`) that keeps a response open, and the
+price feed at `priceFeedUrl`; it records every request (method, path, headers, parsed body) and exposes
+`requestCount()` / `messageRequests()` / `waitForMessageRequests(n)` (event-driven, no sleep). The served
+model id is `SEED_MODEL_ID`, a model the bundled price seed prices. Point the child at it with
+`ADHD_AGENT_ANTHROPIC_BASE_URL=<origin>` (an origin, never `/v1`) and
+`ADHD_AGENT_PRICING_FEED_URL=<priceFeedUrl>` (typed price-feed config, backlog 17eee8c6). Use
+`test/helpers/remove-scratch.ts` for teardown: agent-mcp writes a read-only tree under
+`<HOME>/.adhd/agent-mcp/production/temp/exit-shim`, which a plain `rmSync` cannot remove.
+`test/e2e/anthropic-base-url-stdio.e2e.ts` drives the documented `ADHD_AGENT_ANTHROPIC_BASE_URL` path over
+real MCP stdio (the SDK's own `ANTHROPIC_BASE_URL` unset) and asserts the model saw exactly `/v1/messages`.
+
 ## Live tests (env-gated — paid model)
 
 Three integration tests call a **real paid model** and are gated behind env flags
