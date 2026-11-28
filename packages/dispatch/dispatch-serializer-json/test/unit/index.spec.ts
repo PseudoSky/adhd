@@ -740,3 +740,46 @@ describe('0b80a7b5 AC1 atomic write temp files', () => {
     expect(dirEntries().filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 });
+
+describe('5ee17367 AC4 readDag on a document with no operations', () => {
+  const PLAN_STATE_MACHINE_DOC = {
+    schema_version: 2,
+    title: 'A plan-state-machine plan',
+    plan_kind: 'brownfield',
+    phases: ['triage', 'spec'],
+    terminal: 'audit-final',
+    nodes: {
+      triage: { kind: 'audit', phase: 'triage', depends_on: [], guard: 'true' },
+      'spec-foundations': { kind: 'work', phase: 'spec', depends_on: ['triage'], guard: 'true' },
+    },
+  };
+
+  it('5ee17367 AC4: normalizeDag returns a document without operations unchanged (never throws a TypeError)', () => {
+    const doc = {} as unknown as DagJson;
+    expect(() => normalizeDag(doc)).not.toThrow();
+    expect(normalizeDag(doc)).toBe(doc);
+  });
+
+  it('5ee17367 AC4: readDag on {} resolves to {} for the validator to judge', async () => {
+    fs.writeFileSync(path.join(TMP_DIR, 'empty.dag.json'), '{}', 'utf-8');
+    const dag = await createJsonFileSerializer(path.join(TMP_DIR, 'empty')).readDag();
+    expect(dag).toEqual({});
+  });
+
+  it('5ee17367 AC4: readDag on a plan-state-machine document returns it unchanged, nodes and schema_version intact', async () => {
+    fs.writeFileSync(path.join(TMP_DIR, 'psm.dag.json'), JSON.stringify(PLAN_STATE_MACHINE_DOC), 'utf-8');
+    const dag = await createJsonFileSerializer(path.join(TMP_DIR, 'psm')).readDag();
+    expect(dag).toEqual(PLAN_STATE_MACHINE_DOC);
+  });
+});
+
+describe('5ee17367 AC4 readDag on JSON that is not an object', () => {
+  it.each([['array', '[]'], ['number', '42'], ['string', '"x"']])(
+    '5ee17367 AC4: readDag on a JSON %s resolves to it unchanged',
+    async (name, raw) => {
+      fs.writeFileSync(path.join(TMP_DIR, `scalar-${name}.dag.json`), raw, 'utf-8');
+      const dag = await createJsonFileSerializer(path.join(TMP_DIR, `scalar-${name}`)).readDag();
+      expect(dag).toEqual(JSON.parse(raw));
+    }
+  );
+});

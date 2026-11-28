@@ -64,6 +64,8 @@ export {
   WRITE_CLASS_ACTIONS,
 } from './lib/types.js';
 
+export { describeNonDispatchDag, isPlanStateMachineDag } from './lib/shape.js';
+
 export {
   assertValidDagJson,
   assertValidSnapshot,

@@ -40,7 +40,7 @@ import type {
   OperationDag,
   ValidationResult,
 } from '@adhd/dispatch-base-spec';
-import { validateDagJson } from '@adhd/dispatch-base-spec';
+import { describeNonDispatchDag, validateDagJson } from '@adhd/dispatch-base-spec';
 import { createDagClient, type IDagClient } from '@adhd/dispatch-core-client';
 import { createJsonFileSerializer } from '@adhd/dispatch-serializer-json';
 import {
@@ -57,12 +57,14 @@ import {
   acquireDispatchLock,
   orchestrateCycle,
   pollUntilTerminal,
+  type AgentMcpRunnerConfig,
   type CycleResult,
   type IDispatchAgentRunner,
   type IMcpToolClient,
   type OrchestratorDeps,
   type PollConfig,
 } from '@adhd/dispatch-orchestrator';
+import type { ResolvedStores } from './stores.js';
 
 // ---------------------------------------------------------------------------
 // ── Shared helpers ───────────────────────────────────────────────────────────
@@ -73,13 +75,20 @@ export function buildClient(dagPath: string): IDagClient {
   return createDagClient(createJsonFileSerializer(dagPath));
 }
 
-/** Throws if `dagPath` does not point to a readable dag file, with the path in the message. */
+/**
+ * Throws if `dagPath` does not point to a readable dispatch DAG: a missing file
+ * names the path; a file of the wrong shape (`{}`, a plan-state-machine plan)
+ * throws the SAME message `validate` reports for it (5ee17367), so every command
+ * says one thing about one file instead of crashing on `Object.values(undefined)`.
+ */
 async function guardDagExists(dagPath: string): Promise<void> {
   const serializer = createJsonFileSerializer(dagPath);
   const dag = await serializer.readDag();
   if (dag === null) {
     throw new Error(`dag file not found: ${dagPath}`);
   }
+  const shapeProblem = describeNonDispatchDag(dag);
+  if (shapeProblem !== null) throw new Error(shapeProblem);
 }
 
 /**
@@ -460,12 +469,34 @@ export interface ProductionRunnerOverrides {
   nativeTooling?: NativeToolingConfig;
   /** Extra explicit `mcpServers` (WIN over the native toolset per key, D1). */
   mcpServers?: Record<string, McpServerConfig>;
+  /**
+   * The stores this runner launches against (3b715df2). Absent ⇒ production,
+   * exactly as before sandboxes existed: process.env passes through to the
+   * child and the stock `defaultDispatchMcpServers` are stored on agents. With
+   * `resolveStores({ sandbox })` ⇒ the child gets the sandbox store paths as
+   * explicit env, and agents are stored with the sandbox server list.
+   */
+  stores?: ResolvedStores;
 }
 
 export function buildProductionAgentMcpRunner(
   env: NodeJS.ProcessEnv = process.env,
   overrides: ProductionRunnerOverrides = {}
 ): AgentMcpRunner {
+  return new AgentMcpRunner(resolveProductionRunnerConfig(env, overrides));
+}
+
+/**
+ * The resolved launch config {@link buildProductionAgentMcpRunner} hands to
+ * `AgentMcpRunner`: command/argv, cwd, the `mcpServers` stored on agents, the
+ * child's explicit env, timeouts. Exposed so the production default (env
+ * passthrough, stock servers) and the sandbox variant are asserted on the
+ * config itself rather than inferred from a spawned child.
+ */
+export function resolveProductionRunnerConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  overrides: ProductionRunnerOverrides = {}
+): AgentMcpRunnerConfig {
   const { command, args } = resolveAgentMcpLaunch(env);
   warnLegacyAgentMcpEnv(env);
   // Canonical name first; the legacy name is a one-release FALLBACK (64e7ebe7).
@@ -477,7 +508,10 @@ export function buildProductionAgentMcpRunner(
   // which it resolves the agent's declarative nativeTooling at task time (D4/D9).
   // Read per call; NEVER resolved into a stored root.
   const cwd = overrides.cwd ?? process.cwd();
-  return new AgentMcpRunner({
+  // Explicit env for the child: empty in production (process.env passes through),
+  // the sandbox store paths under `--sandbox`; a caller's `overrides.env` wins.
+  const childEnv = { ...(overrides.stores?.childEnv ?? {}), ...(overrides.env ?? {}) };
+  return {
     command,
     args,
     // Thread the dispatching cwd (D9): the spawned agent-mcp's process.cwd() is
@@ -487,12 +521,14 @@ export function buildProductionAgentMcpRunner(
     // The EXPLICIT half only: memory-server + backlog (+ caller explicit). No
     // fs/shell/dispatch server is baked here; the native toolset below is stored
     // declaratively and resolved by the child (ADR-0008 D4/D8).
-    defaultMcpServers: resolveDispatchMcpServers({
-      env,
-      ...(overrides.mcpServers !== undefined
-        ? { explicit: overrides.mcpServers }
-        : {}),
-    }) as unknown as Record<string, Record<string, unknown>>,
+    defaultMcpServers: (overrides.stores
+      ? { ...overrides.stores.mcpServers, ...(overrides.mcpServers ?? {}) }
+      : resolveDispatchMcpServers({
+          env,
+          ...(overrides.mcpServers !== undefined
+            ? { explicit: overrides.mcpServers }
+            : {}),
+        })) as unknown as Record<string, Record<string, unknown>>,
     // The DECLARATIVE native toolset STORED on the agent (D3/D4/D8). Never a
     // resolved root — the child resolves it at task time against `cwd` above.
     nativeTooling: resolveDispatchNativeTooling({
@@ -509,9 +545,9 @@ export function buildProductionAgentMcpRunner(
     // "60s MCP abort vs Ns poll" mismatch. Sessioned tasks already fire in the
     // background (03145a46); this covers the synchronous ephemeral path too.
     requestTimeoutMs,
-    ...(overrides.env ? { env: overrides.env } : {}),
+    ...(Object.keys(childEnv).length > 0 ? { env: childEnv } : {}),
     ...(overrides.clientFactory ? { clientFactory: overrides.clientFactory } : {}),
-  });
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -635,7 +671,10 @@ export const DEFAULT_RUN_DEBUG_DIR = join(process.cwd(), 'tmp', 'dispatch-cli', 
  * @param runnerOverride - Test-only seam: when supplied, wins over `dryRun`
  *   entirely (lets a test inject its own `MockAgentRunner` instance — e.g.
  *   scoped to a test-local debug dir — and inspect `firedUnits`/
- *   `ensureAgentCalls` afterwards). Never supplied by `api.ts`.
+ *   `ensureAgentCalls` afterwards). Never supplied by `api.ts`. The caller owns
+ *   its lifetime: `runCycleCore` never closes it. The production runner this
+ *   function builds itself (`dryRun: false`, no override) is closed on return
+ *   and on throw (432c9933).
  * @param allowedFsActions - FEAT-DISPATCH-GOVERNANCE-001: comma-parsed
  *   `OperationAction` names (from `--allow-fs`) permitted to actually
  *   execute their `fs.move`/`fs.delete`/`fs.scaffold`/`fs.edit` tool-call op
@@ -652,13 +691,17 @@ export const DEFAULT_RUN_DEBUG_DIR = join(process.cwd(), 'tmp', 'dispatch-cli', 
  *   `--tools-root` (`bin/cli.ts`) via `api.ts`'s `run`. Optional; defaults to
  *   `process.cwd()`, matching `@adhd/dispatch-orchestrator`'s own default so
  *   omitting the flag is a no-op change in behavior.
+ * @param stores - 3b715df2: the stores the production runner launches against
+ *   (`resolveStores`). Absent ⇒ production, unchanged. Ignored on a dry run or
+ *   with a `runnerOverride`.
  */
 export async function runCycleCore(
   dagPath: string,
   dryRun: boolean,
   runnerOverride?: IDispatchAgentRunner,
   allowedFsActions: string[] = [],
-  toolsRoot?: string
+  toolsRoot?: string,
+  stores?: ResolvedStores
 ): Promise<CycleResult> {
   await guardDagExists(dagPath);
   for (const action of allowedFsActions) {
@@ -669,33 +712,56 @@ export async function runCycleCore(
       );
     }
   }
+  // The runner this call builds, and only that one, is closed on the way out
+  // (432c9933): a given `runnerOverride` belongs to the caller, a dry run's
+  // `MockAgentRunner` owns no process.
+  let ownedRunner: AgentMcpRunner | null = null;
   const runner =
     runnerOverride ??
     (dryRun
       ? new MockAgentRunner({ debugDir: DEFAULT_RUN_DEBUG_DIR })
-      : buildProductionAgentMcpRunner(process.env, {
+      : (ownedRunner = buildProductionAgentMcpRunner(process.env, {
           // Root the production runner at the SAME cwd the orchestrator scopes
           // its fs ops to (`--tools-root`, else process.cwd()), so the resolved
           // fs/shell roots and `OrchestratorDeps.toolsRoot` never diverge
           // (ADR-0008 D4 / NAT-TOOL-5 AC3).
           cwd: resolveProductionRunnerCwd(toolsRoot),
-        }));
+          ...(stores !== undefined ? { stores } : {}),
+        })));
 
-  const deps: OrchestratorDeps = {
-    client: buildClient(dagPath),
-    optimizer: { snapshot: computeSnapshot, optimize: computeOptimize },
-    runner,
-    bPerTier: DEFAULT_B_PER_TIER,
-    contextWindowPerTier: DEFAULT_CONTEXT_WINDOW_PER_TIER,
-    allowedFsActions: allowedFsActions as OperationAction[],
-    ...(toolsRoot !== undefined ? { toolsRoot } : {}),
-  };
-  // Duplicate-dispatch guard (backlog d794287f D-AC3): a live run of this DAG
-  // may exist at most once, across processes. Dry runs take the same lock:
-  // `orchestrateCycle` saves the dag in both modes, so a dry run must not write
-  // the file while a live run holds it. A second `run` (dry or wet) against the
-  // same dag while the first is live is refused with `DuplicateDispatchError`.
-  return withDagLock(dagPath, () => orchestrateCycle(deps));
+  try {
+    const deps: OrchestratorDeps = {
+      client: buildClient(dagPath),
+      optimizer: { snapshot: computeSnapshot, optimize: computeOptimize },
+      runner,
+      bPerTier: DEFAULT_B_PER_TIER,
+      contextWindowPerTier: DEFAULT_CONTEXT_WINDOW_PER_TIER,
+      allowedFsActions: allowedFsActions as OperationAction[],
+      ...(toolsRoot !== undefined ? { toolsRoot } : {}),
+    };
+    // Duplicate-dispatch guard (backlog d794287f D-AC3): a live run of this DAG
+    // may exist at most once, across processes. Dry runs take the same lock:
+    // `orchestrateCycle` saves the dag in both modes, so a dry run must not write
+    // the file while a live run holds it. A second `run` (dry or wet) against the
+    // same dag while the first is live is refused with `DuplicateDispatchError`.
+    return await withDagLock(dagPath, () => orchestrateCycle(deps));
+  } finally {
+    if (ownedRunner) await closeOwnedRunner(ownedRunner, 'runCycleCore');
+  }
+}
+
+/**
+ * Closes a runner this module built, reaping its agent-mcp child. A close that
+ * fails is logged to stderr (stdout carries the CLI's JSON payload) and never
+ * thrown: the cycle's own result or error is the truth the caller needs.
+ */
+async function closeOwnedRunner(runner: { close(): Promise<void> }, owner: string): Promise<void> {
+  try {
+    await runner.close();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`dispatch-cli: ${owner}: closing the agent-mcp runner failed: ${reason}\n`);
+  }
 }
 
 /**
@@ -836,14 +902,22 @@ export async function calibrateCore(
 ): Promise<CalibrationResult> {
   const tier = assertModelTier(modelTier);
   const resolvedRunner = typeof runner === 'function' ? runner() : runner;
+  // A runner this call built from a factory is its to close (432c9933); a runner
+  // instance the caller passed in stays the caller's.
+  const owned = typeof runner === 'function' ? (resolvedRunner as Partial<{ close(): Promise<void> }>) : null;
   const poll = pollOverrides?.poll ?? DEFAULT_POLL;
   const sleep =
     pollOverrides?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   const unit = buildNullTaskUnit(tier);
-  await resolvedRunner.ensureAgent(unit);
-  const fired = await resolvedRunner.fire(unit);
-  const { usage } = await pollUntilTerminal(resolvedRunner, fired.taskId, poll, sleep);
+  let usage: Awaited<ReturnType<typeof pollUntilTerminal>>['usage'];
+  try {
+    await resolvedRunner.ensureAgent(unit);
+    const fired = await resolvedRunner.fire(unit);
+    ({ usage } = await pollUntilTerminal(resolvedRunner, fired.taskId, poll, sleep));
+  } finally {
+    if (owned?.close) await closeOwnedRunner(owned as { close(): Promise<void> }, 'calibrateCore');
+  }
 
   const inputTokens = usage?.direct.inputTokens ?? 0;
   const outputTokens = usage?.direct.outputTokens ?? 0;

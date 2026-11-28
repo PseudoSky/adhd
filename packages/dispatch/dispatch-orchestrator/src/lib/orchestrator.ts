@@ -51,7 +51,7 @@ import type {
   OperationStatus,
   Turn,
 } from '@adhd/dispatch-base-spec';
-import type { IDagClient } from '@adhd/dispatch-core-client';
+import { mergeDagChanges, type IDagClient } from '@adhd/dispatch-core-client';
 
 import type {
   DispatchTaskStatus,
@@ -870,7 +870,7 @@ export interface CycleResult {
   dispatched: DispatchedUnitSummary[];
   /** Slugs of correction milestones injected this cycle (guard failures). */
   injectedMilestones: string[];
-  /** Whether `client.saveDag()` was called at least once this cycle. */
+  /** Whether the run's changes were persisted to dag.json at least once this cycle. */
   persisted: boolean;
   /** True when there is no more work `orchestrate()` can do without external input. */
   terminal: boolean;
@@ -1791,7 +1791,7 @@ async function reconcileSuspendedUnits(
       notes,
     };
     dag.dispatch_log.push(entry);
-    await resolved.client.saveDag(dag);
+    await persistRunChanges(resolved.client, dag);
     persisted = true;
 
     summaries.push({
@@ -1808,6 +1808,48 @@ async function reconcileSuspendedUnits(
   }
 
   return { summaries, injectedMilestones, persisted };
+}
+
+// ---------------------------------------------------------------------------
+// ── Coordinated persistence (19e60859) ───────────────────────────────────────
+// ---------------------------------------------------------------------------
+
+/**
+ * The document as this run last saw it ON DISK, per working copy. A cycle works
+ * on an in-memory copy of dag.json for as long as its dispatched units run
+ * (minutes), so persisting that copy wholesale would overwrite every edit
+ * another writer landed meanwhile. Instead each persist computes the run's own
+ * delta (working copy vs this baseline) and applies it to a freshly re-read
+ * document inside the serializer's write-locked read-modify-write.
+ */
+const diskBaselines = new WeakMap<DagJson, DagJson>();
+
+const cloneDag = (dag: DagJson): DagJson => JSON.parse(JSON.stringify(dag)) as DagJson;
+
+/** Loads the run's private working copy and records what is on disk as its baseline. */
+async function loadWorkingCopy(client: IDagClient): Promise<DagJson> {
+  const onDisk = await client.load();
+  const working = cloneDag(onDisk);
+  diskBaselines.set(working, cloneDag(onDisk));
+  return working;
+}
+
+/**
+ * Persists only the run's own changes to `working` (19e60859). Peer edits made
+ * to dag.json since the last load/persist are kept, not overwritten.
+ */
+async function persistRunChanges(client: IDagClient, working: DagJson): Promise<void> {
+  const base = diskBaselines.get(working);
+  if (!base) {
+    throw new Error(
+      'persistRunChanges: working copy has no disk baseline (it was not created by loadWorkingCopy)'
+    );
+  }
+  // Snapshot first: the delta is computed inside the lock from this frozen copy,
+  // and becomes the next baseline once it is on disk.
+  const sent = cloneDag(working);
+  await client.update((fresh) => mergeDagChanges(base, sent, fresh));
+  diskBaselines.set(working, sent);
 }
 
 // ---------------------------------------------------------------------------
@@ -1829,7 +1871,7 @@ async function reconcileSuspendedUnits(
  */
 export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleResult> {
   const resolved = await resolveDeps(deps);
-  const dag = await resolved.client.load();
+  const dag = await loadWorkingCopy(resolved.client);
 
   const optimizerDeps: IOptimizerDeps = {
     bPerTier: resolved.bPerTier,
@@ -1880,7 +1922,7 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
 
       // Persist after EVERY unit (not just at cycle end) so a crash mid-cycle
       // never loses an already-completed unit's work on restart.
-      await resolved.client.saveDag(dag);
+      await persistRunChanges(resolved.client, dag);
       persisted = true;
     } catch (err) {
       // Surface the agent-mcp error CODE (not just its message) when the
@@ -1951,13 +1993,13 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
       });
 
       // DEBT-DISPATCH-015: persist the failure entry NOW -- the try branch's
-      // saveDag above only runs on success, so without this, a failing unit
+      // persistRunChanges above only runs on success, so without this, a failing unit
       // that is the LAST (or only) unit dispatched this cycle leaves its
       // failEntry sitting only in this function's local `dag` reference,
       // discarded the instant the function returns or throws. Must run
       // unconditionally, before the continueOnError check below, so the
       // forensic trace survives even when we are about to rethrow.
-      await resolved.client.saveDag(dag);
+      await persistRunChanges(resolved.client, dag);
       persisted = true;
 
       if (!resolved.continueOnError) throw err;

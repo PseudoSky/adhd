@@ -1,6 +1,8 @@
 /**
  * migrate.ts — Schema version migration for dag.json documents.
  */
+import { isPlanStateMachineDag } from './shape.js';
+
 interface MigrationStep {
   from: number;
   to: number;
@@ -175,6 +177,9 @@ function migrateProviderEntry(entry: unknown): unknown {
 export function upgradeDagToCurrent(dag: Record<string, unknown>): void {
   const from = dag['schema_version'];
   if (typeof from !== 'number' || from >= CURRENT_DAG_SCHEMA_VERSION) return;
+  // A plan-state-machine plan is not a dispatch DAG: renaming its `nodes` to
+  // `milestones` would erase the one signal that says what the file is.
+  if (isPlanStateMachineDag(dag)) return;
   migrateDag(from, CURRENT_DAG_SCHEMA_VERSION, dag);
 }
 

@@ -16,6 +16,12 @@ class InMemorySerializer implements IDagSerializer {
   async writeDag(dag: DagJson): Promise<void> {
     this.dag = JSON.parse(JSON.stringify(dag));
   }
+  async update(mutator: (dag: DagJson) => DagJson): Promise<DagJson> {
+    if (!this.dag) throw new Error('No dag found');
+    const next = mutator(JSON.parse(JSON.stringify(this.dag)) as DagJson);
+    this.dag = JSON.parse(JSON.stringify(next));
+    return JSON.parse(JSON.stringify(next)) as DagJson;
+  }
   async readSnapshot(): Promise<DagSnapshot | null> {
     return this.snapshot ? JSON.parse(JSON.stringify(this.snapshot)) : null;
   }
@@ -440,5 +446,14 @@ describe('DagClient', () => {
       const client2 = createDagClient(serializer);
       expect(client2).toBeInstanceOf(DagClient);
     });
+  });
+});
+
+describe('5ee17367 DagClient on a document with no operations', () => {
+  it('5ee17367: load() hands back the document unchanged instead of throwing a TypeError', async () => {
+    const serializer = new InMemorySerializer();
+    await serializer.writeDag({} as unknown as DagJson);
+    const client = new DagClient(serializer);
+    await expect(client.load()).resolves.toEqual({});
   });
 });

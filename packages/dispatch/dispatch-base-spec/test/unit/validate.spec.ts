@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { validateDagJson, validateSnapshot } from '../../src/lib/validate.js';
-import { migrateDag } from '../../src/lib/migrate.js';
+import { describeNonDispatchDag, isPlanStateMachineDag, validateDagJson, validateSnapshot } from '../../src/lib/validate.js';
+import { migrateDag, upgradeDagToCurrent } from '../../src/lib/migrate.js';
 import type { ValidationError } from '../../src/lib/types.js';
 
 function miniDag(
@@ -462,5 +462,60 @@ describe('migrateDag', () => {
     const dag = { schema_version: 4 };
     migrateDag(4, 4, dag);
     expect(dag['schema_version']).toBe(4);
+  });
+});
+
+describe('5ee17367 validateDagJson names the dispatch DAG shape', () => {
+  const planStateMachine = (): Record<string, unknown> => ({
+    schema_version: 2,
+    title: 'Dispatch Completion',
+    plan_kind: 'brownfield',
+    phases: ['triage', 'spec'],
+    terminal: 'audit-final',
+    nodes: {
+      triage: { kind: 'audit', phase: 'triage', depends_on: [], guard: 'true' },
+      'spec-foundations': { kind: 'work', phase: 'spec', depends_on: ['triage'], guard: 'true' },
+    },
+  });
+
+  it('5ee17367 AC1: {} is invalid and the errors name top-level milestones and operations', () => {
+    const result = validateDagJson({});
+    expect(result.valid).toBe(false);
+    const text = result.errors.map((e) => e.message).join('\n');
+    expect(text).toContain('milestones');
+    expect(text).toContain('operations');
+  });
+
+  it('5ee17367 AC2: a plan-state-machine plan (schema_version 2, nodes/phases) is reported as such', () => {
+    const result = validateDagJson(planStateMachine());
+    expect(result.valid).toBe(false);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]?.message).toMatch(/plan-state-machine plan/);
+    expect(result.errors[0]?.message).toMatch(/not a dispatch DAG/);
+  });
+
+  it('5ee17367 AC2: a legacy v2 dispatch DAG (nodes AND operations) is not mistaken for a plan-state-machine plan', () => {
+    const legacy = {
+      schema_version: 2,
+      phases: ['x'],
+      nodes: { a: { description: 'a', depends_on: [], phase: 'x', guard: 'true' } },
+      operations: [],
+    };
+    expect(isPlanStateMachineDag(legacy)).toBe(false);
+    upgradeDagToCurrent(legacy);
+    expect(legacy).toHaveProperty('milestones');
+    expect(legacy).not.toHaveProperty('nodes');
+  });
+
+  it('5ee17367 AC3: describeNonDispatchDag gives one message for {} and another for a plan-state-machine plan', () => {
+    expect(describeNonDispatchDag({})).toMatch(/milestones.*operations/);
+    expect(describeNonDispatchDag(planStateMachine())).toMatch(/plan-state-machine plan/);
+  });
+
+  it('5ee17367 AC2: upgradeDagToCurrent leaves a plan-state-machine plan untouched', () => {
+    const doc = planStateMachine();
+    const before = JSON.stringify(doc);
+    upgradeDagToCurrent(doc);
+    expect(JSON.stringify(doc)).toBe(before);
   });
 });
