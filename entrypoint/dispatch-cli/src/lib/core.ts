@@ -642,7 +642,10 @@ export const DEFAULT_RUN_DEBUG_DIR = join(process.cwd(), 'tmp', 'dispatch-cli', 
  * @param runnerOverride - Test-only seam: when supplied, wins over `dryRun`
  *   entirely (lets a test inject its own `MockAgentRunner` instance — e.g.
  *   scoped to a test-local debug dir — and inspect `firedUnits`/
- *   `ensureAgentCalls` afterwards). Never supplied by `api.ts`.
+ *   `ensureAgentCalls` afterwards). Never supplied by `api.ts`. The caller owns
+ *   its lifetime: `runCycleCore` never closes it. The production runner this
+ *   function builds itself (`dryRun: false`, no override) is closed on return
+ *   and on throw (432c9933).
  * @param allowedFsActions - FEAT-DISPATCH-GOVERNANCE-001: comma-parsed
  *   `OperationAction` names (from `--allow-fs`) permitted to actually
  *   execute their `fs.move`/`fs.delete`/`fs.scaffold`/`fs.edit` tool-call op
@@ -676,33 +679,55 @@ export async function runCycleCore(
       );
     }
   }
+  // The runner this call builds, and only that one, is closed on the way out
+  // (432c9933): a given `runnerOverride` belongs to the caller, a dry run's
+  // `MockAgentRunner` owns no process.
+  let ownedRunner: AgentMcpRunner | null = null;
   const runner =
     runnerOverride ??
     (dryRun
       ? new MockAgentRunner({ debugDir: DEFAULT_RUN_DEBUG_DIR })
-      : buildProductionAgentMcpRunner(process.env, {
+      : (ownedRunner = buildProductionAgentMcpRunner(process.env, {
           // Root the production runner at the SAME cwd the orchestrator scopes
           // its fs ops to (`--tools-root`, else process.cwd()), so the resolved
           // fs/shell roots and `OrchestratorDeps.toolsRoot` never diverge
           // (ADR-0008 D4 / NAT-TOOL-5 AC3).
           cwd: resolveProductionRunnerCwd(toolsRoot),
-        }));
+        })));
 
-  const deps: OrchestratorDeps = {
-    client: buildClient(dagPath),
-    optimizer: { snapshot: computeSnapshot, optimize: computeOptimize },
-    runner,
-    bPerTier: DEFAULT_B_PER_TIER,
-    contextWindowPerTier: DEFAULT_CONTEXT_WINDOW_PER_TIER,
-    allowedFsActions: allowedFsActions as OperationAction[],
-    ...(toolsRoot !== undefined ? { toolsRoot } : {}),
-  };
-  // Duplicate-dispatch guard (backlog d794287f D-AC3): a live run of this DAG
-  // may exist at most once, across processes. Dry runs take the same lock:
-  // `orchestrateCycle` saves the dag in both modes, so a dry run must not write
-  // the file while a live run holds it. A second `run` (dry or wet) against the
-  // same dag while the first is live is refused with `DuplicateDispatchError`.
-  return withDagLock(dagPath, () => orchestrateCycle(deps));
+  try {
+    const deps: OrchestratorDeps = {
+      client: buildClient(dagPath),
+      optimizer: { snapshot: computeSnapshot, optimize: computeOptimize },
+      runner,
+      bPerTier: DEFAULT_B_PER_TIER,
+      contextWindowPerTier: DEFAULT_CONTEXT_WINDOW_PER_TIER,
+      allowedFsActions: allowedFsActions as OperationAction[],
+      ...(toolsRoot !== undefined ? { toolsRoot } : {}),
+    };
+    // Duplicate-dispatch guard (backlog d794287f D-AC3): a live run of this DAG
+    // may exist at most once, across processes. Dry runs take the same lock:
+    // `orchestrateCycle` saves the dag in both modes, so a dry run must not write
+    // the file while a live run holds it. A second `run` (dry or wet) against the
+    // same dag while the first is live is refused with `DuplicateDispatchError`.
+    return await withDagLock(dagPath, () => orchestrateCycle(deps));
+  } finally {
+    if (ownedRunner) await closeOwnedRunner(ownedRunner, 'runCycleCore');
+  }
+}
+
+/**
+ * Closes a runner this module built, reaping its agent-mcp child. A close that
+ * fails is logged to stderr (stdout carries the CLI's JSON payload) and never
+ * thrown: the cycle's own result or error is the truth the caller needs.
+ */
+async function closeOwnedRunner(runner: { close(): Promise<void> }, owner: string): Promise<void> {
+  try {
+    await runner.close();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`dispatch-cli: ${owner}: closing the agent-mcp runner failed: ${reason}\n`);
+  }
 }
 
 /**
@@ -843,14 +868,22 @@ export async function calibrateCore(
 ): Promise<CalibrationResult> {
   const tier = assertModelTier(modelTier);
   const resolvedRunner = typeof runner === 'function' ? runner() : runner;
+  // A runner this call built from a factory is its to close (432c9933); a runner
+  // instance the caller passed in stays the caller's.
+  const owned = typeof runner === 'function' ? (resolvedRunner as Partial<{ close(): Promise<void> }>) : null;
   const poll = pollOverrides?.poll ?? DEFAULT_POLL;
   const sleep =
     pollOverrides?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   const unit = buildNullTaskUnit(tier);
-  await resolvedRunner.ensureAgent(unit);
-  const fired = await resolvedRunner.fire(unit);
-  const { usage } = await pollUntilTerminal(resolvedRunner, fired.taskId, poll, sleep);
+  let usage: Awaited<ReturnType<typeof pollUntilTerminal>>['usage'];
+  try {
+    await resolvedRunner.ensureAgent(unit);
+    const fired = await resolvedRunner.fire(unit);
+    ({ usage } = await pollUntilTerminal(resolvedRunner, fired.taskId, poll, sleep));
+  } finally {
+    if (owned?.close) await closeOwnedRunner(owned as { close(): Promise<void> }, 'calibrateCore');
+  }
 
   const inputTokens = usage?.direct.inputTokens ?? 0;
   const outputTokens = usage?.direct.outputTokens ?? 0;
