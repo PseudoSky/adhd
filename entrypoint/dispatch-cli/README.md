@@ -14,9 +14,9 @@ The CLI wraps `src/api.ts`, a plain, JSDoc'd TypeScript functions surface where 
 | `optimize --dag-path <p>` | read-only | Snapshot + the greedy `optimize()` — the next batch of `DispatchUnit`s that would be packed. |
 | `eligible --dag-path <p>` | read-only | `DagClient.getEligibleMilestones()` — milestone slugs whose deps are complete per `dispatch_log`. |
 | `status --dag-path <p>` | read-only | Per-milestone `{ status, loggedOperationIds, tokensEstimated, tokensActual }`. A milestone whose sessioned task suspended for human input reports `status: "awaiting_input"` plus `awaitingInput: { taskId, resumeToken }` — resume it with agent-mcp's `task_resume`, then run a cycle, which reconciles the resumed task back into the DAG (re-runs the guard, marks the milestone complete — 48b14ec1). |
-| `run --dag-path <p> [--dry-run] [--allow-fs <actions>] [--tools-root <path>]` | **writes** the dag | Runs exactly one `@adhd/dispatch-orchestrator` scheduling cycle. |
-| `agents import <dir>` | **writes** the agent-mcp registry | Imports Claude Code subagent personas (`*.md`) via the real `agent_create`/`agent_update`. Stores **no `provider`** — an imported agent is un-welded from any provider, so a task with no session/global binding fails closed (`NO_PROVIDER_SELECTED`; bind one with `session_update`). The persona's `model` (e.g. `sonnet`, a Claude Code alias) is not written as a provider model; it is reported in the result's `warnings`. |
-| `calibrate --model-tier <Haiku\|Sonnet\|Opus>` | **writes** `~/.adhd/dispatch-calibration.json` | Fires a null-task dispatch to measure a baseline per-tier token cost ("B"). |
+| `run --dag-path <p> [--no-dry-run] [--allow-fs <actions>] [--tools-root <path>] [--sandbox [dir]] [--memory <url>]` | **writes** the dag | Runs exactly one `@adhd/dispatch-orchestrator` scheduling cycle. |
+| `agents import <dir> [--sandbox [dir]] [--memory <url>]` | **writes** the agent-mcp registry | Imports Claude Code subagent personas (`*.md`) via the real `agent_create`/`agent_update`. Stores **no `provider`** — an imported agent is un-welded from any provider, so a task with no session/global binding fails closed (`NO_PROVIDER_SELECTED`; bind one with `session_update`). The persona's `model` (e.g. `sonnet`, a Claude Code alias) is not written as a provider model; it is reported in the result's `warnings`. |
+| `calibrate --model-tier <Haiku\|Sonnet\|Opus> [--sandbox [dir]] [--memory <url>]` | **writes** `~/.adhd/dispatch-calibration.json` (under the sandbox dir with `--sandbox`) | Fires a null-task dispatch to measure a baseline per-tier token cost ("B"). |
 
 ## Run the CLI
 
@@ -143,6 +143,38 @@ agent-mcp child resolves `nativeTooling` at **task time** against its own cwd
 Proven default-running and hermetically (real spawned agent-mcp, fake `$HOME`,
 temp registry DB, isolated cwd): `src/test/resolve-dispatch-mcp-servers.spec.ts`
 and `test/e2e/dispatch-native-tooling.e2e.ts`.
+
+## Stores and the `--sandbox` opt-in
+
+Production stores are the default: `agents import`, `calibrate` and `run --no-dry-run` work against your real
+agent-mcp registry, backlog and memory, exactly as they always have. Each of them prints a banner to **stderr**
+before its first write, naming every store the command is about to touch, labelled `production` or `sandbox`:
+
+```
+dispatch-cli stores [production]
+  agent store:     <HOME>/.adhd/agent-mcp/production/data/agents.db (default)
+  agent registry:  <HOME>/.adhd/agent-registry/production/data/registry.db (default)
+  calibration:     <HOME>/.adhd/dispatch-calibration.json
+  backlog:         namespace production
+  mcp memory-server: http://localhost:3099/sse
+  mcp backlog: node <backlog dist>/index.js serve --transport mcp
+```
+
+`--sandbox [dir]` opts a single command out of every production store (a bare `--sandbox` mints a fresh temp
+directory, named in the banner):
+
+- the spawned agent-mcp opens `<dir>/agents.db` and `<dir>/registry.db` (`ADHD_AGENT_DATABASE_PATH` and
+  `ADHD_AGENT_REGISTRY_DB_PATH`, passed as explicit child env, which overrides every `.env` layer);
+- agents are stored with the backlog server started `--namespace sandbox`, and **no memory server** unless
+  `--memory <url>` attaches one (`--memory` without `--sandbox` is refused);
+- `calibrate` writes `<dir>/dispatch-calibration.json`.
+
+There is deliberately no environment variable for the mode: an exported variable that silently switches every later
+command between production and sandbox stores is a mode toggle (ADR-0001 D3). `HOME` is never relocated — agent-mcp
+reads provider secrets from `~/.adhd/.env`, claudecli keeps OAuth under `~/.claude`, and npx uses `~/.npm`, so they all
+keep working under `--sandbox`. agent-mcp still writes its telemetry (`logs/`, `temp/`) under its production root
+whatever store it opened. The banner reports the agent store from `ADHD_AGENT_DATABASE_PATH`, then `~/.adhd/.env`,
+then the default; agent-mcp logs the store it actually opened (`store=<path>`) on its own stderr.
 
 ## Self-enforcement — lane grants and duplicate runs
 

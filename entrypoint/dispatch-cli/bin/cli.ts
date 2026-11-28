@@ -44,12 +44,19 @@
  */
 import { Command } from 'commander';
 import { validate, snapshot, optimize, eligible, status, run, calibrate, importAgents } from '../src/api.js';
+import { sandboxDirFromFlag } from '../src/lib/stores.js';
 
 const program = new Command().name('dispatch-cli').version('0.0.1');
 
 function printAndExit(result: unknown): void {
   console.log(JSON.stringify(result));
 }
+
+const SANDBOX_FLAG = '--sandbox [dir]';
+const SANDBOX_DESCRIPTION =
+  'opt in to sandbox stores: agent-mcp opens its agents and registry stores under <dir> (a fresh temp dir when omitted), backlog uses --namespace sandbox, no memory server is attached. Default: production stores';
+const MEMORY_FLAG = '--memory <url>';
+const MEMORY_DESCRIPTION = 'with --sandbox: attach this memory MCP endpoint (otherwise none)';
 
 function fail(err: unknown): never {
   const message = err instanceof Error ? err.message : String(err);
@@ -137,13 +144,17 @@ program
     '--tools-root <path>',
     'filesystem root fs.move/fs.delete/fs.scaffold/fs.edit ops are confined to (default: process.cwd())'
   )
-  .action(async (opts: { dagPath: string; dryRun: boolean; allowFs: string; toolsRoot?: string }) => {
+  .option(SANDBOX_FLAG, SANDBOX_DESCRIPTION)
+  .option(MEMORY_FLAG, MEMORY_DESCRIPTION)
+  .action(async (opts: { dagPath: string; dryRun: boolean; allowFs: string; toolsRoot?: string; sandbox?: string | boolean; memory?: string }) => {
     try {
       const allowedFsActions = opts.allowFs
         .split(',')
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
-      printAndExit(await run(opts.dagPath, opts.dryRun, allowedFsActions, opts.toolsRoot));
+      printAndExit(
+        await run(opts.dagPath, opts.dryRun, allowedFsActions, opts.toolsRoot, sandboxDirFromFlag(opts.sandbox), opts.memory)
+      );
     } catch (err) {
       fail(err);
     }
@@ -153,9 +164,11 @@ program
   .command('calibrate')
   .description('PAID BOUNDARY: fire a null-task dispatch to measure baseline per-tier token cost ("B")')
   .requiredOption('--model-tier <tier>', 'one of Haiku | Sonnet | Opus')
-  .action(async (opts: { modelTier: string }) => {
+  .option(SANDBOX_FLAG, SANDBOX_DESCRIPTION)
+  .option(MEMORY_FLAG, MEMORY_DESCRIPTION)
+  .action(async (opts: { modelTier: string; sandbox?: string | boolean; memory?: string }) => {
     try {
-      printAndExit(await calibrate(opts.modelTier));
+      printAndExit(await calibrate(opts.modelTier, sandboxDirFromFlag(opts.sandbox), opts.memory));
     } catch (err) {
       fail(err);
     }
@@ -171,9 +184,11 @@ agents
     'import Claude Code subagent personas (~/.claude/agents/*.md) into the agent-mcp registry (agent_read -> agent_create/agent_update)'
   )
   .argument('<dir>', 'directory of persona *.md files (e.g. ~/.claude/agents)')
-  .action(async (dir: string) => {
+  .option(SANDBOX_FLAG, SANDBOX_DESCRIPTION)
+  .option(MEMORY_FLAG, MEMORY_DESCRIPTION)
+  .action(async (dir: string, opts: { sandbox?: string | boolean; memory?: string }) => {
     try {
-      printAndExit(await importAgents(dir));
+      printAndExit(await importAgents(dir, sandboxDirFromFlag(opts.sandbox), opts.memory));
     } catch (err) {
       fail(err);
     }
