@@ -31,6 +31,7 @@ export {
   eligibleCore,
   optimizeCore,
   resolveDispatchMcpServers,
+  resolveProductionRunnerConfig,
   resolveProductionRunnerCwd,
   runCycleCore,
   snapshotCore,
@@ -41,3 +42,17 @@ export type {
   ProductionRunnerOverrides,
   ResolveDispatchMcpServersOptions,
 } from './lib/core.js';
+export {
+  formatStoreBanner,
+  printStoreBanner,
+  resolveStores,
+  resolveStoresFromArgs,
+  sandboxDirFromFlag,
+} from './lib/stores.js';
+export type {
+  ResolvedStorePath,
+  ResolvedStores,
+  ResolveStoresOptions,
+  SandboxOptions,
+  StoreMode,
+} from './lib/stores.js';

@@ -33,8 +33,6 @@ import type { CycleResult } from '@adhd/dispatch-orchestrator';
 import {
   buildProductionAgentMcpRunner,
   calibrateCore,
-  DEFAULT_CALIBRATION_PATH,
-  defaultDispatchMcpServers,
   eligibleCore,
   optimizeCore,
   runCycleCore,
@@ -48,6 +46,7 @@ import {
   importClaudeAgents,
   type IImportAgentsResult,
 } from './lib/import-agents.js';
+import { printStoreBanner, resolveStoresFromArgs } from './lib/stores.js';
 
 /**
  * Validates a plan `dag.json` against `@adhd/dispatch-base-spec`'s structural
@@ -169,14 +168,25 @@ export async function status(dagPath: string): Promise<Record<string, MilestoneS
  *   `fs.move`/`fs.delete`/`fs.scaffold`/`fs.edit` ops are confined to (a path
  *   escaping this root is rejected before it is ever touched). Optional,
  *   defaults to `process.cwd()` — see `bin/cli.ts`'s `--tools-root`.
+ * @param sandbox - 3b715df2: a directory. Opt-in (`--sandbox [dir]`): the
+ *   spawned agent-mcp opens its agents and registry stores under it, backlog
+ *   uses `--namespace sandbox`, and no memory server is attached. Absent ⇒ the
+ *   production stores, as always. Only a live (`dryRun: false`) run uses it.
+ * @param memory - Memory MCP endpoint to attach under `sandbox`. Refused
+ *   without `sandbox`.
  */
 export async function run(
   dagPath: string,
   dryRun = true,
   allowedFsActions: string[] = [],
-  toolsRoot?: string
+  toolsRoot?: string,
+  sandbox?: string,
+  memory?: string
 ): Promise<CycleResult> {
-  return runCycleCore(dagPath, dryRun, undefined, allowedFsActions, toolsRoot);
+  // A live run names the stores it is about to write to, before it writes.
+  const stores = dryRun ? undefined : resolveStoresFromArgs(sandbox, memory);
+  if (stores) printStoreBanner(stores);
+  return runCycleCore(dagPath, dryRun, undefined, allowedFsActions, toolsRoot, stores);
 }
 
 /**
@@ -197,15 +207,22 @@ export async function run(
  *
  * @param modelTier - One of `'Haiku' | 'Sonnet' | 'Opus'` (validated at
  *   runtime — any other value throws).
+ * @param sandbox - 3b715df2: opt-in sandbox directory (`--sandbox [dir]`). The
+ *   agent stores and the calibration file live under it. Absent ⇒ production
+ *   (`~/.adhd/dispatch-calibration.json`).
+ * @param memory - Memory MCP endpoint to attach under `sandbox`. Refused
+ *   without `sandbox`.
  */
-export async function calibrate(modelTier: string): Promise<CalibrationResult> {
+export async function calibrate(modelTier: string, sandbox?: string, memory?: string): Promise<CalibrationResult> {
+  const stores = resolveStoresFromArgs(sandbox, memory);
+  printStoreBanner(stores);
   // Calibration mints a synthetic null-task agent (`dispatch-cli-calibration-*`)
   // that is never registered, so it must opt INTO create-if-missing (backlog
   // f1dbd0f2). A DAG dispatch, by contrast, must NOT auto-create its agents.
   return calibrateCore(
     modelTier,
-    () => buildProductionAgentMcpRunner(process.env, { createAgentsIfMissing: true }),
-    DEFAULT_CALIBRATION_PATH
+    () => buildProductionAgentMcpRunner(process.env, { createAgentsIfMissing: true, stores }),
+    stores.calibrationPath
   );
 }
 
@@ -220,12 +237,20 @@ export async function calibrate(modelTier: string): Promise<CalibrationResult> {
  * real `AgentMcpRunner` (`npx -y @adhd/agent-mcp`).
  *
  * @param dir - Directory containing persona `*.md` files.
+ * @param sandbox - 3b715df2: opt-in sandbox directory (`--sandbox [dir]`). The
+ *   personas are written to a registry under it, with the sandbox server list.
+ *   Absent ⇒ the production registry, as always.
+ * @param memory - Memory MCP endpoint to attach under `sandbox`. Refused
+ *   without `sandbox`.
  */
-export async function importAgents(dir: string): Promise<IImportAgentsResult> {
-  const runner = buildProductionAgentMcpRunner();
+export async function importAgents(dir: string, sandbox?: string, memory?: string): Promise<IImportAgentsResult> {
+  const stores = resolveStoresFromArgs(sandbox, memory);
+  printStoreBanner(stores);
+  const runner = buildProductionAgentMcpRunner(process.env, { stores });
   try {
     return await importClaudeAgents(dir, runner, {
-      mcpServers: defaultDispatchMcpServers(),
+      // The same server list the runner stores on a dispatch-created agent.
+      mcpServers: stores.mcpServers,
     });
   } finally {
     await runner.close();

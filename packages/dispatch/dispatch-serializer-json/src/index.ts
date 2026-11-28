@@ -50,6 +50,9 @@ function assertDagShape(dag: unknown): asserts dag is DagJson {
  */
 export function normalizeDag(dag: DagJson): DagJson {
   if (Array.isArray(dag.operations)) return dag;
+  // A document with no object `operations` is not ours to reshape: hand it back
+  // unchanged so the validator (or the command's shape check) can say what is wrong.
+  if (typeof dag.operations !== 'object' || dag.operations === null) return dag;
   return { ...dag, operations: Object.values(dag.operations) };
 }
 
@@ -107,6 +110,8 @@ export function createJsonFileSerializer(
     try {
       const content = fs.readFileSync(dagPath, 'utf-8');
       const parsed = JSON.parse(content) as DagJson;
+      // A JSON scalar or array is not a DAG either; the validator reports it.
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return parsed;
       // Older on-disk documents (e.g. v4 snake_case provider entries) are
       // upgraded to the current schema in place before anything reads them.
       upgradeDagToCurrent(parsed as unknown as Record<string, unknown>);

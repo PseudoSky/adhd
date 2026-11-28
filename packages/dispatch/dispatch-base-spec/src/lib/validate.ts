@@ -13,6 +13,9 @@ import type {
 } from './types.js';
 import { isValidOpForKind } from './types.js';
 import { LANE_NAMES, unsatisfiedLaneGroups } from './lanes.js';
+import { describeNonDispatchDag, isPlanStateMachineDag } from './shape.js';
+
+export { describeNonDispatchDag, isPlanStateMachineDag };
 
 const VALID_MILESTONE_STATUSES = new Set<MilestoneStatus>([
   'pending',
@@ -216,6 +219,14 @@ export function validateDagJson(dag: unknown): ValidationResult {
   const errors: ValidationError[] = [];
   if (!isObject(dag))
     return { valid: false, errors: [err('', 'root must be an object')] };
+
+  // A plan-state-machine plan (or any other non-DAG document) is not judged
+  // field by field: one error says what the file is.
+  if (isPlanStateMachineDag(dag))
+    return { valid: false, errors: [err('', describeNonDispatchDag(dag) as string)] };
+  const shapeProblem = describeNonDispatchDag(dag);
+  if (shapeProblem !== null && !isObject(dag['milestones']))
+    errors.push(err('', shapeProblem));
 
   for (const field of ['description', 'problem', 'approach', 'executor']) {
     const v = dag[field];

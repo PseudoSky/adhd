@@ -448,3 +448,12 @@ describe('DagClient', () => {
     });
   });
 });
+
+describe('5ee17367 DagClient on a document with no operations', () => {
+  it('5ee17367: load() hands back the document unchanged instead of throwing a TypeError', async () => {
+    const serializer = new InMemorySerializer();
+    await serializer.writeDag({} as unknown as DagJson);
+    const client = new DagClient(serializer);
+    await expect(client.load()).resolves.toEqual({});
+  });
+});
