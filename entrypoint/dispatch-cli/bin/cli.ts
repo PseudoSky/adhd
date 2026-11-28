@@ -63,7 +63,11 @@ program
   .requiredOption('--dag-path <path>', "path to the plan's dag.json")
   .action(async (opts: { dagPath: string }) => {
     try {
-      printAndExit(await validate(opts.dagPath));
+      const result = await validate(opts.dagPath);
+      printAndExit(result);
+      // An invalid dag is a failed command (5ee17367 AC1): the result is on
+      // stdout for the reader, the exit status is for the shell.
+      if (!result.valid) process.exitCode = 1;
     } catch (err) {
       fail(err);
     }

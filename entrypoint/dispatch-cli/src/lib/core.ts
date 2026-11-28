@@ -40,7 +40,7 @@ import type {
   OperationDag,
   ValidationResult,
 } from '@adhd/dispatch-base-spec';
-import { validateDagJson } from '@adhd/dispatch-base-spec';
+import { describeNonDispatchDag, validateDagJson } from '@adhd/dispatch-base-spec';
 import { createDagClient, type IDagClient } from '@adhd/dispatch-core-client';
 import { createJsonFileSerializer } from '@adhd/dispatch-serializer-json';
 import {
@@ -73,13 +73,20 @@ export function buildClient(dagPath: string): IDagClient {
   return createDagClient(createJsonFileSerializer(dagPath));
 }
 
-/** Throws if `dagPath` does not point to a readable dag file, with the path in the message. */
+/**
+ * Throws if `dagPath` does not point to a readable dispatch DAG: a missing file
+ * names the path; a file of the wrong shape (`{}`, a plan-state-machine plan)
+ * throws the SAME message `validate` reports for it (5ee17367), so every command
+ * says one thing about one file instead of crashing on `Object.values(undefined)`.
+ */
 async function guardDagExists(dagPath: string): Promise<void> {
   const serializer = createJsonFileSerializer(dagPath);
   const dag = await serializer.readDag();
   if (dag === null) {
     throw new Error(`dag file not found: ${dagPath}`);
   }
+  const shapeProblem = describeNonDispatchDag(dag);
+  if (shapeProblem !== null) throw new Error(shapeProblem);
 }
 
 /**

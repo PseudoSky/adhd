@@ -9,7 +9,7 @@ The CLI wraps `src/api.ts`, a plain, JSDoc'd TypeScript functions surface where 
 
 | Command | Reads/writes | What it does |
 |---|---|---|
-| `validate --dag-path <p>` | read-only | `@adhd/dispatch-base-spec`'s structural validator over the dag file. |
+| `validate --dag-path <p>` | read-only | `@adhd/dispatch-base-spec`'s structural validator over the dag file. Prints a `ValidationResult` and exits 1 when `valid` is false. A file that is not a dispatch DAG (`{}`, or a plan-state-machine plan with `nodes`/`phases` and no `operations`) is reported as such, naming the expected top-level `milestones` and `operations`; `snapshot`, `optimize`, `eligible`, `status` and `run` exit 1 with that same message. |
 | `snapshot --dag-path <p>` | read-only | Real `DagClient` + `@adhd/dispatch-core-optimizer`'s `snapshot()`, cold-start B/context-window defaults. |
 | `optimize --dag-path <p>` | read-only | Snapshot + the greedy `optimize()` — the next batch of `DispatchUnit`s that would be packed. |
 | `eligible --dag-path <p>` | read-only | `DagClient.getEligibleMilestones()` — milestone slugs whose deps are complete per `dispatch_log`. |
