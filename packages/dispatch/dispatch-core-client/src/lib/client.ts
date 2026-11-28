@@ -23,6 +23,9 @@ export interface IDagClient {
 
 function normalizeDag(dag: DagJson): DagJson {
   if (Array.isArray(dag.operations)) return dag;
+  // A document with no object `operations` is not ours to reshape: hand it back
+  // unchanged so the validator (or the command's shape check) can say what is wrong.
+  if (typeof dag.operations !== 'object' || dag.operations === null) return dag;
   return { ...dag, operations: Object.values(dag.operations) };
 }
 
