@@ -1,5 +1,6 @@
 export type {
   AgentMcpRunnerConfig,
+  ChildExitInfo,
   DispatchTaskStatus,
   DispatchUsageReport,
   DispatchUsageSummary,
@@ -10,7 +11,7 @@ export type {
   RealUsageTurn,
   SynthesizedTurn,
 } from './lib/agent-runner.js';
-export { AgentMcpRunner, AgentMcpToolError, usageToTurns } from './lib/agent-runner.js';
+export { AgentMcpRunner, AgentMcpToolError, AgentMcpUnavailableError, usageToTurns } from './lib/agent-runner.js';
 
 export type {
   MockAgentRunnerOptions,
