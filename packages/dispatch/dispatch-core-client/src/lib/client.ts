@@ -11,7 +11,15 @@ import type { IDagSerializer } from './serializer.js';
 export interface IDagClient {
   load(): Promise<DagJson>;
   getSnapshot(): Promise<DagSnapshot | null>;
+  /** Whole-document overwrite: creating a dag.json (`plan init`). Never use it to persist edits to an existing one; use {@link update}. */
   saveDag(dag: DagJson): Promise<void>;
+  /**
+   * Applies `mutator` to a freshly read document under the serializer's write
+   * lock and writes the result (19e60859). `mutator` must be synchronous and
+   * pure and must not call `update()`; see `IDagSerializer.update`. Resolves
+   * with the written document, which also becomes the client's cached copy.
+   */
+  update(mutator: (dag: DagJson) => DagJson): Promise<DagJson>;
   saveSnapshot(snapshot: DagSnapshot): Promise<void>;
   getOperation(id: string): Promise<OperationDag | undefined>;
   updateOperationStatus(id: string, status: OperationStatus): Promise<void>;
@@ -47,6 +55,12 @@ export class DagClient implements IDagClient {
     await this.serializer.writeDag(this._dag);
   }
 
+  async update(mutator: (dag: DagJson) => DagJson): Promise<DagJson> {
+    const written = await this.serializer.update(mutator);
+    this._dag = normalizeDag(written);
+    return this._dag;
+  }
+
   async saveSnapshot(snapshot: DagSnapshot): Promise<void> {
     await this.serializer.writeSnapshot(snapshot);
   }
@@ -61,12 +75,13 @@ export class DagClient implements IDagClient {
     id: string,
     status: OperationStatus
   ): Promise<void> {
-    await this.ensureLoaded();
-    const ops = this.dag.operations as OperationDag[];
-    const op = ops.find((o: OperationDag) => o.id === id);
-    if (!op) throw new Error(`Operation ${id} not found`);
-    op.status = status;
-    await this.serializer.writeDag(this.dag);
+    await this.update((dag) => {
+      const ops = normalizeDag(dag).operations as OperationDag[];
+      const op = ops.find((o: OperationDag) => o.id === id);
+      if (!op) throw new Error(`Operation ${id} not found`);
+      op.status = status;
+      return { ...dag, operations: ops };
+    });
   }
 
   async getMilestone(slug: string): Promise<MilestoneDag | undefined> {
@@ -75,17 +90,19 @@ export class DagClient implements IDagClient {
   }
 
   async clearPending(slug: string): Promise<void> {
-    await this.ensureLoaded();
-    const ms = this.dag.milestones[slug];
-    if (!ms) throw new Error(`Milestone ${slug} not found`);
-    ms.pending = null;
-    await this.serializer.writeDag(this.dag);
+    await this.update((dag) => {
+      const ms = dag.milestones[slug];
+      if (!ms) throw new Error(`Milestone ${slug} not found`);
+      ms.pending = null;
+      return dag;
+    });
   }
 
   async appendDispatchLog(entry: DispatchLogEntry): Promise<void> {
-    await this.ensureLoaded();
-    this.dag.dispatch_log.push(entry);
-    await this.serializer.writeDag(this.dag);
+    await this.update((dag) => {
+      dag.dispatch_log.push(entry);
+      return dag;
+    });
   }
 
   async getEligibleMilestones(): Promise<string[]> {

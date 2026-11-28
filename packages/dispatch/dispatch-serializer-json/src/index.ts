@@ -4,6 +4,45 @@ import { randomBytes } from 'crypto';
 import { upgradeDagToCurrent } from '@adhd/dispatch-base-spec';
 import type { DagJson, DagSnapshot } from '@adhd/dispatch-base-spec';
 import type { IDagSerializer } from '@adhd/dispatch-core-client';
+import {
+  acquireWriteLock,
+  assertNotInCriticalSection,
+  runCriticalSection,
+  type WriteLockOptions,
+} from './write-lock.js';
+
+export {
+  WriteLockReentrancyError,
+  WriteLockTimeoutError,
+  type WriteLockOptions,
+} from './write-lock.js';
+
+export interface JsonFileSerializerOptions {
+  /** Tuning (and test seams) for the `update()` write lock: bounded wait, liveness probe. */
+  writeLock?: WriteLockOptions;
+}
+
+/**
+ * Rejects a mutator result that is not a dag document, so `update()` can never
+ * replace a good dag.json with `{}` or `null` (a mutator bug must fail loudly
+ * before the write, not corrupt the file).
+ */
+function assertDagShape(dag: unknown): asserts dag is DagJson {
+  const d = dag as Partial<DagJson> | null;
+  const ok =
+    typeof d === 'object' &&
+    d !== null &&
+    typeof d.milestones === 'object' &&
+    d.milestones !== null &&
+    (Array.isArray(d.operations) || (typeof d.operations === 'object' && d.operations !== null)) &&
+    Array.isArray(d.dispatch_log);
+  if (!ok) {
+    throw new Error(
+      'update() mutator returned an invalid dag document: expected an object with ' +
+        '`milestones`, `operations` and `dispatch_log`'
+    );
+  }
+}
 
 /**
  * Normalizes a DAG object, converting legacy object-based operations format to array format.
@@ -18,11 +57,18 @@ export function normalizeDag(dag: DagJson): DagJson {
  * Creates a JSON file-based DAG serializer with atomic writes and external change watching.
  * Uses temp-file + rename pattern for atomicity, ensuring no partial writes.
  */
-export function createJsonFileSerializer(filePath: string): IDagSerializer {
+export function createJsonFileSerializer(
+  filePath: string,
+  options: JsonFileSerializerOptions = {}
+): IDagSerializer {
   const dagPath = filePath.endsWith('.json') ? filePath : `${filePath}.dag.json`;
   const snapshotPath = filePath.endsWith('.json')
     ? filePath.replace(/\.json$/, '.snapshot.json')
     : `${filePath}.snapshot.json`;
+  // The write lock is its own file, never the run-exclusivity lock's path
+  // (`dispatchLockPath`, d794287f): a write made while a run holds its lock must
+  // not block on it.
+  const writeLockPath = `${dagPath}.write.lock`;
 
   /**
    * Atomically writes data to a file using temp-file + rename pattern.
@@ -57,7 +103,7 @@ export function createJsonFileSerializer(filePath: string): IDagSerializer {
   /**
    * Reads a JSON file, parsing it and applying normalization.
    */
-  async function readDag(): Promise<DagJson | null> {
+  function readDagSync(): DagJson | null {
     try {
       const content = fs.readFileSync(dagPath, 'utf-8');
       const parsed = JSON.parse(content) as DagJson;
@@ -73,11 +119,48 @@ export function createJsonFileSerializer(filePath: string): IDagSerializer {
     }
   }
 
+  async function readDag(): Promise<DagJson | null> {
+    return readDagSync();
+  }
+
   /**
    * Writes a DAG atomically to the DAG file.
    */
   async function writeDag(dag: DagJson): Promise<void> {
     atomicWrite(dagPath, dag);
+  }
+
+  /**
+   * Coordinated read-modify-write (19e60859 / 91f591cf). Takes the per-file
+   * write lock (bounded wait, dead-holder reclaim), re-reads dag.json, applies
+   * `mutator` to that fresh copy, validates the result and writes it atomically,
+   * then releases the lock. Not an `async` function so a reentrant call from
+   * inside a mutator throws synchronously and fails the outer update, instead
+   * of becoming an unhandled rejection or a deadlock.
+   */
+  function update(mutator: (dag: DagJson) => DagJson): Promise<DagJson> {
+    assertNotInCriticalSection();
+    return (async () => {
+      const lock = await acquireWriteLock(writeLockPath, options.writeLock);
+      try {
+        return runCriticalSection(() => {
+          const current = readDagSync();
+          if (!current) throw new Error('No dag found — call saveDag first');
+          const next: unknown = mutator(current);
+          if (typeof (next as PromiseLike<unknown> | null)?.then === 'function') {
+            throw new TypeError(
+              'update() mutator must be synchronous: it ran inside the write-lock critical section'
+            );
+          }
+          assertDagShape(next);
+          const normalized = normalizeDag(next);
+          atomicWrite(dagPath, normalized);
+          return normalized;
+        });
+      } finally {
+        lock.release();
+      }
+    })();
   }
 
   /**
@@ -105,6 +188,7 @@ export function createJsonFileSerializer(filePath: string): IDagSerializer {
   return {
     readDag,
     writeDag,
+    update,
     readSnapshot,
     writeSnapshot,
   };
