@@ -1,7 +1,7 @@
 /**
  * guards: agent-mcp's documented ADHD_AGENT_ANTHROPIC_BASE_URL path hands the Anthropic SDK a base URL that makes the model request land on /v1/v1/messages (or anywhere but /v1/messages) when driven over real MCP stdio
  * tier: P
- * cites: backlog 32d5fc6f AC1, AC2, AC3, AC4; regression of 760ca534 (fixed in d6c5caea)
+ * cites: backlog 32d5fc6f AC1, AC2 (red run in teeth), AC3 (the fixture); AC4 only in part (the feed URL env var takes effect once typed price-feed config, backlog 17eee8c6, is in the build); regression of 760ca534 (fixed in d6c5caea)
  * gap: This cannot be observed at tier S because only the spawned built server resolves ADHD_AGENT_ANTHROPIC_BASE_URL through the environment cascade and getProviderConfig, builds the real Anthropic SDK client from it and sends the request over a socket; the unit spec stops at the resolved string and never sees the path the SDK appends.
  * tags: regression:32d5fc6f, regression:760ca534
  * teeth: with the d6c5caea hunk of src/config.ts reverse-applied (getProviderConfig back to normalizeBaseUrl for anthropic), rebuilt, `npx nx run agent-mcp:e2e -- anthropic-base-url-stdio` exits 1 with `AssertionError: expected [ '/v1/v1/messages' ] to deeply equal [ '/v1/messages' ]`; restored, it exits 0.

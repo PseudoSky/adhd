@@ -3,7 +3,7 @@
  * tier: S
  * cites: backlog 1938474d AC1, AC2, AC3 (unit half; the e2e half is test/e2e/agent-runner-reconnect.e2e.ts)
  * tags: regression:1938474d
- * teeth: with the reconnect logic disabled (getClient returning the memoized dead client again) `npx nx test dispatch-orchestrator -- agent-runner-reconnect` exits 1 on the AC1, AC2 and AC3 cases (output in the dispatch return that added this file).
+ * teeth: before the fix (the new types and error class present, no reconnect logic) `npx nx run dispatch-orchestrator:test -- agent-runner-reconnect` exited 1 with 18 failed | 3 passed; with 'task' added to READ_ONLY_TOOLS it exits 1 with 3 failed (the mid-flight `task` cases).
  *
  * agent-runner-reconnect.spec.ts - 1938474d. `AgentMcpRunner` over a scriptable fake `IMcpToolClient` that can die.
  *

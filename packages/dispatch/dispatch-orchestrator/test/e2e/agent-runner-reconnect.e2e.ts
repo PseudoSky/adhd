@@ -3,7 +3,7 @@
 // cites: backlog 1938474d AC1, AC2, AC3 (e2e half; the unit half is test/unit/agent-runner-reconnect.spec.ts); lane from 786005c1 / 8a00b338
 // gap: This cannot be observed at tier S because the property under test is what the real MCP SDK stdio client does when a real agent-mcp child is killed (its exit event, its closed transport, the exit code and stderr of a child that fails to start) and what the real server persists across the restart (one task row in the shared store); a fake client only reports what the test scripts.
 // tags: regression:1938474d
-// teeth: against the pre-fix runner (memoized client, no reconnect) `npx nx run dispatch-orchestrator:e2e -- agent-runner-reconnect` exits 1: the AC1 second call rejects with `MCP error -32000: Connection closed` (output in the dispatch return that added this file).
+// teeth: before the fix (child exit reported, no reconnect logic) `npx nx run dispatch-orchestrator:e2e -- agent-runner-reconnect` exited 1 with 3 failed, the AC1 second call rejecting with `Error: Not connected`; with 'task' added to READ_ONLY_TOOLS the synchronous-task AC3 case fails (the re-sent task blocks on the held model response until the vitest timeout).
 //
 // agent-runner-reconnect.e2e.ts - 1938474d. The REAL built agent-mcp, killed under a live AgentMcpRunner.
 //
