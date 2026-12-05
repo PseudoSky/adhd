@@ -4,7 +4,7 @@
  * project-marker-found ⇒ `project`) — SPEC.md §3 requirement #3/#4: one shared
  * graph spanning every repo on the machine, by default.
  */
-import { join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { Environment } from '@adhd/environment';
 import type {
   EnvironmentOptions,
@@ -255,6 +255,33 @@ export function buildBacklogEnv(
  */
 export function resolveBacklogDbPath(env: Environment<BacklogConfig>): string {
   return env.config.db.path ?? env.files.db;
+}
+
+/**
+ * 8c5a3ba5 (G1): a non-production namespace (`sandbox`, `test`) must never
+ * alias another store through `ADHD_BACKLOG_DATABASE_PATH`. `resolveBacklogDbPath`
+ * gives the env override precedence over the namespace's own `files.db`, so a
+ * `--namespace sandbox` run with the production file exported printed an
+ * isolated-looking root while every read and write landed in production.
+ *
+ * Returns the offending override when the namespace is not `production`, an
+ * override is set, and that override does not resolve inside the namespace's
+ * own data directory. Returns `undefined` for production (governed by
+ * `isLiveProductionStore`), when no override is set, for the `:memory:`
+ * sentinel (which cannot alias a file store), and for any override that stays
+ * inside the namespace's data directory. The CLI turns a returned value into an
+ * `invalid_argument` refusal before any store is opened.
+ */
+export function nonProductionDbOverrideEscape(
+  env: Environment<BacklogConfig>
+): string | undefined {
+  if (env.namespace === 'production') return undefined;
+  const override = env.config.db.path;
+  if (override === undefined || override === ':memory:') return undefined;
+  const dataDir = resolve(dirname(env.files.db));
+  const target = resolve(override);
+  if (target === dataDir || target.startsWith(dataDir + sep)) return undefined;
+  return override;
 }
 
 /**

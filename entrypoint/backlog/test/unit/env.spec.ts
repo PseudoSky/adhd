@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import {
   buildBacklogEnv,
   isLiveProductionStore,
+  nonProductionDbOverrideEscape,
   resolveBacklogDbPath,
   resolveIrCacheFile,
 } from '../../src/env.js';
@@ -290,6 +291,68 @@ describe('scope isolation — real Environment instances, real temp filesystem r
       if (prev === undefined) delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
       else process.env['ADHD_BACKLOG_DATABASE_PATH'] = prev;
     }
+  });
+
+  describe('8c5a3ba5 — nonProductionDbOverrideEscape: a non-production namespace never aliases another store', () => {
+    let work: string;
+    let prevDbPath: string | undefined;
+
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), 'backlog-env-escape-'));
+      prevDbPath = process.env['ADHD_BACKLOG_DATABASE_PATH'];
+    });
+
+    afterEach(() => {
+      if (prevDbPath === undefined) delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
+      else process.env['ADHD_BACKLOG_DATABASE_PATH'] = prevDbPath;
+      rmSync(work, { recursive: true, force: true });
+    });
+
+    it('returns the override when the sandbox namespace points at a path outside its own data directory', () => {
+      const adhdRoot = join(work, 'sandbox-root');
+      const outside = join(work, 'elsewhere', 'backlog-v2.db');
+      process.env['ADHD_BACKLOG_DATABASE_PATH'] = outside;
+      const env = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' });
+      expect(nonProductionDbOverrideEscape(env)).toBe(outside);
+    });
+
+    it('returns the override for the test namespace too', () => {
+      const adhdRoot = join(work, 'test-root');
+      const outside = join(work, 'elsewhere', 'backlog-v2.db');
+      process.env['ADHD_BACKLOG_DATABASE_PATH'] = outside;
+      const env = buildBacklogEnv({ adhdRoot, namespace: 'test' });
+      expect(nonProductionDbOverrideEscape(env)).toBe(outside);
+    });
+
+    it('accepts an override inside the namespace data directory', () => {
+      const adhdRoot = join(work, 'sandbox-root-ok');
+      const dataDir = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' }).paths['data'] as string;
+      const inside = join(dataDir, 'nested', 'backlog-v2.db');
+      process.env['ADHD_BACKLOG_DATABASE_PATH'] = inside;
+      const env = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' });
+      expect(nonProductionDbOverrideEscape(env)).toBeUndefined();
+    });
+
+    it('accepts the in-memory sentinel, which cannot alias a file store', () => {
+      const adhdRoot = join(work, 'sandbox-root-mem');
+      process.env['ADHD_BACKLOG_DATABASE_PATH'] = ':memory:';
+      const env = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' });
+      expect(nonProductionDbOverrideEscape(env)).toBeUndefined();
+    });
+
+    it('never fires for the production namespace, even with an override set (production is the redirect the gate already governs)', () => {
+      const adhdRoot = join(work, 'prod-root');
+      process.env['ADHD_BACKLOG_DATABASE_PATH'] = join(work, 'scratch', 'backlog-v2.db');
+      const env = buildBacklogEnv({ adhdRoot, namespace: 'production' });
+      expect(nonProductionDbOverrideEscape(env)).toBeUndefined();
+    });
+
+    it('is undefined when no override is set', () => {
+      const adhdRoot = join(work, 'sandbox-root-none');
+      delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
+      const env = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' });
+      expect(nonProductionDbOverrideEscape(env)).toBeUndefined();
+    });
   });
 
   describe('BUG-CACHE-CWD-001 — resolveIrCacheFile is process.cwd()-independent', () => {
