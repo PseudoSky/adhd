@@ -21,7 +21,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { Scope } from '@adhd/environment-base-spec';
 import { cliPlugin } from '@adhd/apigen-plugin-cli-output';
 import { batchPlugin } from '@adhd/apigen-plugin-batch';
@@ -40,6 +40,7 @@ import {
   resolveBacklogDbPath,
   backlogEnvironmentSpec,
   isLiveProductionStore,
+  nonProductionDbOverrideEscape,
 } from './env.js';
 import {
   buildBacklogApigenPackage,
@@ -598,6 +599,28 @@ export async function runBacklogCli(
         'embedding:\n' +
         '  enabled: false\n'
     );
+  }
+  // 8c5a3ba5 (G1): a non-production namespace must never alias another store
+  // through ADHD_BACKLOG_DATABASE_PATH. Checked here, after the sandbox root is
+  // settled and before anything opens or prints a store path, so `sandbox-path`
+  // cannot report an isolated-looking root over a production dbPath.
+  const dbOverrideProbe = buildBacklogEnv({
+    scope: opts.scope,
+    adhdRoot: opts.adhdRoot,
+    namespace,
+  });
+  const escapedDbOverride = nonProductionDbOverrideEscape(dbOverrideProbe);
+  if (escapedDbOverride !== undefined) {
+    const env = errorEnvelope(
+      'invalid_argument',
+      `Invalid argument "ADHD_BACKLOG_DATABASE_PATH": the "${namespace}" namespace ` +
+        `refuses a database path outside its own data directory (${dirname(dbOverrideProbe.files.db)}) ` +
+        `because it would alias another store: ${escapedDbOverride}. ` +
+        'Unset ADHD_BACKLOG_DATABASE_PATH, or point it inside the namespace data directory.'
+    );
+    console.log(JSON.stringify(env));
+    process.exitCode = exitCodeForEnvelope(env);
+    return;
   }
   // BUG-BACKLOG-SANDBOX-IRCACHE-LEAK-001: `--namespace sandbox`'s promise is
   // "diverts the store away from the (fake) production HOME entirely, and
