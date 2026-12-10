@@ -23,11 +23,16 @@ export interface IdleShutdownOptions {
    */
   onShutdown?: () => Promise<void>
   /**
-   * `createPageTargetIdleShutdown` only (`IdleShutdown` ignores it): when true, `onShutdown` (the step that stops
-   * Chrome) runs after the page targets are closed. When false (default) only the targets are closed and
-   * `onShutdown` is not called. Default false.
+   * `createPageTargetIdleShutdown` only (`IdleShutdown` ignores it): when true AND {@link owned} is true,
+   * `onShutdown` (the step that stops Chrome) runs after the page targets are closed. Otherwise only the targets
+   * are closed and `onShutdown` is not called. Default false.
    */
   shutDownChrome?: boolean
+  /**
+   * `createPageTargetIdleShutdown` only: true when THIS process launched the Chrome (a `pid` came back from the
+   * launch). The Chrome-stop step runs only when `owned === true`; an attached Chrome is never stopped. Default false.
+   */
+  owned?: boolean
   /** Log function for diagnostics. */
   logger?: (msg: string) => void
 }
@@ -107,8 +112,13 @@ export function createPageTargetIdleShutdown(
     onShutdown: async () => {
       await closeTargets()
       if (opts.shutDownChrome) {
-        if (opts.onShutdown) await opts.onShutdown()
-        else opts.logger?.('[idle-shutdown] shutDownChrome is set but no onShutdown was given: only the page targets were closed')
+        if (!opts.onShutdown) {
+          opts.logger?.('[idle-shutdown] shutDownChrome is set but no onShutdown was given: only the page targets were closed')
+        } else if (opts.owned !== true) {
+          opts.logger?.('[idle-shutdown] shutDownChrome is set but this process did not launch Chrome (owned is not true): Chrome was left running')
+        } else {
+          await opts.onShutdown()
+        }
       }
     },
   })

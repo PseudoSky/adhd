@@ -227,7 +227,8 @@ describe('8468f7b1 AC2 [tests-unit-core.1] [fs-074] resolves the Chrome binary p
     m.platform.mockReturnValue('linux')
     await launchTracked(mod, 13)
     expect(m.spawn.mock.calls[0][0]).toBe(CHROME)
-    expect(m.execSync).not.toHaveBeenCalled()
+    // The launch's own port-holder probe runs lsof; the per-platform `which` lookup must not run.
+    expect(m.execSync).not.toHaveBeenCalledWith(expect.stringContaining('which'), expect.anything())
   })
 
 
@@ -384,6 +385,8 @@ describe('8468f7b1 AC2 [tests-unit-core.1] killChrome — tracked launch', () =>
   it('SIGTERMs the whole process group of the launched Chrome, then SIGKILLs stragglers', async () => {
     const mod = await loadFresh()
     await launchTracked(mod, 4242)
+    // The launch's port-holder probe is over; only the kill is measured below.
+    m.execSync.mockClear()
     const p = mod.killChrome(PORT)
     await vi.advanceTimersByTimeAsync(250)
     await p
@@ -395,6 +398,7 @@ describe('8468f7b1 AC2 [tests-unit-core.1] killChrome — tracked launch', () =>
   it('never shells out to lsof for a Chrome this session launched', async () => {
     const mod = await loadFresh()
     await launchTracked(mod, 4242)
+    m.execSync.mockClear()
     const p = mod.killChrome(PORT)
     await vi.advanceTimersByTimeAsync(250)
     await p

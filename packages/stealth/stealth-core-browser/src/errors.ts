@@ -21,6 +21,7 @@ export const ERROR_CODES = [
   // environment
   'CHROME_NOT_FOUND',
   'PORT_IN_USE',
+  'PORT_HELD_BY_OTHER_PROCESS',
   'NODE_TOO_OLD',
   'CHROME_NOT_RUNNING',
   // library
@@ -71,6 +72,7 @@ export interface StealthCoreBrowserErrorInit {
 const REMEDIATION: Record<ErrorCode, string> = {
   CHROME_NOT_FOUND: 'Install Google Chrome in its standard location (library callers may also pass chromePath to cdp.launchChrome), then retry.',
   PORT_IN_USE: 'Free the port or choose another remote-debugging port.',
+  PORT_HELD_BY_OTHER_PROCESS: 'Stop the process named in detail.holderCommand (it is not Chrome serving DevTools), or pass another port, or omit the port so the next free one is used.',
   NODE_TOO_OLD: 'Upgrade Node.js to version 22.5 or newer.',
   CHROME_NOT_RUNNING: 'Start Chrome with launchChrome, then retry.',
   CHROME_START_TIMEOUT: 'Check that the Chrome profile is not locked by another process, then retry the launch.',
@@ -107,6 +109,7 @@ const REMEDIATION: Record<ErrorCode, string> = {
 const EXIT_CODES: Record<ErrorCode, number> = {
   CHROME_NOT_FOUND: 10,
   PORT_IN_USE: 11,
+  PORT_HELD_BY_OTHER_PROCESS: 14,
   NODE_TOO_OLD: 12,
   CHROME_NOT_RUNNING: 13,
   CHROME_START_TIMEOUT: 20,

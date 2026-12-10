@@ -123,7 +123,7 @@ describe('8468f7b1 AC2 [tests-unit-core.1] createPageTargetIdleShutdown', () => 
     const order: string[] = []
     createPageTargetIdleShutdown(
       async () => { order.push('targets') },
-      { timeoutMs: 200, shutDownChrome: true, onShutdown: async () => { order.push('chrome') } },
+      { timeoutMs: 200, shutDownChrome: true, owned: true, onShutdown: async () => { order.push('chrome') } },
     )
     await vi.advanceTimersByTimeAsync(200)
     expect(order).toEqual(['targets', 'chrome'])
@@ -140,7 +140,7 @@ describe('8468f7b1 AC2 [tests-unit-core.1] createPageTargetIdleShutdown', () => 
 
   it('[resolve-findings.2] F155 a failing Chrome-stop step is logged, not thrown', async () => {
     const logger = vi.fn()
-    createPageTargetIdleShutdown(async () => undefined, { timeoutMs: 200, shutDownChrome: true, logger, onShutdown: async () => { throw new Error('kill failed') } })
+    createPageTargetIdleShutdown(async () => undefined, { timeoutMs: 200, shutDownChrome: true, owned: true, logger, onShutdown: async () => { throw new Error('kill failed') } })
     await vi.advanceTimersByTimeAsync(200)
     expect(logger).toHaveBeenCalledWith('[idle-shutdown] error: kill failed')
   })

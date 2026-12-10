@@ -78,9 +78,13 @@ async function cdpFetch(cdpHost: string, path: string): Promise<Response> {
     clearTimeout(timer)
   }
   if (!res.ok) {
+    // A 404 is a listener that answers HTTP but has no DevTools endpoint, not a Chrome in transition.
+    const meaning = res.status === 404
+      ? 'the listener on that port is not serving Chrome DevTools'
+      : 'Chrome may be starting or shutting down'
     throw StealthCoreBrowserError.of(
       'CDP_BAD_RESPONSE',
-      `CDP on ${cdpHost} returned HTTP ${res.status} for ${path} — Chrome may be starting or shutting down`,
+      `CDP on ${cdpHost} returned HTTP ${res.status} for ${path} — ${meaning}`,
       { detail: { cdpHost, path, status: res.status } },
     )
   }

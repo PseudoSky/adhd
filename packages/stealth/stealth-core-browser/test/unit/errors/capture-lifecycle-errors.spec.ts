@@ -79,7 +79,7 @@ describe('8468f7b1 [prod-errors.2] the recording sinks fail with typed capture c
 describe('8468f7b1 [prod-errors.6] docs/ERRORS.md documents every code, its exit status and remediation, in registry order', () => {
   const doc = readFileSync(new URL('../../../docs/ERRORS.md', import.meta.url), 'utf8')
 
-  it('lists the 32 codes in the order of ERROR_CODES, each row carrying exitCodeFor(code)', () => {
+  it('lists the 33 codes in the order of ERROR_CODES, each row carrying exitCodeFor(code)', () => {
     const rows = [...doc.matchAll(/^\| `([A-Z_]+)` \| (\d+) \|/gm)].map((m) => [m[1], Number(m[2])] as const)
     expect(rows.map((r) => r[0])).toEqual([...ERROR_CODES])
     for (const [code, exit] of rows) expect(exit).toBe(exitCodeFor(code))

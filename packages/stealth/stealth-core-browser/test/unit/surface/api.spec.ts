@@ -21,6 +21,7 @@ const lib = vi.hoisted(() => ({
   shutdownIdleAt: vi.fn(),
   readActivity: vi.fn(),
   readContext: vi.fn(),
+  execSync: vi.fn((_cmd: string) => ''),
 }))
 
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
@@ -34,6 +35,8 @@ vi.mock('../../../src/lib/managers.js', () => ({
   noteManagerActivity: lib.noteManagerActivity,
   shutdownIdleAt: lib.shutdownIdleAt,
 }))
+// An unpinned launch probes the port's holder through lsof; the spec stays off the developer's real listeners.
+vi.mock('node:child_process', async (orig) => ({ ...(await orig<Record<string, unknown>>()), execSync: lib.execSync }))
 vi.mock('../../../src/lib/queries/activity.js', () => ({ checkChromeActivity: lib.readActivity }))
 vi.mock('../../../src/lib/queries/context.js', () => ({ getPageContext: lib.readContext }))
 
@@ -110,6 +113,23 @@ describe('launchChrome', () => {
     lib.managerFor.mockReturnValue({ ready: vi.fn().mockResolvedValue(undefined) })
     expect(await launchChrome()).toEqual({ ok: true, port: 9222 })
     expect(lib.managerFor).toHaveBeenCalledWith('127.0.0.1', 9222, undefined)
+  })
+
+  it('an unpinned launch whose default port is held by another process returns and manages the next free port', async () => {
+    // lsof reports pid 4242 on 9222 only; ps reports that pid as a non-DevTools server.
+    lib.execSync.mockImplementation((cmd: string) => {
+      if (cmd.includes('tcp:9222')) return '4242'
+      if (cmd.includes('ps -o command=') && cmd.includes('4242')) return '/usr/bin/python3 -m http.server'
+      return ''
+    })
+    lib.isChromeReachable.mockResolvedValue(false)
+    lib.managerFor.mockReturnValue({ ready: vi.fn().mockResolvedValue(undefined) })
+    try {
+      expect(await launchChrome()).toEqual({ ok: true, port: 9223 })
+      expect(lib.managerFor).toHaveBeenCalledWith('127.0.0.1', 9223, undefined)
+    } finally {
+      lib.execSync.mockImplementation(() => '')
+    }
   })
 })
 
