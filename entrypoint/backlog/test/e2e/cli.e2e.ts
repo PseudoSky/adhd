@@ -498,7 +498,13 @@ describe('runBacklogCli — live CLI mount, real spawned dist/index.js bin, temp
 
   it('BUG-002: ADHD_BACKLOG_DATABASE_PATH redirects the store the bin opens — the env var wins over the scope-root fallback', () => {
     adhdRoot = mkdtempSync(join(tmpdir(), 'backlog-sandbox-cli-dbpath-'));
-    const redirectDb = join(adhdRoot, 'redirect', 'backlog.db');
+    // 8c5a3ba5: a sandbox run may only redirect inside its own data directory;
+    // an override outside it is refused (see the 8c5a3ba5 describe below).
+    const redirectDb = join(
+      buildBacklogEnv({ adhdRoot, namespace: 'sandbox' }).paths['data'] as string,
+      'redirect',
+      'backlog.db'
+    );
 
     const res = runBin(['query', '--input', '{}'], {
       ADHD_ROOT: adhdRoot,
@@ -521,6 +527,85 @@ describe('runBacklogCli — live CLI mount, real spawned dist/index.js bin, temp
       existsSync(fallback),
       'the scope-root fallback must not be created when the env var is set'
     ).toBe(false);
+  });
+
+  // 8c5a3ba5 (G1): a non-production namespace must never alias the production
+  // store through ADHD_BACKLOG_DATABASE_PATH. Pre-fix, `--namespace sandbox`
+  // printed an isolated-looking root while `dbPath` (and every write) landed
+  // in the env-named production file.
+  describe('8c5a3ba5: --namespace sandbox refuses an ADHD_BACKLOG_DATABASE_PATH outside its own data directory', () => {
+    it('refuses a store command and sandbox-path (non-zero, invalid_argument) and creates nothing at the aliased path', () => {
+      const work = mkdtempSync(join(tmpdir(), 'backlog-alias-refuse-'));
+      const aliased = join(work, 'production-like', 'backlog-v2.db');
+      try {
+        const query = runBin(['query', '--input', '{}'], {
+          ADHD_BACKLOG_DATABASE_PATH: aliased,
+        });
+        expect(
+          query.status,
+          `query must refuse; stdout:\n${query.stdout}\nstderr:\n${query.stderr}`
+        ).not.toBe(0);
+        expect(query.stdout).toContain('"invalid_argument"');
+        expect(query.stdout).toContain('ADHD_BACKLOG_DATABASE_PATH');
+
+        const sandboxPath = runBin(['sandbox-path'], {
+          ADHD_BACKLOG_DATABASE_PATH: aliased,
+        });
+        expect(
+          sandboxPath.status,
+          `sandbox-path must refuse; stdout:\n${sandboxPath.stdout}\nstderr:\n${sandboxPath.stderr}`
+        ).not.toBe(0);
+        expect(sandboxPath.stdout).toContain('"invalid_argument"');
+        expect(sandboxPath.stdout).not.toContain('"dbPath"');
+
+        expect(
+          existsSync(aliased),
+          'a refused namespace must not create the aliased store'
+        ).toBe(false);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses --namespace test the same way when the override points at another store', () => {
+      const work = mkdtempSync(join(tmpdir(), 'backlog-alias-test-ns-'));
+      const aliased = join(work, 'other-store', 'backlog-v2.db');
+      try {
+        const res = runBinRaw(
+          ['--namespace', 'test', 'query', '--input', '{}'],
+          work,
+          { ADHD_BACKLOG_DATABASE_PATH: aliased, HOME: work }
+        );
+        expect(
+          res.status,
+          `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+        ).not.toBe(0);
+        expect(res.stdout).toContain('"invalid_argument"');
+        expect(existsSync(aliased)).toBe(false);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    });
+
+    it('positive control: an override that stays inside the sandbox data directory is still honoured', () => {
+      const root = mkdtempSync(join(tmpdir(), 'backlog-sandbox-alias-ok-'));
+      try {
+        const dataDir = buildBacklogEnv({
+          adhdRoot: root,
+          namespace: 'sandbox',
+        }).paths['data'] as string;
+        const inside = join(dataDir, 'custom', 'backlog-v2.db');
+        const res = runBin(['sandbox-path'], {
+          ADHD_ROOT: root,
+          ADHD_BACKLOG_DATABASE_PATH: inside,
+        });
+        expect(res.status, `stderr:\n${res.stderr}`).toBe(0);
+        const body = JSON.parse(res.stdout.trim()) as { dbPath: string };
+        expect(body.dbPath).toBe(inside);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   it('BUG-002 regression guard: with ADHD_BACKLOG_DATABASE_PATH unset, the bin still opens the scope-root fallback as before', () => {
