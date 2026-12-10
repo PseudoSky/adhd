@@ -40,7 +40,8 @@ vi.mock('node:fs', () => ({
   readFileSync: m.readFileSync,
 }))
 vi.mock('node:os', () => ({ homedir: m.homedir, platform: m.platform, tmpdir: m.tmpdir }))
-vi.mock('../../../src/lib/cdp/targets.js', () => ({ isChromeReachable: m.isChromeReachable }))
+vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false, isChromeReachable: m.isChromeReachable }))
 
 import { launchChrome, type ProcessProbe } from '../../../src/lib/cdp/browser.js'
 import { createPageTargetIdleShutdown } from '../../../src/lib/cdp/shutdown.js'

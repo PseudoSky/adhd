@@ -70,11 +70,12 @@ describe('8468f7b1 [chrome-lifecycle.9] shutdown() is forced and local', () => {
     expect(a.link.reapCalls).toBe(0)
   })
 
-  it('shutdown() works before ready() (no idle timer, no link yet)', async () => {
+  it('shutdown() before ready() on a Chrome this process did not launch leaves it running (no idle timer, no link yet)', async () => {
     world.chromeUp = true
     const c = client(makeHub(), 11)
     await expect(c.manager.shutdown()).resolves.toBeUndefined()
-    expect(world.events).toEqual(['close-pages', `kill:${PORT}`])
+    expect(world.events).toEqual([])
+    expect(world.chromeUp).toBe(true)
   })
 })
 

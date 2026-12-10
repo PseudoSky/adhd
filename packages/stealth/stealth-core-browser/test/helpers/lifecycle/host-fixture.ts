@@ -92,6 +92,8 @@ export function makeHost(overrides: Partial<ReaperHostDeps> = {}, init: Partial<
     onActivity: () => {
       world.activityTouches++
     },
+    // Occupant-kill tests opt in explicitly: the reaper's default scope is launched-only.
+    scope: 'port-occupant',
     ...overrides,
   }
   const host = createReaperHost(deps)

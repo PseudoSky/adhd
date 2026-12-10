@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const machine = vi.hoisted(() => ({ spawn: undefined as undefined | ((c: string, a: string[], o: Record<string, unknown>) => unknown) }))
+vi.mock('../../../src/lib/cdp/targets.js', async (orig) => ({ ...(await orig<Record<string, unknown>>()), answersHttp: async () => false }))
 vi.mock('node:child_process', async (orig) => {
   const real = await orig<typeof import('node:child_process')>()
   return { ...real, spawn: (c: string, a: string[], o: Record<string, unknown>) => machine.spawn?.(c, a, o), execSync: () => '/usr/bin/stand-in-browser\n' }

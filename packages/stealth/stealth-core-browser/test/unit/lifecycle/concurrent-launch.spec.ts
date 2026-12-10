@@ -53,6 +53,7 @@ vi.mock('node:fs', () => ({
 }))
 vi.mock('node:os', () => ({ homedir: () => '/home/u', platform: () => 'darwin', tmpdir: () => '/tmp' }))
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false,
   isChromeReachable: vi.fn(async (host: string) => {
     sim.probed.push(host)
     return sim.chromeUp

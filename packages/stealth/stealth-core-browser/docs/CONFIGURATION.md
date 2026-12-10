@@ -15,7 +15,7 @@ Every default of `@adhd/stealth-core-browser`, verbatim from the source, and the
 | Idle timeout | `120_000` ms (2 minutes) | `ChromeManagerOptions.idleTimeoutMs` |
 | Shutdown grace | `30_000` ms | `ChromeManagerOptions.shutdownGraceMs` |
 | Orphan window | `30_000` ms | `ChromeManagerOptions.orphanWindowMs` |
-| Reaper scope | `port-occupant` | `ChromeManagerOptions.reaperScope` |
+| Reaper scope | `launched-only` | `ChromeManagerOptions.reaperScope` |
 | History keeps Chrome alive | `true` (a visit within 2 minutes) | `ChromeManagerOptions.checkHistory` |
 | Keep alive | `false` (the idle timer is armed) | `ChromeManagerOptions.keepAlive` |
 | `checkChromeActivity` window | `2` minutes | `CheckChromeActivityInput.withinMinutes` |
@@ -63,7 +63,7 @@ If the directory cannot be created or is not safely owned, the manager runs in d
 `ChromeManagerOptions` (namespace `chromeManager`) in full: `cdpHost` (default `127.0.0.1:9222`), `idleTimeoutMs`, `keepAlive`, `entryPath`, `userDataDir`, `checkHistory`, `shutdownGraceMs`, `orphanWindowMs`, `stateDir`, `reaperScope`, `link`, `logger` (default `console.error`).
 
 - `stateDir` replaces the state directory above.
-- `reaperScope: 'port-occupant'` (default) lets the reaper close whichever Chrome answers on the port; `'launched-only'` closes only a Chrome whose ownership record proves this tool launched it.
+- `reaperScope: 'launched-only'` (default) lets the reaper close only a Chrome whose ownership record proves this tool launched it; a Chrome it did not launch is never signalled. `'port-occupant'` is an explicit opt-in that lets the reaper close whichever Chrome answers on the port.
 - `orphanWindowMs` is how long a reaper nobody uses stays alive after Chrome is gone.
 
 A Chrome that answers on the port but was not started with this profile is not attached to: `LAUNCH_FAILED` with `detail.reason` `foreign-profile`.

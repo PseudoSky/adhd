@@ -35,7 +35,8 @@ vi.mock('node:fs', () => ({
   statSync: m.statSync,
 }))
 vi.mock('node:os', () => ({ homedir: m.homedir, platform: m.platform, tmpdir: m.tmpdir }))
-vi.mock('../../../src/lib/cdp/targets.js', () => ({ isChromeReachable: m.isChromeReachable }))
+vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false, isChromeReachable: m.isChromeReachable }))
 
 import { launchChrome } from '../../../src/lib/cdp/browser.js'
 import { StealthCoreBrowserError } from '../../../src/errors.js'

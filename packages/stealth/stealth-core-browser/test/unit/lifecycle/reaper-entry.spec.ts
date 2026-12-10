@@ -52,6 +52,8 @@ interface Served {
 const orphanWindowMs = 12_000
 const CFG: ChromeReaperConfig = {
   port: PORT,
+  // Occupant-kill tests opt in explicitly: the reaper's default scope is launched-only.
+  scope: 'port-occupant',
   stateDir: STATE_DIR,
   socketPath: `${STATE_DIR}/reaper.sock`,
   idleTimeoutMs: 20_000,

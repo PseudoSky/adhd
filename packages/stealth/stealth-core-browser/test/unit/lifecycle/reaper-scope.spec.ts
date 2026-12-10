@@ -29,7 +29,8 @@ const m = vi.hoisted(() => ({
 
 vi.mock('node:child_process', () => ({ execSync: m.execSync, spawn: m.spawn }))
 vi.mock('node:os', () => ({ homedir: () => '/fake/home', platform: () => 'darwin', tmpdir: () => '/fake/tmp' }))
-vi.mock('../../../src/lib/cdp/targets.js', () => ({ isChromeReachable: m.isChromeReachable }))
+vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false, isChromeReachable: m.isChromeReachable }))
 
 const PORT = 9333
 let d: ProcessDoubles
@@ -45,7 +46,7 @@ async function hostWith(scope: ReaperScope | undefined, owner: OwnerRecord | nul
   const browser = await import('../../../src/lib/cdp/browser.js')
   const h = makeHost(
     {
-      ...(scope ? { scope } : {}),
+      scope,
       owner: {
         read: () => owner,
         isValid: (rec) => isSameProcess(rec.pid, rec.procStart),
@@ -86,10 +87,18 @@ const ownCmd = (pid: number): Record<string, string> => ({
   [`ps -o command= -p ${pid}`]: `/Applications/Google Chrome --user-data-dir=${HOME_PROFILE} --no-first-run`,
 })
 
-describe("8468f7b1 [chrome-lifecycle.12] scope 'port-occupant' (default)", () => {
-  it('with no owner record signals the port occupant found by lsof, with its pgid', async () => {
+describe("8468f7b1 [chrome-lifecycle.12] scope 'port-occupant' (explicit opt-in; the default is launched-only)", () => {
+  it('the default scope with no owner record signals nothing and never probes the port', async () => {
     m.execSync.mockImplementation(execScript({ lsof: '5150', ...ownCmd(5150), 'ps -o pgid= -p 5150': '5100' }))
     const h = await hostWith(undefined, null)
+    expect(await reap(h)).toMatchObject({ action: 'none', reaped: false })
+    expect(m.execSync).not.toHaveBeenCalledWith(`lsof -ti tcp:${PORT} -sTCP:LISTEN 2>/dev/null`, expect.anything())
+    expect(signals(d.log)).toEqual([])
+  })
+
+  it('an explicit port-occupant scope with no owner record signals the port occupant found by lsof, with its pgid', async () => {
+    m.execSync.mockImplementation(execScript({ lsof: '5150', ...ownCmd(5150), 'ps -o pgid= -p 5150': '5100' }))
+    const h = await hostWith('port-occupant', null)
     expect(await reap(h)).toMatchObject({ action: 'reap', reaped: true })
     expect(m.execSync).toHaveBeenCalledWith(`lsof -ti tcp:${PORT} -sTCP:LISTEN 2>/dev/null`, expect.anything())
     expect(signals(d.log)[0]).toEqual({ pid: -5100, sig: 'SIGTERM' })

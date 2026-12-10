@@ -18,6 +18,7 @@ const world = vi.hoisted(() => ({
 }))
 
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false,
   createIsolatedPageTarget: vi.fn(async () => ({
     targetId: 'T1',
     browserContextId: 'ctx-1',

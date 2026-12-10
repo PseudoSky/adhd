@@ -23,6 +23,7 @@ const lib = vi.hoisted(() => ({
 }))
 
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false,
   isChromeReachable: lib.isChromeReachable,
   getChromeInfo: lib.getChromeInfo,
   listPageTargetsOnly: lib.listPageTargetsOnly,

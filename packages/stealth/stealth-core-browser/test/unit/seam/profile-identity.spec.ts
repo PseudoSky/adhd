@@ -29,7 +29,8 @@ const m = vi.hoisted(() => ({
 vi.mock('node:child_process', () => ({ execSync: m.execSync, spawn: m.spawn }))
 vi.mock('node:fs', async () => (await import('../../helpers/lifecycle/manager-world.js')).fsModule())
 vi.mock('node:os', () => ({ homedir: () => '/home/operator', platform: () => 'darwin', tmpdir: () => '/tmp' }))
-vi.mock('../../../src/lib/cdp/targets.js', () => ({ isChromeReachable: m.isChromeReachable }))
+vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false, isChromeReachable: m.isChromeReachable }))
 
 import { resetWorld, world } from '../../helpers/lifecycle/manager-world.js'
 import type { ProcessProbe } from '../../../src/lib/cdp/browser.js'
