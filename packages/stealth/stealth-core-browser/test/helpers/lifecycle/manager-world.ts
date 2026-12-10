@@ -42,7 +42,7 @@ export interface ManagerWorld {
   fs: MemFs
   chromeUp: boolean
   /** What the next launch does when Chrome is down. */
-  launch: 'ok' | 'fail' | 'unreachable'
+  launch: 'ok' | 'fail' | 'unreachable' | 'port-held'
   nextPid: number
   /** Chrome processes started by `ensureChromeRunning`. */
   spawns: number
@@ -144,6 +144,7 @@ export function browserModule(spy: Spy = plain): Record<string, unknown> {
       world.ensureCalls++
       if (world.chromeUp) return { pid: null, port, profileDir: '/profile' }
       if (world.launch === 'fail') throw new Error('Chrome binary not found at "/nowhere"')
+      if (world.launch === 'port-held') throw Object.assign(new Error(`Port ${port} is held by another process`), { code: 'PORT_HELD_BY_OTHER_PROCESS' })
       world.spawns++
       if (world.launch === 'unreachable') throw new Error(`Chrome did not start CDP on port ${port} within 10s`)
       const pid = world.nextPid++

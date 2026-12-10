@@ -201,7 +201,7 @@ export interface PortHolder {
 /**
  * The first listener on `port` that is not this tool's own Chrome starting up, or null when the port has none.
  * A listener whose command line cannot be read is treated as a holder: an unknown process is not launched beside.
- * Synchronous on purpose: the launch's spawn stays on the same tick as the reachability check it follows.
+ * Synchronous on purpose: it adds no awaited I/O to the launch path. The probe calls are blocking process reads.
  */
 function portHolder(port: number, profileDir: string, probe: ProcessProbe): PortHolder | null {
   for (const pid of probe.listeners(port)) {

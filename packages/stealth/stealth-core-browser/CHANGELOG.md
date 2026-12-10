@@ -7,7 +7,9 @@ All notable changes to `@adhd/stealth-core-browser` are documented here. The for
 ### Added
 
 - `PORT_HELD_BY_OTHER_PROCESS` (exit 14): a CDP port held by a listener that is not serving DevTools is never launched onto. The error carries `detail.holderPid` and `detail.holderCommand`. Launching without a `port` selects the next free port within 10 ports and returns it in `port`. `selectLaunchPort` holds the decision.
-- `createPageTargetIdleShutdown` takes `owned`. The Chrome-stop step runs only when `owned` is `true`; an attached Chrome is never stopped by an idle shutdown.
+### Changed
+
+- **Breaking:** `createPageTargetIdleShutdown` takes `owned`. The Chrome-stop step (`onShutdown`) runs only when `owned` is `true`. A caller that sets `shutDownChrome: true` without `owned: true` now leaves Chrome running and logs why. Pass `owned: true` when this process launched the Chrome (a non-null `pid` from the launch).
 
 ### Fixed
 
