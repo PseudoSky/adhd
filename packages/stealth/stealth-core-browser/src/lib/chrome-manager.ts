@@ -276,6 +276,8 @@ export class ChromeManager {
     } catch (err) {
       // A refusal to attach to somebody else's Chrome is not a failed launch: it must not feed the breaker, and its detail survives.
       if (isLifecycleError(err, 'LAUNCH_FAILED') && err.detail?.['reason'] === 'foreign-profile') throw err
+      // A port held by another process is a refusal to launch, not a failed launch: it must not feed the breaker.
+      if ((err as { code?: unknown } | null)?.code === 'PORT_HELD_BY_OTHER_PROCESS') throw err
       breaker.recordFailure()
       const msg = errorMessage(err)
       this.log(`Failed to ensure Chrome running: ${msg}`)

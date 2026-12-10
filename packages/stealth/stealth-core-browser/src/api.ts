@@ -22,6 +22,7 @@
 import { StealthCoreBrowserError } from './errors.js'
 import { resolveEndpoint as resolveChromeEndpoint } from './lib/endpoint.js'
 import { lifecycleError } from './lib/lifecycle/errors.js'
+import { selectLaunchPort } from './lib/cdp/browser.js'
 import { getChromeInfo, isChromeReachable, listPageTargetsOnly } from './lib/cdp/targets.js'
 import { isManagedAt, managerFor, noteManagerActivity, shutdownIdleAt } from './lib/managers.js'
 import { checkChromeActivity as readChromeActivity } from './lib/queries/activity.js'
@@ -182,7 +183,12 @@ export async function chromeStatus(input?: ChromeEndpointInput): Promise<ChromeS
  * repeatedly: an already running Chrome is reused.
  */
 export async function launchChrome(input?: LaunchChromeInput): Promise<LaunchChromeResult> {
-  const { host, port } = resolveEndpoint({ port: input?.port })
+  // An unpinned launch takes the next free port when the default one is held by another process; the returned `port`
+  // is the one used, and every later verb on this Chrome must address it.
+  const port = input?.port === undefined
+    ? (await selectLaunchPort(input?.userDataDir === undefined ? {} : { profileDir: input.userDataDir })).port
+    : resolveEndpoint({ port: input.port }).port
+  const { host } = resolveEndpoint({ port })
   try {
     await managerFor(host, port, input?.userDataDir).ready()
   } catch (err) {

@@ -15,7 +15,7 @@ import { CAPTURE_ERROR_CODES, CaptureError } from '../../../src/lib/recording/er
 import { LIFECYCLE_ERROR_CODES, LifecycleError, lifecycleErrors } from '../../../src/lib/lifecycle/errors.js'
 import * as root from '../../../src/index.js'
 
-const ENVIRONMENT = ['CHROME_NOT_FOUND', 'PORT_IN_USE', 'NODE_TOO_OLD', 'CHROME_NOT_RUNNING']
+const ENVIRONMENT = ['CHROME_NOT_FOUND', 'PORT_IN_USE', 'PORT_HELD_BY_OTHER_PROCESS', 'NODE_TOO_OLD', 'CHROME_NOT_RUNNING']
 const LIBRARY = [
   'CHROME_START_TIMEOUT', 'CDP_UNREACHABLE', 'CDP_BAD_RESPONSE', 'TARGET_NOT_FOUND', 'CDP_CONNECT_FAILED', 'CDP_NOT_CONNECTED',
   'CDP_TIMEOUT', 'CDP_REMOTE_ERROR', 'CDP_SESSION_CLOSED', 'CDP_SEND_FAILED', 'NAVIGATION_FAILED', 'PAGE_SETTLE_FAILED',
@@ -23,10 +23,10 @@ const LIBRARY = [
 ]
 
 describe('8468f7b1 [prod-errors.1] the ERROR_CODES registry (PA5.1)', () => {
-  it('names exactly the 32 failure modes: 4 environment, 14 library, 8 capture, 6 lifecycle, in that order', () => {
+  it('names exactly the 33 failure modes: 5 environment, 14 library, 8 capture, 6 lifecycle, in that order', () => {
     expect([...ERROR_CODES]).toEqual([...ENVIRONMENT, ...LIBRARY, ...CAPTURE_ERROR_CODES, ...LIFECYCLE_ERROR_CODES])
-    expect(ERROR_CODES).toHaveLength(32)
-    expect(new Set(ERROR_CODES).size).toBe(32)
+    expect(ERROR_CODES).toHaveLength(33)
+    expect(new Set(ERROR_CODES).size).toBe(33)
   })
 
   it.each(ERROR_CODES)('%s carries its code and a remediation message that names a next step', (code) => {

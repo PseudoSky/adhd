@@ -187,6 +187,70 @@ function assertOwnChrome(port: number, profileDir: string, opts: LaunchChromeOpt
   throw foreignProfileError(port, profileDir, id.why)
 }
 
+// ─── Port selection (a port held by something that is not DevTools is never launched onto) ───
+
+/** How many consecutive ports, from the requested (or default) one, an unpinned launch may try before it gives up. */
+export const PORT_SCAN_LIMIT = 10
+
+/** The listener that holds a port without serving DevTools: its pid, and its command line when it can be read. */
+export interface PortHolder {
+  pid: number
+  command: string | null
+}
+
+/**
+ * The first listener on `port` that is not this tool's own Chrome starting up, or null when the port has none.
+ * A listener whose command line cannot be read is treated as a holder: an unknown process is not launched beside.
+ * Synchronous on purpose: the launch's spawn stays on the same tick as the reachability check it follows.
+ */
+function portHolder(port: number, profileDir: string, probe: ProcessProbe): PortHolder | null {
+  for (const pid of probe.listeners(port)) {
+    const command = probe.commandLine(pid)
+    if (command !== null && commandLineCarriesProfile(command, profileDir)) continue
+    return { pid, command }
+  }
+  return null
+}
+
+/** The typed refusal to launch onto a port that another process holds without serving DevTools. */
+function portHeldError(port: number, holder: PortHolder, scanned: number): StealthCoreBrowserError {
+  const who = holder.command === null ? `pid ${holder.pid}` : `pid ${holder.pid} (${holder.command})`
+  const range = scanned > 1 ? ` No free port in ${port}-${port + scanned - 1}.` : ''
+  return StealthCoreBrowserError.of(
+    'PORT_HELD_BY_OTHER_PROCESS',
+    `Port ${port} is held by ${who}, which is not serving Chrome DevTools; Chrome was not launched on it.${range}`,
+    { detail: { port, holderPid: holder.pid, holderCommand: holder.command, scanned } },
+  )
+}
+
+/**
+ * The port a launch may use, decided before anything is spawned.
+ *
+ * A port that answers DevTools is returned with `reachable: true`: the caller's identity check decides attach or
+ * refuse (`foreign-profile`). A port that is not reachable and held by a listener that is not this tool's Chrome is
+ * refused with PORT_HELD_BY_OTHER_PROCESS when the caller pinned it; when the caller did not pin a port, the next
+ * port with no such holder is chosen, within PORT_SCAN_LIMIT ports. A free port is returned with `reachable: false`.
+ */
+export async function selectLaunchPort(opts: { port?: number; profileDir?: string; probe?: ProcessProbe } = {}): Promise<{ port: number; reachable: boolean }> {
+  const pinned = opts.port !== undefined
+  const base = opts.port ?? DEFAULT_CDP_PORT
+  const profileDir = resolvedProfileDir({ ...(opts.profileDir === undefined ? {} : { profileDir: opts.profileDir }) })
+  const probe = opts.probe ?? systemProcessProbe
+  const scanned = pinned ? 1 : PORT_SCAN_LIMIT
+  let firstHeld: { port: number; holder: PortHolder } | null = null
+  for (let i = 0; i < scanned; i++) {
+    const port = base + i
+    if (await isChromeReachable(`127.0.0.1:${port}`)) return { port, reachable: true }
+    const holder = portHolder(port, profileDir, probe)
+    if (holder === null) return { port, reachable: false }
+    if (pinned) throw portHeldError(port, holder, 1)
+    firstHeld ??= { port, holder }
+  }
+  // Every scanned port is held: report the first one, so the refusal names a real holder.
+  if (firstHeld === null) throw new Error('unreachable: a scan of at least one port records a holder before it gives up')
+  throw portHeldError(firstHeld.port, firstHeld.holder, scanned)
+}
+
 // ─── Process tracking ─────────────────────────────────────────────────────────
 
 /** The pid of the Chrome this process launched, per CDP port: one port's launch never decides another port's kill. */
@@ -209,13 +273,20 @@ export async function launchChrome(opts: LaunchChromeOptions = {}): Promise<{
   alreadyRunning: boolean
   profileDir: string
 }> {
-  const port = opts.port ?? DEFAULT_CDP_PORT
-  const cdpHost = `127.0.0.1:${port}`
   const profileDir = opts.profileDir ?? defaultProfileDir()
   const chromePath = opts.chromePath ?? defaultChromePath()
 
-  // Check if already running: attach only to this tool's own Chrome, never to the operator's.
-  if (await isChromeReachable(cdpHost)) {
+  // The port is chosen before anything is spawned: a port held by a non-DevTools listener is never launched onto.
+  const selected = await selectLaunchPort({
+    ...(opts.port === undefined ? {} : { port: opts.port }),
+    profileDir,
+    ...(opts.probe === undefined ? {} : { probe: opts.probe }),
+  })
+  const port = selected.port
+  const cdpHost = `127.0.0.1:${port}`
+
+  // Already running: attach only to this tool's own Chrome, never to the operator's.
+  if (selected.reachable) {
     assertOwnChrome(port, profileDir, opts)
     return { pid: null, port, alreadyRunning: true, profileDir }
   }
@@ -320,11 +391,17 @@ export async function ensureChromeRunning(opts: LaunchChromeOptions = {}): Promi
   port: number
   profileDir: string
 }> {
-  const port = opts.port ?? DEFAULT_CDP_PORT
-  const cdpHost = `127.0.0.1:${port}`
   const resolvedProfile = opts.profileDir ?? defaultProfileDir()
+  // The port is chosen before the lock: a port held by a non-DevTools listener is never launched onto.
+  const selected = await selectLaunchPort({
+    ...(opts.port === undefined ? {} : { port: opts.port }),
+    profileDir: resolvedProfile,
+    ...(opts.probe === undefined ? {} : { probe: opts.probe }),
+  })
+  const port = selected.port
+  const cdpHost = `127.0.0.1:${port}`
 
-  if (await isChromeReachable(cdpHost)) {
+  if (selected.reachable) {
     assertOwnChrome(port, resolvedProfile, opts)
     return { pid: null, port, profileDir: resolvedProfile }
   }
@@ -348,7 +425,7 @@ export async function ensureChromeRunning(opts: LaunchChromeOptions = {}): Promi
       return { pid: null, port, profileDir: resolvedProfile }
     }
     if (!opts.quiet) console.error(`[cdp] Chrome not found on port ${port} — launching...`)
-    return await launchChrome(opts)
+    return await launchChrome({ ...opts, port })
   } finally {
     try { closeSync(fd) } catch { /* ignore */ }
     try { unlinkSync(launchLockPath(port)) } catch { /* ignore */ }

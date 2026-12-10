@@ -34,6 +34,8 @@ vi.mock('../../../src/lib/managers.js', () => ({
   noteManagerActivity: lib.noteManagerActivity,
   shutdownIdleAt: lib.shutdownIdleAt,
 }))
+// An unpinned launch probes the port's holder through lsof; the spec stays off the developer's real listeners.
+vi.mock('node:child_process', async (orig) => ({ ...(await orig<Record<string, unknown>>()), execSync: vi.fn(() => '') }))
 vi.mock('../../../src/lib/queries/activity.js', () => ({ checkChromeActivity: lib.readActivity }))
 vi.mock('../../../src/lib/queries/context.js', () => ({ getPageContext: lib.readContext }))
 

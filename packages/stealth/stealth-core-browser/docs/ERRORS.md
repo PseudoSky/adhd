@@ -29,6 +29,7 @@ The codes below are listed in the order of `ERROR_CODES`.
 | --- | --- | --- | --- |
 | `CHROME_NOT_FOUND` | 10 | No Chrome binary exists at the resolved path, or spawning it failed with ENOENT. | Install Google Chrome in its standard location (library callers may also pass chromePath to cdp.launchChrome), then retry. |
 | `PORT_IN_USE` | 11 | The remote-debugging port is already taken (spawn failed with EADDRINUSE). | Free the port or choose another remote-debugging port. |
+| `PORT_HELD_BY_OTHER_PROCESS` | 14 | A listener that is not serving Chrome DevTools holds the port (for example an HTTP server answering 404 on every path), so Chrome was not launched on it. detail.holderPid and detail.holderCommand name the holder. An unpinned launch tries the next port, up to 10 ports, and raises this only when none is free. | Stop the process named in detail.holderCommand (it is not Chrome serving DevTools), or pass another port, or omit the port so the next free one is used. |
 | `NODE_TOO_OLD` | 12 | The running Node.js is older than 22.5. Raised by the host preflight from this registry. | Upgrade Node.js to version 22.5 or newer. |
 | `CHROME_NOT_RUNNING` | 13 | An operation needs a running Chrome and none answers. Raised by hosts from this registry. | Start Chrome with launchChrome, then retry. |
 

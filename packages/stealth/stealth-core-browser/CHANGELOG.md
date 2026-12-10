@@ -4,6 +4,15 @@ All notable changes to `@adhd/stealth-core-browser` are documented here. The for
 
 ## [Unreleased]
 
+### Added
+
+- `PORT_HELD_BY_OTHER_PROCESS` (exit 14): a CDP port held by a listener that is not serving DevTools is never launched onto. The error carries `detail.holderPid` and `detail.holderCommand`. Launching without a `port` selects the next free port within 10 ports and returns it in `port`. `selectLaunchPort` holds the decision.
+- `createPageTargetIdleShutdown` takes `owned`. The Chrome-stop step runs only when `owned` is `true`; an attached Chrome is never stopped by an idle shutdown.
+
+### Fixed
+
+- A non-DevTools listener on the CDP port (HTTP 404 on every path) is no longer read as "Chrome not running", so `ensureChromeRunning` and `launchChrome` no longer spawn Chrome onto the occupied port. The 404 error message now names the listener instead of saying Chrome may be starting.
+
 ### Removed
 
 - The unimplemented `ProfileClient.getOpenTabs()` stub (it only warned and returned `[]`). Use `listPageTargets()` for the open tabs of a running Chrome.
