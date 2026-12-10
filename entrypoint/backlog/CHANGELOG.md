@@ -6,6 +6,7 @@ This was a version bump only for backlog to align it with other projects, there 
 
 ### 🩹 Fixes
 
+- **backlog:** `--namespace sandbox` and `--namespace test` no longer alias the production store. When `ADHD_BACKLOG_DATABASE_PATH` pointed outside the namespace's own data directory, the override silently won over the isolated root, so `sandbox-path` reported an isolated-looking root while every read and write landed in production. Such a run now exits non-zero with an `invalid_argument` envelope before any store is opened; an override inside the namespace data directory is still honoured (8c5a3ba5). `nonProductionDbOverrideEscape` in `src/env.ts` is the check.
 - **backlog:** `lookup` on a superseded issue uid (or unique prefix) now returns the live chain head in `redirect.uid` and an additive `forwardedFrom` echoing the uid supplied, instead of redirecting to the stale uid that `get` then refuses; a prefix matching a superseded node and its own head resolves to the head. `get` and every write verb are unchanged and still answer `conflict` naming the live uid (68175e51-9eda-459c-bc23-6bba2b4c7707).
 
 ## 1.0.19 (2026-10-21)

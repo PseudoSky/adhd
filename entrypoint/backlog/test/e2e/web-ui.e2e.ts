@@ -76,12 +76,15 @@ describe('backlog web ui (nx serve backlog seam)', () => {
   let proc: ChildProcess | undefined;
   let apiPort = 0;
   let webPort = 0;
-  let storeDir = '';
+  let sandboxRoot = '';
   let projectUid = '';
 
   beforeAll(async () => {
     [apiPort, webPort] = await Promise.all([freePort(), freePort()]);
-    storeDir = mkdtempSync(join(tmpdir(), 'backlog-web-ui-'));
+    // 8c5a3ba5: `--namespace sandbox` refuses a store path outside its own data
+    // directory, so the isolated store is the sandbox's own root (an ADHD_ROOT
+    // named `backlog-sandbox-*`, which the CLI reuses) rather than an override.
+    sandboxRoot = mkdtempSync(join(tmpdir(), 'backlog-sandbox-web-ui-'));
     proc = spawn(
       process.execPath,
       [
@@ -106,12 +109,8 @@ describe('backlog web ui (nx serve backlog seam)', () => {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
-          // Still set explicitly: ADHD_BACKLOG_DATABASE_PATH outranks the
-          // sandbox namespace's own resolved db path (BUG-002's precedence
-          // order), so this test keeps its own well-known, already-asserted
-          // `storeDir` layout regardless of which adhdRoot `--namespace
-          // sandbox` happens to mint underneath it.
-          ADHD_BACKLOG_DATABASE_PATH: join(storeDir, 'backlog.db'),
+          // The sandbox root this test owns; the API child inherits it.
+          ADHD_ROOT: sandboxRoot,
         },
       }
     );
@@ -163,7 +162,7 @@ describe('backlog web ui (nx serve backlog seam)', () => {
   afterAll(() => {
     if (proc?.exitCode === null) proc.kill('SIGTERM');
     proc = undefined;
-    if (storeDir) rmSync(storeDir, { recursive: true, force: true });
+    if (sandboxRoot) rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
   function post(
