@@ -7,6 +7,7 @@
  * (Target.createTarget, Target.closeTarget) to manage page targets.
  */
 
+import { request as httpRequest } from 'node:http'
 import { CdpSession } from './session.js'
 import { StealthCoreBrowserError } from '../../errors.js'
 import { assertSameEndpoint } from '../endpoint.js'
@@ -136,6 +137,27 @@ export async function isChromeReachable(cdpHost: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/**
+ * True when something accepts a connection on `cdpHost` and answers HTTP, whether or not it serves DevTools. False only
+ * when nothing listens (connection refused). A timeout after the connection was accepted counts as a listener.
+ * Used to see a non-DevTools listener that the process table cannot name (no lsof or fuser): such a port is held.
+ */
+export function answersHttp(cdpHost: string, timeoutMs = 1000): Promise<boolean> {
+  const url = new URL(`http://${cdpHost}/json/version`)
+  return new Promise((resolve) => {
+    const req = httpRequest({ host: url.hostname, port: Number(url.port), path: url.pathname, timeout: timeoutMs }, (res) => {
+      res.resume()
+      resolve(true)
+    })
+    req.on('error', (err: NodeJS.ErrnoException) => resolve(err.code !== 'ECONNREFUSED'))
+    req.on('timeout', () => {
+      req.destroy()
+      resolve(true)
+    })
+    req.end()
+  })
 }
 
 // ─── Target listing ──────────────────────────────────────────────────────────

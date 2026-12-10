@@ -62,7 +62,7 @@ describe('8468f7b1 [chrome-lifecycle.15] the out-of-process reaper', () => {
     })
     const idleDelay = 20_000
     await runChromeReaper(
-      { port: WORLD_PORT, stateDir: STATE_DIR, socketPath: `${STATE_DIR}/r.sock`, idleTimeoutMs: 120_000, shutdownGraceMs: idleDelay, orphanWindowMs: 30_000 },
+      { port: WORLD_PORT, stateDir: STATE_DIR, socketPath: `${STATE_DIR}/r.sock`, idleTimeoutMs: 120_000, shutdownGraceMs: idleDelay, orphanWindowMs: 30_000, scope: 'port-occupant' },
       { logger: () => undefined },
     )
     // The CLI: connect, hello, a search (activity), then exit (release).
@@ -95,7 +95,7 @@ describe('8468f7b1 [chrome-lifecycle.15] the out-of-process reaper', () => {
     // (stderr to a log file in the private state dir, never the CLI's pipes), and the CLI leaving only closes its
     // connection: the host keeps running and keeps Chrome's reap pending.
     const backend = new FakeBackend()
-    backend.host = worldHost()
+    backend.host = worldHost({ scope: 'port-occupant' })
     world.chromeUp = true
     sp.ensureBackend = vi.fn(async () => ({ disposition: 'spawned', detail: 'spawned', pid: 9090 }))
     sp.dialBackend = vi.fn(backend.dial)

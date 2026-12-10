@@ -24,6 +24,7 @@ vi.mock('../../../src/lib/managers.js', () => ({
   shutdownIdleAt: vi.fn(async () => undefined),
 }))
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false,
   isChromeReachable: seam.isChromeReachable,
   getChromeInfo: seam.getChromeInfo,
   listPageTargetsOnly: vi.fn(async () => []),

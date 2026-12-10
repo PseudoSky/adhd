@@ -35,7 +35,8 @@ vi.mock('node:fs', () => ({
   renameSync: m.renameSync,
 }))
 vi.mock('node:os', () => ({ homedir: () => '/fake/home', platform: () => 'darwin', tmpdir: () => '/fake/tmp' }))
-vi.mock('../../../src/lib/cdp/targets.js', () => ({ isChromeReachable: m.isChromeReachable }))
+vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false, isChromeReachable: m.isChromeReachable }))
 
 type BrowserModule = typeof import('../../../src/lib/cdp/browser.js')
 

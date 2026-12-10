@@ -38,6 +38,8 @@ const cmdOf = (dir?: string): string => `${REAL_CHROME} --remote-debugging-port=
 
 const CFG: ChromeReaperConfig = {
   port: PORT,
+  // Occupant-kill tests opt in explicitly: the reaper's default scope is launched-only.
+  scope: 'port-occupant',
   stateDir: STATE_DIR,
   socketPath: `${STATE_DIR}/reaper.sock`,
   idleTimeoutMs: 20_000,

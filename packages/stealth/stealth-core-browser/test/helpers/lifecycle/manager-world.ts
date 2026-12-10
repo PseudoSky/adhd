@@ -187,6 +187,8 @@ export function targetsModule(spy: Spy = plain): Record<string, unknown> {
     }),
     listPageTargetsOnly: spy(list),
     listPageTargets: spy(list),
+    // Nothing listens on a port the lifecycle world does not model (a held-port probe reads it as free).
+    answersHttp: spy(async (_host: string) => false),
   }
 }
 

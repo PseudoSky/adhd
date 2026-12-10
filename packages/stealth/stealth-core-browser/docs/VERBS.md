@@ -15,6 +15,6 @@ Every verb that takes an endpoint rejects an unusable one (a non-integer port, a
 
 ## Which Chrome do the verbs act on?
 
-`shutdownChrome` and `launchChrome` act through a per-port manager held by the hosting process. A Chrome started by another process on the same port is governed by the reaper for that port (see the state directory in [CONFIGURATION.md](CONFIGURATION.md)); `reaperScope` decides whether it may close a Chrome it did not launch.
+`shutdownChrome` and `launchChrome` act through a per-port manager held by the hosting process. With no `port`, every verb (`chromeStatus`, `shutdownChrome`, `listPageTargets`, `checkChromeActivity`, `getPageContext`) addresses the first port of the launch scan that answers DevTools, so a Chrome launched on 9223 because 9222 was held is found; with nothing answering, it addresses 9222. A Chrome started by another process on the same port is governed by the reaper for that port (see the state directory in [CONFIGURATION.md](CONFIGURATION.md)); `reaperScope` decides whether it may close a Chrome it did not launch.
 
 The Chrome that `launchChrome` starts has its windows hidden.

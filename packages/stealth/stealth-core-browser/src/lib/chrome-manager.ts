@@ -21,7 +21,7 @@
  * state directory, `ensureBackend` failing with E_UDS_DIR_UNSAFE, ...) `ready()`
  * still succeeds, `status().reaper` is false, the idle timer still fires but
  * never closes Chrome (it cannot see siblings), a forced `shutdown()` still
- * works, and exactly one warning is logged.
+ * stops a Chrome this process launched (and leaves an attached one running), and exactly one warning is logged.
  *
  * Usage:
  *   const chrome = managerFor('127.0.0.1', 9222)   // src/lib/managers.ts is the one construction site
@@ -80,7 +80,7 @@ export interface ChromeManagerOptions {
   orphanWindowMs?: number
   /** Private state directory. Default: `<os.tmpdir()>/stealth-browser-<uid>-<port>`. */
   stateDir?: string
-  /** What the reaper may close: the port occupant (default) or only a Chrome it can prove it launched. */
+  /** What the reaper may close: only a Chrome it can prove this process launched (default), or the port occupant. */
   reaperScope?: 'launched-only' | 'port-occupant'
   /** The reaper seam. Default: the service-proxy reaper link of this port. */
   link?: ReaperLink
@@ -169,7 +169,7 @@ export class ChromeManager {
     this.checkHistory = opts.checkHistory ?? true
     this.shutdownGraceMs = opts.shutdownGraceMs ?? 30_000
     this.orphanWindowMs = opts.orphanWindowMs ?? 30_000
-    this.scope = opts.reaperScope ?? 'port-occupant'
+    this.scope = opts.reaperScope ?? 'launched-only'
     this.stateDirOpt = opts.stateDir
     this.injectedLink = opts.link
     this.log = opts.logger ?? defaultLogger
@@ -332,9 +332,19 @@ export class ChromeManager {
     })()
   }
 
-  /** Force immediate shutdown: ignores every safety tier; local (no reaper round-trip). */
+  /**
+   * Force immediate shutdown, local (no reaper round-trip). It ignores the idle and reaper safety tiers, but it stops
+   * Chrome only when this process launched it (`owned`). A Chrome this process attached to is left running: its
+   * tabs and process belong to whoever launched it. The manager's registration is released either way.
+   */
   async shutdown(): Promise<void> {
     this.idle?.cancel()
+    if (!this.owned) {
+      this.log(`shutdown: this process did not launch Chrome on port ${this.port}; leaving it running`)
+      await this.release()
+      this.resetAfterShutdown()
+      return
+    }
     this.log('shutting down...')
     try {
       await closeAllPageTargets(this.cdpHost)

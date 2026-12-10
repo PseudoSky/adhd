@@ -22,7 +22,7 @@
 import { StealthCoreBrowserError } from './errors.js'
 import { resolveEndpoint as resolveChromeEndpoint } from './lib/endpoint.js'
 import { lifecycleError } from './lib/lifecycle/errors.js'
-import { selectLaunchPort } from './lib/cdp/browser.js'
+import { PORT_SCAN_LIMIT, selectLaunchPort } from './lib/cdp/browser.js'
 import { getChromeInfo, isChromeReachable, listPageTargetsOnly } from './lib/cdp/targets.js'
 import { isManagedAt, managerFor, noteManagerActivity, shutdownIdleAt } from './lib/managers.js'
 import { checkChromeActivity as readChromeActivity } from './lib/queries/activity.js'
@@ -135,15 +135,24 @@ function resolveEndpoint(input: ChromeEndpointInput = {}): { host: string; port:
   return resolveChromeEndpoint(input)
 }
 
-/** The CDP `host:port` of typed input. */
-function resolveCdpHost(input: ChromeEndpointInput = {}): string {
-  return resolveEndpoint(input).cdpHost
+/**
+ * The endpoint a verb addresses. A pinned port is used as given. With no port, the first port of the launch scan that
+ * answers DevTools is used, because an unpinned launch may have taken a port other than the default. With nothing
+ * answering, the default port is used, so a verb on a stopped Chrome reports against the port it always has.
+ */
+async function resolveVerbEndpoint(input?: ChromeEndpointInput): Promise<{ host: string; port: number; cdpHost: string }> {
+  if (input?.port !== undefined) return resolveEndpoint(input)
+  const fallback = resolveEndpoint(input ?? {})
+  for (let i = 0; i < PORT_SCAN_LIMIT; i++) {
+    const candidate = resolveEndpoint({ host: fallback.host, port: fallback.port + i })
+    if (await isChromeReachable(candidate.cdpHost)) return candidate
+  }
+  return fallback
 }
 
 /** Record genuine activity on a managed Chrome so its idle timer re-arms. */
-function noteActivity(input: ChromeEndpointInput): void {
-  const { host, port } = resolveEndpoint(input)
-  noteManagerActivity(host, port)
+function noteActivity(endpoint: { host: string; port: number }): void {
+  noteManagerActivity(endpoint.host, endpoint.port)
 }
 
 function describeError(err: unknown): string {
@@ -161,7 +170,7 @@ function toVisitRecord(visit: ChromeVisit): ChromeVisitRecord {
  * version, and whether this process launched and manages it.
  */
 export async function chromeStatus(input?: ChromeEndpointInput): Promise<ChromeStatus> {
-  const { host, port, cdpHost } = resolveEndpoint(input)
+  const { host, port, cdpHost } = await resolveVerbEndpoint(input)
   try {
     if (!(await isChromeReachable(cdpHost))) return { running: false, managed: false }
     const info = await getChromeInfo(cdpHost)
@@ -208,7 +217,7 @@ export async function launchChrome(input?: LaunchChromeInput): Promise<LaunchChr
  * anything is attempted.
  */
 export async function shutdownChrome(input?: ChromeEndpointInput): Promise<ShutdownChromeResult> {
-  const { host, port, cdpHost } = resolveEndpoint(input)
+  const { host, port, cdpHost } = await resolveVerbEndpoint(input)
   let ok = true
   try {
     await shutdownIdleAt(host, port)
@@ -224,9 +233,9 @@ export async function shutdownChrome(input?: ChromeEndpointInput): Promise<Shutd
  * target ids and URLs, excluding service workers and background pages.
  */
 export async function listPageTargets(input?: ChromeEndpointInput): Promise<PageTargetList> {
-  const cdpHost = resolveCdpHost(input)
-  const pages = await listPageTargetsOnly(cdpHost)
-  noteActivity(input ?? {})
+  const endpoint = await resolveVerbEndpoint(input)
+  const pages = await listPageTargetsOnly(endpoint.cdpHost)
+  noteActivity(endpoint)
   return { targets: pages.map((p) => ({ id: p.id, type: p.type, url: p.url, webSocketDebuggerUrl: p.webSocketDebuggerUrl })) }
 }
 
@@ -235,9 +244,9 @@ export async function listPageTargets(input?: ChromeEndpointInput): Promise<Page
  * recent history visit, so a caller can avoid disturbing a human's session.
  */
 export async function checkChromeActivity(input?: CheckChromeActivityInput): Promise<ChromeActivityReport> {
-  const cdpHost = resolveCdpHost(input)
-  const activity = await readChromeActivity(cdpHost, input?.withinMinutes, input?.userDataDir)
-  noteActivity(input ?? {})
+  const endpoint = await resolveVerbEndpoint(input)
+  const activity = await readChromeActivity(endpoint.cdpHost, input?.withinMinutes, input?.userDataDir)
+  noteActivity(endpoint)
   return {
     ...activity,
     lastVisit: activity.lastVisit ? toVisitRecord(activity.lastVisit) : null,
@@ -250,8 +259,8 @@ export async function checkChromeActivity(input?: CheckChromeActivityInput): Pro
  * appears in Chrome history.
  */
 export async function getPageContext(input: GetPageContextInput): Promise<PageContextResult> {
-  const cdpHost = resolveCdpHost(input)
-  const context = await readPageContext(input.targetId, cdpHost, input.userDataDir)
-  noteActivity(input)
+  const endpoint = await resolveVerbEndpoint(input)
+  const context = await readPageContext(input.targetId, endpoint.cdpHost, input.userDataDir)
+  noteActivity(endpoint)
   return { found: context !== null, context }
 }

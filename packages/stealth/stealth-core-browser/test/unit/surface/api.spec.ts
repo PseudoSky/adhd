@@ -25,6 +25,7 @@ const lib = vi.hoisted(() => ({
 }))
 
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
+  answersHttp: async () => false,
   isChromeReachable: lib.isChromeReachable,
   getChromeInfo: lib.getChromeInfo,
   listPageTargetsOnly: lib.listPageTargetsOnly,
@@ -211,5 +212,23 @@ describe('getPageContext', () => {
   it('returns found false with a null context when the target is gone', async () => {
     lib.readContext.mockResolvedValue(null)
     expect(await getPageContext({ targetId: 'gone' })).toEqual({ found: false, context: null })
+  })
+})
+
+describe('backlog dd6eaaf1 · a verb with no port addresses the DevTools port the launch scan found', () => {
+  it('chromeStatus() with 9222 not answering reports the DevTools Chrome found on 9223', async () => {
+    lib.isChromeReachable.mockImplementation(async (host: string) => host === '127.0.0.1:9223')
+    lib.getChromeInfo.mockResolvedValue({ browserVersion: 'Chrome/158', protocolVersion: '1.3' })
+    lib.isManagedAt.mockReturnValue(true)
+    expect(await chromeStatus()).toEqual({ running: true, version: 'Chrome/158', protocol: '1.3', managed: true })
+    expect(lib.getChromeInfo).toHaveBeenCalledWith('127.0.0.1:9223')
+    expect(lib.isManagedAt).toHaveBeenCalledWith('127.0.0.1', 9223)
+  })
+
+  it('with nothing answering on the scan, chromeStatus() reports against the default port', async () => {
+    lib.isChromeReachable.mockResolvedValue(false)
+    expect(await chromeStatus()).toEqual({ running: false, managed: false })
+    expect(lib.isChromeReachable).toHaveBeenCalledWith('127.0.0.1:9222')
+    expect(lib.getChromeInfo).not.toHaveBeenCalled()
   })
 })

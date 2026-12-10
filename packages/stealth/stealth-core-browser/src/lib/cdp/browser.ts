@@ -18,7 +18,7 @@ import { platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { lifecycleError, type LifecycleError } from '../lifecycle/errors.js'
 import { googleSupportDir } from '../helpers.js'
-import { isChromeReachable } from './targets.js'
+import { answersHttp, isChromeReachable } from './targets.js'
 import { StealthCoreBrowserError } from '../../errors.js'
 
 // ─── Defaults ─────────────────────────────────────────────────────────────────
@@ -194,7 +194,8 @@ export const PORT_SCAN_LIMIT = 10
 
 /** The listener that holds a port without serving DevTools: its pid, and its command line when it can be read. */
 export interface PortHolder {
-  pid: number
+  /** The listener's pid, or null when the process table cannot name it (no lsof or fuser). */
+  pid: number | null
   command: string | null
 }
 
@@ -212,9 +213,25 @@ function portHolder(port: number, profileDir: string, probe: ProcessProbe): Port
   return null
 }
 
+/**
+ * A listener the process table cannot name: no pid was readable on the port, yet something accepts HTTP there. A port
+ * that nothing listens on (connection refused) is free. Only consulted when the probe found no pid, so a host with lsof
+ * or fuser never pays for it.
+ */
+async function unnamedListener(port: number, probe: ProcessProbe): Promise<PortHolder | null> {
+  if (probe.listeners(port).length > 0) return null
+  return (await answersHttp(`127.0.0.1:${port}`)) ? { pid: null, command: null } : null
+}
+
+/** Who holds the port, for the refusal message. */
+function describeHolder(holder: PortHolder): string {
+  if (holder.pid === null) return 'an unidentified listener'
+  return holder.command === null ? `pid ${holder.pid}` : `pid ${holder.pid} (${holder.command})`
+}
+
 /** The typed refusal to launch onto a port that another process holds without serving DevTools. */
 function portHeldError(port: number, holder: PortHolder, scanned: number): StealthCoreBrowserError {
-  const who = holder.command === null ? `pid ${holder.pid}` : `pid ${holder.pid} (${holder.command})`
+  const who = describeHolder(holder)
   const range = scanned > 1 ? ` No free port in ${port}-${port + scanned - 1}.` : ''
   return StealthCoreBrowserError.of(
     'PORT_HELD_BY_OTHER_PROCESS',
@@ -241,7 +258,7 @@ export async function selectLaunchPort(opts: { port?: number; profileDir?: strin
   for (let i = 0; i < scanned; i++) {
     const port = base + i
     if (await isChromeReachable(`127.0.0.1:${port}`)) return { port, reachable: true }
-    const holder = portHolder(port, profileDir, probe)
+    const holder = portHolder(port, profileDir, probe) ?? (await unnamedListener(port, probe))
     if (holder === null) return { port, reachable: false }
     if (pinned) throw portHeldError(port, holder, 1)
     firstHeld ??= { port, holder }

@@ -82,7 +82,7 @@ process.on('SIGTERM', async () => {
 | `shutdownGraceMs` | `30_000` | Grace after the last client left before the reaper closes Chrome |
 | `orphanWindowMs` | `30_000` | A reaper host nobody uses retires this long after Chrome is gone |
 | `stateDir` | `<os.tmpdir()>/stealth-browser-<uid>-<port>` | Private state directory (lock, ownership record, breaker, reaper socket) |
-| `reaperScope` | `'port-occupant'` | What the reaper may close: the port occupant, or only a Chrome it can prove it launched (`'launched-only'`) |
+| `reaperScope` | `'launched-only'` | What the reaper may close: only a Chrome it can prove it launched (default), or the port occupant (`'port-occupant'`, explicit opt-in) |
 | `link` | the service-proxy reaper link of this port | The reaper seam (tests inject a fake) |
 | `logger` | `console.error` | Log function for diagnostics |
 
@@ -100,7 +100,7 @@ Real work happened: re-arm the idle timer and send `activity` to the reaper. Cal
 
 ### `shutdown()`
 
-Force immediate shutdown: it cancels the idle timer, closes all page targets, runs `killChrome` for this manager's port (and `userDataDir`, if set), removes the ownership record and leaves the reaper registry. It ignores every safety tier and makes no reaper round-trip. Failures to close targets or kill Chrome are logged, not thrown.
+Force immediate shutdown: it cancels the idle timer, closes all page targets, runs `killChrome` for this manager's port (and `userDataDir`, if set), removes the ownership record and leaves the reaper registry. It ignores every idle and reaper safety tier and makes no reaper round-trip. It stops Chrome only when this process launched it (`status().owned` is `true`). A Chrome this manager attached to is left running and the call only leaves the reaper registry. Failures to close targets or kill Chrome are logged, not thrown.
 
 `killChrome` stops the process group of the Chrome this process launched. For a Chrome it did not launch, it acts only on a listener whose command line carries `--user-data-dir=<resolved profile>`; any other listener is skipped with a logged reason. It never kills "whatever owns the port".
 

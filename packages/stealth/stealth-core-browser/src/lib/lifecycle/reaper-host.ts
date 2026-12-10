@@ -78,7 +78,7 @@ export interface ReaperHostDeps {
   shutdownGraceMs: number
   /** History tier when no client is connected. Default true. */
   checkHistoryDefault?: boolean
-  /** Default 'port-occupant' (F19). */
+  /** Default 'launched-only': a Chrome this process did not launch is never signalled. 'port-occupant' is an explicit opt-in. */
   scope?: ReaperScope
   /** `status().siblingWarning` is true at or above this many connected clients. Default 4. */
   siblingThreshold?: number
@@ -163,7 +163,7 @@ function parseHello(params: unknown): { pid: number | null; checkHistory: boolea
 
 export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
   const log = deps.logger ?? (() => undefined)
-  const scope: ReaperScope = deps.scope ?? 'port-occupant'
+  const scope: ReaperScope = deps.scope ?? 'launched-only'
   const checkHistoryDefault = deps.checkHistoryDefault ?? true
   const siblingThreshold = deps.siblingThreshold ?? 4
   const registry = new Map<string, ClientEntry>()

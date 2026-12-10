@@ -15,7 +15,7 @@
  *      history database proceeds — F13);
  * then the grace window since the last pin (`wait`), then the scope:
  * `launched-only` without a valid owner record never signals anything (`none`),
- * `port-occupant` (the default, F19) reaps.
+ * `port-occupant` (explicit opt-in) reaps the port occupant.
  *
  * Livelock protection (F9): deciding never writes anything. Only the
  * `activity` message mutates `lastActivityAt`, and only `bump()` sends it.
