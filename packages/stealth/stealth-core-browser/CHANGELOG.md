@@ -1,3 +1,21 @@
+## 0.1.1 (2026-12-11)
+
+### 🩹 Fixes
+
+- ⚠️  **stealth-core-browser:** stop only what this process launched; refuse held ports without lsof ([0a2003b14](https://github.com/PseudoSky/adhd/commit/0a2003b14))
+
+### ⚠️  Breaking Changes
+
+- **stealth-core-browser:** stop only what this process launched; refuse held ports without lsof  ([0a2003b14](https://github.com/PseudoSky/adhd/commit/0a2003b14))
+  ChromeManager.shutdown() no longer stops a Chrome this process
+  did not launch. The reaper default scope is launched-only, so a reaper no
+  longer closes an attached Chrome unless reaperScope is set to port-occupant.
+  Backlog cd56e9cd, 852812bf, dd6eaaf1, 4a95566f.
+
+### ❤️ Thank You
+
+- pseudosky
+
 # Changelog
 
 All notable changes to `@adhd/stealth-core-browser` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).

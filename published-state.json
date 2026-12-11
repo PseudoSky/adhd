@@ -372,10 +372,10 @@
     "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
   },
   "@adhd/stealth-core-browser": {
-    "version": "0.1.0",
-    "normalizedHash": "sha256:c2a60fe1434dd159640dff8a8a5ce9663cdfb22bc6893480cb1830c30fbe01e2",
-    "publishedIntegrity": "sha512-+YR7gZ/ZxlMt+Hzf8phCPCipgIT8luCwtcbTFRkWpXkskezzg6DAMNAqSU0vAx5q0L3JMnFLypw+PjeyjlPHzQ==",
-    "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
+    "version": "0.1.1",
+    "normalizedHash": "sha256:ea38a378da532671f2c3947a13dd24a0296fac19d5d1682509b0f744b2c8e6e7",
+    "publishedIntegrity": "sha512-wwP0dxrQ35EjfFhhKSiyJ2jBfUCHSVbJ/6NG3j0N83tFUpKkkAooaakstadJ199Ho9H/NXbDa61Ye5gaVumZRQ==",
+    "publishedFromRef": "8b94544496bc021b9b085318110c78d780f12812"
   },
   "@adhd/stealth-search": {
     "version": "0.1.0",
