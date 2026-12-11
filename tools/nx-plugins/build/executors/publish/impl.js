@@ -103,7 +103,7 @@ const { join, relative } = require('node:path');
 const semver = require('semver');
 const { normalizedHash } = require('../version/compare-published');
 const { writeDistManifest } = require('../manifest/generate-manifest');
-const { packLocalDir, tarballIntegrity } = require('../../lib/npm-registry');
+const { packLocalDir, tarballIntegrity, publishedVersions } = require('../../lib/npm-registry');
 const { readState, updatePublishedState } = require('../../lib/published-state');
 const { checkPublishAllowed } = require('../../lib/release-manifest');
 const { verifyVersionRetrievable } = require('../../lib/publish-verify');
@@ -425,7 +425,7 @@ async function run(options, context) {
     // (BUG-RELEASE-ATOMICITY-DEP-RANGE-AHEAD-OF-TARGET-PUBLISH-001), so the guarantee holds whatever order or
     // scope a caller used. A dry run publishes nothing, so a dependency's state cannot have advanced: skip it there.
     if (!options.dryRun) {
-      const missing = unpublishedInternalDeps(manifest, readState(context.root));
+      const missing = unpublishedInternalDeps(manifest, readState(context.root), { registryVersions: publishedVersions });
       if (missing.length) {
         console.error(formatUnpublished(name, version, missing));
         return { success: false, outcome: outcome('failed', { name, version }) };
