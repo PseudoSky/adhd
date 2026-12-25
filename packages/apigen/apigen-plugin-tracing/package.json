@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "dependencies": {
     "@adhd/apigen-core-client": "^0.3.7",
-    "@adhd/sox-telemetry": "^0.4.3"
+    "@adhd/sox-telemetry": "^0.4.4"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",

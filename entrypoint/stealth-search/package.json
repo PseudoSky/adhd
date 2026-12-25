@@ -44,7 +44,7 @@
     "@adhd/apigen-plugin-mcp": "^0.3.6",
     "@adhd/apigen-plugin-tracing": "^0.2.0",
     "@adhd/resilience-core-tripwire": "^0.1.0",
-    "@adhd/sox-telemetry": "^0.4.3",
+    "@adhd/sox-telemetry": "^0.4.4",
     "@adhd/stealth-core-browser": "^0.1.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "commander": "^14.0.3",
