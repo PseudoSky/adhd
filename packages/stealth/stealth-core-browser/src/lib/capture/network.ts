@@ -25,6 +25,8 @@ import { errorMessage } from '../lifecycle/errors.js'
 import { NetworkRecorder, decodeBody } from '../recording/network-recorder.js'
 import type { Headers, RecordedExchange, RecordedRequest, RecordingSink, RedirectHop } from '../recording/types.js'
 import type { BanRule } from '../types.js'
+import type { FingerprintProfile } from '../fingerprint/types.js'
+import { applyFingerprintToChrome } from '../fingerprint/chrome.js'
 import { checkBans } from './bans.js'
 
 export interface CaptureOptions {
@@ -49,6 +51,8 @@ export interface CaptureOptions {
   logger?: (message: string) => void
   /** Use this connected session instead of opening one. A supplied session is never closed. */
   session?: CdpSession
+  /** Optional fingerprint profile: aligns Chrome's User-Agent and client hints before navigating (Chromium profiles only). */
+  profile?: FingerprintProfile
 }
 
 export interface CapturedResponse {
@@ -221,6 +225,8 @@ async function runCapture(pageWsUrl: string, options: CaptureOptions): Promise<R
       await session.send('Page.enable').catch((e: unknown) => logger(`[capture] Page.enable: ${errorMessage(e)}`))
       if (finished) return
       await recorder.start().catch((e: unknown) => logger(`[capture] Network.enable: ${errorMessage(e)}`))
+      if (finished) return
+      if (options.profile) await applyFingerprintToChrome(session, options.profile).catch((e: unknown) => logger(`[capture] fingerprint profile: ${errorMessage(e)}`))
       if (finished) return
       try {
         const nav = await session.send<{ errorText?: string }>('Page.navigate', { url: options.navigateUrl })

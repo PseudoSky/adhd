@@ -31,7 +31,7 @@ Do not lower these values to push more traffic at a site that is already limitin
 
 ## No CAPTCHA or ban circumvention
 
-The tool does not solve CAPTCHAs, rotate identities, spoof fingerprints or retry its way past a block. When a challenge appears, the outcome is `captcha` or `hitl`: a human solves it in the visible browser window, or you stop and pick another provider. A ban is reported as `banned` and respected until the cooldown ends. Do not use the tool to continue after a site has asked you to stop.
+The tool does not solve CAPTCHAs or retry its way past a block. It can impersonate a browser's TLS/HTTP2 fingerprint (JA3/JA4) and headers when you pass a `fingerprint` profile, on the non-browser HTTP fetches, and align Chrome's User-Agent and client hints for a Chromium profile; Chrome's own TLS handshake is always native. A fingerprint is not a bypass: it does not make the tool invisible or exempt it from a site's terms. When a challenge appears, the outcome is `captcha` or `hitl`: a human solves it in the visible browser window, or you stop and pick another provider. A ban is reported as `banned` and respected until the cooldown ends. Do not use the tool to continue after a site has asked you to stop.
 
 ## Read-only access to your own profile and cookies
 

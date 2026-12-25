@@ -23,7 +23,7 @@
  * (`noCaptureOutcome`), I-24.b (`loginWallResponse`).
  * Ticket 8468f7b1 · plan state search-port-engine · commits 591e1a7, c00edea · backlog 224e7a44.
  */
-import { capture, cdp, parsers, recording } from '@adhd/stealth-core-browser'
+import { capture, cdp, fingerprint, parsers, recording } from '@adhd/stealth-core-browser'
 import type { BanSignal } from '@adhd/stealth-core-browser'
 import { recoverFromChallenge, DEFAULT_CHALLENGE_WAIT_MS, type ChallengeSession } from './challenge.js'
 import { defaultClock, domSearch, type DomSession, type EngineClock } from './dom.js'
@@ -59,6 +59,8 @@ export interface EngineDeps extends EngineClock {
   /** Open a session on a page for the dom strategy and the challenge poll. */
   connect: (pageWsUrl: string) => Promise<DomSession & ChallengeSession & { close: () => void }>
   log: (message: string) => void
+  /** Optional resolved fingerprint profile: aligns Chrome's User-Agent and client hints before navigating (Chromium profiles only). */
+  profile?: fingerprint.FingerprintProfile
 }
 
 /** The production dependencies: Chrome only through the core's `capture.*` and `cdp.*`. */
@@ -233,6 +235,7 @@ export async function networkSearch(
       navigateUrl: searchUrl,
       select: selectCandidate,
       logger: deps.log,
+      ...(deps.profile !== undefined ? { profile: deps.profile } : {}),
     })
   } catch (e) {
     // The capture never produced a body (timeout, closed socket, failed navigation): a transport failure,
@@ -365,7 +368,10 @@ async function directFetchSearch(provider: ProviderConfig, query: string, option
       ...contentOf(body, options),
     }
   } catch (e) {
-    const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')
+    const detail = (e as { detail?: { reason?: unknown } } | null)?.detail
+    const timedOut =
+      (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) ||
+      (typeof detail?.reason === 'string' && detail.reason === 'timeout')
     deps.log(`[network] direct fetch error: ${messageOf(e)}`)
     return emptyResponse(provider, query, timedOut ? 'timeout' : 'error', `Fetch failed: ${messageOf(e)}`, startedAt, deps)
   }

@@ -23,7 +23,7 @@
  * I-25.a (Google SERP walker, delegated to the core).
  * Ticket 8468f7b1 · plan state search-port-engine · backlog 406a4e66.
  */
-import { capture, type cdp } from '@adhd/stealth-core-browser'
+import { capture, fingerprint, type cdp } from '@adhd/stealth-core-browser'
 import type { BanSignal, DomExtractor, DomPattern } from '@adhd/stealth-core-browser'
 import { isSearchError, searchError } from '../errors.js'
 import type { ProviderConfig, SearchResponse, SearchResult } from './types.js'
@@ -56,6 +56,8 @@ export type DomSession = Pick<InstanceType<typeof cdp.CdpSession>, 'send'>
 /** The collaborators of the DOM strategy beyond the page session. */
 export interface DomDeps extends EngineClock {
   checkBans: (rules: ProviderConfig['bans'], ctx: { url: string; status: number; body: string }) => BanSignal | null
+  /** Optional resolved fingerprint profile: aligns Chrome's User-Agent and client hints before navigating (Chromium profiles only). */
+  profile?: fingerprint.FingerprintProfile
 }
 
 /** The production dependencies: the core's `capture.checkBans` and the real clock. */
@@ -129,6 +131,7 @@ export async function domSearch(
     // Navigate. The page is given a jittered moment to render: the selector poll below is the real
     // readiness signal, so no load-event command is awaited here.
     await pageSession.send('Page.enable')
+    if (deps.profile) await fingerprint.applyFingerprintToChrome(pageSession, deps.profile)
     await pageSession.send('Page.navigate', { url: searchUrl })
     await deps.sleep(jitterMs(deps.random))
 

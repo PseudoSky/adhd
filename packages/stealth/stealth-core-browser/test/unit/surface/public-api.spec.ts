@@ -37,6 +37,7 @@ const ROOT_EXPORTS = [
   'chromeManager',
   'chromeStatus',
   'endpoint',
+  'fingerprint',
   'getPageContext',
   'launchChrome',
   'lifecycle',
@@ -47,6 +48,19 @@ const ROOT_EXPORTS = [
 ]
 
 const MEMBERS: Record<string, string[]> = {
+  fingerprint: [
+    'FINGERPRINT_ALIASES',
+    'FINGERPRINT_ERROR_CODES',
+    'FINGERPRINT_OS',
+    'FingerprintError',
+    'applyFingerprintToChrome',
+    'createFingerprintTransport',
+    'familyOfProfile',
+    'fingerprintError',
+    'isFingerprintError',
+    'listProfiles',
+    'resolveProfile',
+  ],
   endpoint: ['DEFAULT_HOST', 'DEFAULT_PORT', 'allowedHosts', 'assertSameEndpoint', 'configureEndpointPolicy', 'isLoopbackHost', 'portOf', 'resolveEndpoint'],
   cdp: [
     'CdpClient',

@@ -13,13 +13,14 @@ Requires Node.js >= 22.5. Single entry (package root), no subpath exports. Versi
 - [Examples](docs/EXAMPLES.md): every runnable file under examples/ with its scenario
 - [Errors](docs/ERRORS.md): StealthCoreBrowserError code registry with exit codes and remediation
 - [Reference](docs/reference/README.md): namespace reference (cdp, storage, capture, parsers, chromeManager)
+- [Fingerprint](docs/FINGERPRINT.md): TLS/HTTP2 fingerprint impersonation (JA3/JA4) and Chrome identity alignment
 - [Changelog](CHANGELOG.md)
 - [Agent notes](AGENTS.md)
 
 ## API
 
 - Verbs: chromeStatus, launchChrome, shutdownChrome, listPageTargets, checkChromeActivity, getPageContext
-- Namespaces: cdp, storage, capture, parsers, chromeManager, lifecycle, recording, endpoint
+- Namespaces: cdp, storage, capture, parsers, chromeManager, lifecycle, recording, endpoint, fingerprint
 - Errors: StealthCoreBrowserError, ERROR_CODES, exitCodeFor
 
 ## Limits

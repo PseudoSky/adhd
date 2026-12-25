@@ -65,6 +65,14 @@ The codes below are listed in the order of `ERROR_CODES`.
 | `CAPTURE_SINK_FAILED` | 46 | A recording sink lost data or was written after it closed. | Check the recording sink storage and retry the capture. |
 | `CAPTURE_SINK_UNAVAILABLE` | 47 | The recording store adapter could not be loaded or opened, or the table name is invalid. | Install the store adapter and pass a writable database path and a valid table name. |
 
+## Fingerprint (FingerprintError)
+
+| Code | Exit | When | Remediation |
+| --- | --- | --- | --- |
+| `FINGERPRINT_UNAVAILABLE` | 50 | The native wreq-js engine could not be loaded. | Install wreq-js with its platform binding (optionalDependencies) and retry. |
+| `FINGERPRINT_PROFILE_UNKNOWN` | 51 | A profile name or operating system is not one the engine knows. | Use a profile from fingerprint.listProfiles (for example chrome, chrome_149, firefox_151 or safari_18), then retry. |
+| `FINGERPRINT_FAILED` | 52 | A request through the impersonating transport failed, timed out, was aborted, or returned a body larger than the allowed size. | Check the target URL, proxy and timeout, then retry the request. |
+
 ## Lifecycle (LifecycleError)
 
 | Code | Exit | When | Remediation |

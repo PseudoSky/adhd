@@ -22,6 +22,12 @@ All notable changes to `@adhd/stealth-core-browser` are documented here. The for
 
 ## [Unreleased]
 
+### Added
+
+- `fingerprint` namespace: impersonates a browser's TLS ClientHello (JA3/JA4), HTTP/2 SETTINGS/pseudo-header order and default headers on non-browser HTTP requests through the lazily loaded `wreq-js` engine, with profiles/aliases, custom TLS/HTTP2 overrides, per-request `resolve` IP pinning, manual redirects and a `bytes(maxBytes)` body cap. `applyFingerprintToChrome` aligns Chrome's User-Agent and client hints for Chromium-family profiles; non-Chromium profiles report `chrome-native` (Chrome's TLS stays native).
+- Fingerprint error codes `FINGERPRINT_UNAVAILABLE` (50), `FINGERPRINT_PROFILE_UNKNOWN` (51) and `FINGERPRINT_FAILED` (52); new `e2e` lane and `docs/FINGERPRINT.md`.
+- Dependency: `wreq-js` (MIT).
+
 ### Removed
 
 - The unimplemented `ProfileClient.getOpenTabs()` stub (it only warned and returned `[]`). Use `listPageTargets()` for the open tabs of a running Chrome.

@@ -4,7 +4,7 @@
  * classifier (ENOENT, EADDRINUSE).
  * Ticket 8468f7b1 · [prod-errors.1] [prod-errors.2] [prod-errors.8] · PA5.1 / PA5.4.
  * Pure: no I/O.
- * guards: names exactly the 32 failure modes: 4 environment, 14 library, 8 capture, 6 lifecycle, in that order
+ * guards: names exactly the 36 failure modes: 5 environment, 14 library, 8 capture, 3 fingerprint, 6 lifecycle, in that order
  * tier: S
  * cites: 8468f7b1 [prod-errors.1] [prod-errors.2] [prod-errors.8]
  */
@@ -13,6 +13,7 @@ import { ERROR_CODES, StealthCoreBrowserError, exitCodeFor } from '../../../src/
 import type { ErrorCode } from '../../../src/errors.js'
 import { CAPTURE_ERROR_CODES, CaptureError } from '../../../src/lib/recording/errors.js'
 import { LIFECYCLE_ERROR_CODES, LifecycleError, lifecycleErrors } from '../../../src/lib/lifecycle/errors.js'
+import { FINGERPRINT_ERROR_CODES, FingerprintError } from '../../../src/lib/fingerprint/errors.js'
 import * as root from '../../../src/index.js'
 
 const ENVIRONMENT = ['CHROME_NOT_FOUND', 'PORT_IN_USE', 'PORT_HELD_BY_OTHER_PROCESS', 'NODE_TOO_OLD', 'CHROME_NOT_RUNNING']
@@ -21,12 +22,14 @@ const LIBRARY = [
   'CDP_TIMEOUT', 'CDP_REMOTE_ERROR', 'CDP_SESSION_CLOSED', 'CDP_SEND_FAILED', 'NAVIGATION_FAILED', 'PAGE_SETTLE_FAILED',
   'OPERATION_ABORTED', 'SELECTOR_TIMEOUT',
 ]
+const FINGERPRINT = ['FINGERPRINT_UNAVAILABLE', 'FINGERPRINT_PROFILE_UNKNOWN', 'FINGERPRINT_FAILED']
 
 describe('8468f7b1 [prod-errors.1] the ERROR_CODES registry (PA5.1)', () => {
-  it('names exactly the 33 failure modes: 5 environment, 14 library, 8 capture, 6 lifecycle, in that order', () => {
-    expect([...ERROR_CODES]).toEqual([...ENVIRONMENT, ...LIBRARY, ...CAPTURE_ERROR_CODES, ...LIFECYCLE_ERROR_CODES])
-    expect(ERROR_CODES).toHaveLength(33)
-    expect(new Set(ERROR_CODES).size).toBe(33)
+  it('names exactly the 36 failure modes: 5 environment, 14 library, 8 capture, 3 fingerprint, 6 lifecycle, in that order', () => {
+    expect([...ERROR_CODES]).toEqual([...ENVIRONMENT, ...LIBRARY, ...CAPTURE_ERROR_CODES, ...FINGERPRINT_ERROR_CODES, ...LIFECYCLE_ERROR_CODES])
+    expect(FINGERPRINT_ERROR_CODES).toEqual(FINGERPRINT)
+    expect(ERROR_CODES).toHaveLength(36)
+    expect(new Set(ERROR_CODES).size).toBe(36)
   })
 
   it.each(ERROR_CODES)('%s carries its code and a remediation message that names a next step', (code) => {
@@ -88,6 +91,18 @@ describe('8468f7b1 [prod-errors.8] CaptureError and LifecycleError are StealthCo
     expect(e.name).toBe('CaptureError')
     expect(e.cause).toBe(cause)
     expect(e.detail).toEqual({ k: 1 })
+    expect(e.remediation.length).toBeGreaterThan(20)
+  })
+
+  it.each(FINGERPRINT_ERROR_CODES)('FingerprintError %s is a StealthCoreBrowserError with a remediation message and cause', (code) => {
+    const cause = new Error('c')
+    const e = new FingerprintError(code, 'fingerprint message', { cause, detail: { profile: 'chrome_149' } })
+    expect(e).toBeInstanceOf(FingerprintError)
+    expect(e).toBeInstanceOf(StealthCoreBrowserError)
+    expect(e.code).toBe(code)
+    expect(e.name).toBe('FingerprintError')
+    expect(e.cause).toBe(cause)
+    expect(e.detail).toEqual({ profile: 'chrome_149' })
     expect(e.remediation.length).toBeGreaterThan(20)
   })
 

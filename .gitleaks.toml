@@ -56,6 +56,10 @@ paths = [
 
   # Lockfiles: integrity hashes are high-entropy but are not credentials.
   '''(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$''',
+
+  # Self-signed loopback TLS fixture keys (base64 JSON, test-only, never a live credential).
+  '''^packages/stealth/stealth-core-browser/test/fixtures/tls/keys\.json$''',
+  '''^entrypoint/stealth-search/test/fixtures/tls/keys\.json$''',
 ]
 
 # Placeholder values that appear in docs, tests, and fixtures.

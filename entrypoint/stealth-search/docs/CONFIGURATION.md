@@ -81,3 +81,8 @@ See [OBSERVABILITY.md](OBSERVABILITY.md) for what the logs and telemetry records
 ## Bad values
 
 A flag with a bad value (a non-integer where an integer is expected, a port outside 1 to 65535, an unknown log level) fails with `HOST_FLAG_INVALID`, exit status 77, before anything else runs. See [ERRORS.md](ERRORS.md).
+
+
+## Fingerprint profile
+
+The optional `fingerprint` input of `search` is not a host flag: it selects a browser TLS/HTTP2 profile per call (`chrome`, `chrome_149`, `firefox_151`, `safari_18`, ...). Omitted, the non-browser fetches keep Node's native TLS and Chrome keeps its own identity. See [FINGERPRINT.md](FINGERPRINT.md).

@@ -184,6 +184,18 @@
       "verified_output": "exit 0; Test Files 10 passed (10); Tests 132 passed (132)",
       "verified": true,
       "source": "src/errors.ts:20,154,175"
+    },
+    {
+      "id": "fingerprint",
+      "name": "fingerprint",
+      "status": "shipped",
+      "kind": "namespace",
+      "summary": "TLS/HTTP2 fingerprint impersonation (JA3/JA4, HTTP/2 SETTINGS and pseudo-header order, default headers) on non-browser HTTP requests through the lazily loaded wreq-js engine, with per-request resolve pinning, manual redirects and a body cap; applyFingerprintToChrome aligns Chrome User-Agent/client hints for Chromium-family profiles (Chrome TLS stays native; non-Chromium profiles report chrome-native).",
+      "entry": "fingerprint namespace (named export of the package root)",
+      "receipt": "pnpm exec vitest run test/unit/fingerprint && pnpm exec vitest run --config vitest.e2e.config.ts",
+      "verified_output": "exit 0; 21 unit tests, 7 e2e tests passed",
+      "verified": true,
+      "source": "src/lib/fingerprint/"
     }
   ],
   "defaults": {

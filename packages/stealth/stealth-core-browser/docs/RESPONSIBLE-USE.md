@@ -11,6 +11,8 @@
 
 It does not mean invisible to a site, and nothing here promises a site will not notice a program. A site can still recognise traffic by its pattern, rate, headers or account. The value is a lower-footprint, honest way to work with your own logged-in browser, not a way to hide.
 
+The opt-in `fingerprint` namespace impersonates a browser's TLS/HTTP2 fingerprint (JA3/JA4) and headers on the library's non-browser HTTP requests, and aligns Chrome's User-Agent and client hints with a Chromium profile. It is a fingerprint, not a disguise: use a profile that honestly matches the browser you are running, and keep respecting a site's rules and rate limits.
+
 ## Your obligations
 
 - **Terms of service.** Read the terms of service of every site you touch. If they forbid automated access, do not automate that site. Using a logged-in session does not grant permissions the account's terms withhold.

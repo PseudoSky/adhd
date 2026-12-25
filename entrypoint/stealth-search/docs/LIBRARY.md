@@ -14,6 +14,7 @@
 | `createSearchService(options?)` | Builds a search service for one config, interaction port and set of collaborators. Performs no I/O. |
 | `DEFAULT_SEARCH_TIMEOUT_MS`, `DEFAULT_MAX_ATTEMPTS` | The default deadline (30000 ms) and attempt count (3) of a search. |
 | `PROVIDER_NAMES` | The id of every registered provider, in registration order. |
+| `FingerprintPort` | The section 5 seam on `SearchDeps`: `resolve(name)` resolves a profile and `create(profile)` builds the impersonating transport. Default: the core's `fingerprint.resolveProfile` and `fingerprint.createFingerprintTransport`; tests inject a fake. |
 
 ## Guard configuration
 
