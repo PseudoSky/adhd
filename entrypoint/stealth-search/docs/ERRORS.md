@@ -25,7 +25,7 @@ challenge wait, and only a page that is still an error afterwards is reported as
 | Code | Exit | Cause | Remedy |
 | --- | --- | --- | --- |
 | `UNKNOWN_PROVIDER` | 70 | The requested provider id is not registered. | Use one of the registered provider ids, then retry. |
-| `SEARCH_FAILED` | 71 | A search could not run. `detail.reason` names why; `strategy-unsupported` means a forced strategy a provider cannot run (the message names the provider and the strategy). | Read the message and `detail.reason`, fix the query, provider or strategy option, then retry. |
+| `SEARCH_FAILED` | 71 | A search could not run. `detail.reason` names why; `strategy-unsupported` means a forced strategy a provider cannot run (the message names the provider and the strategy), `fingerprint-unknown` an unknown `fingerprint` profile, `fingerprint-unavailable` a missing or failing fingerprint engine. | Read the message and `detail.reason`, fix the query, provider, fingerprint or strategy option, then retry. |
 | `SELECTOR_TIMEOUT` | 33 | A selector did not appear before the timeout (core code, re-listed). | Check the selector against the page or increase the timeout. |
 | `HITL_ABORTED` | 2 | The human-in-the-loop challenge was abandoned or timed out. Exit 2 is the exit code of a `hitl` response. | Retry and solve the challenge in the visible browser, or choose another provider. |
 | `TRIPWIRE_STATE_UNREADABLE` | 72 | The tripwire state file exists but cannot be read or parsed. | Check it is readable JSON in a private directory, or remove it to reset. |

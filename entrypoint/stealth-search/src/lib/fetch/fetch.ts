@@ -15,7 +15,7 @@
  *
  * Ticket 8468f7b1 · plan state search-port-fetch.
  */
-import { capture, cdp } from '@adhd/stealth-core-browser'
+import { capture, cdp, fingerprint } from '@adhd/stealth-core-browser'
 import type { BanRule } from '@adhd/stealth-core-browser'
 import { isSearchError, searchError } from '../../errors.js'
 import { htmlToMarkdown, type MarkdownResult } from './markdown.js'
@@ -79,6 +79,8 @@ export interface FetchOptions {
   foreground?: boolean
   /** Leave the isolated page open after the fetch. */
   keepPage?: boolean
+  /** Optional resolved fingerprint profile: aligns Chrome's User-Agent and client hints before navigating. */
+  profile?: fingerprint.FingerprintProfile
 }
 
 /**
@@ -150,6 +152,8 @@ export interface FetchDeps {
   sleep(ms: number): Promise<void>
   /** Progress and prompts for a human (a challenge being waited out). */
   log(message: string): void
+  /** Align Chrome's HTTP identity with a fingerprint profile (production: the core's `fingerprint.applyFingerprintToChrome`). */
+  applyChromeIdentity(session: FetchSession, profile: fingerprint.FingerprintProfile): Promise<unknown>
 }
 
 /** The production dependencies: Chrome only through the core's `cdp.*` and `capture.*`. */
@@ -168,6 +172,7 @@ export function defaultFetchDeps(): FetchDeps {
     log: (message) => {
       process.stderr.write(message)
     },
+    applyChromeIdentity: (session, profile) => fingerprint.applyFingerprintToChrome(session, profile),
   }
 }
 
@@ -403,6 +408,7 @@ export async function fetchPage(provider: FetchProviderConfig, url: string, opti
   try {
     page = await deps.openPage(cdpHost, { foreground: options.foreground ?? false })
     await session.connect(page.pageWsUrl)
+    if (options.profile) await deps.applyChromeIdentity(session, options.profile)
 
     // Capture the MAIN document's content-type, status, URL and requestId. Chrome renders a PDF in its
     // pdfium viewer (canvas) so the text is NOT in the DOM: `application/pdf` must be detected and the

@@ -23,6 +23,7 @@ The package has ONE entry, the root `@adhd/stealth-core-browser`; there are no s
 | `parsers` | Server-side HTML (xpath/class/structural) and JSON extraction | Shipped |
 | `chromeManager` | Auto-start, activity-bumped idle timer, reaper-host 3-tier safety shutdown | Shipped |
 | `lifecycle`, `recording`, `endpoint` | Manager seam and reaper, network recording, endpoint policy | Shipped |
+| `fingerprint` | TLS/HTTP2 fingerprint impersonation (JA3/JA4) on non-browser requests and Chrome identity alignment ([FINGERPRINT.md](../FINGERPRINT.md)) | Shipped |
 
 ## Installation
 
@@ -188,3 +189,4 @@ Every verb and the chrome manager address Chrome through `endpoint.resolveEndpoi
 - `getPageContext({ targetId, host?, port?, userDataDir? })` and `checkChromeActivity({ host?, port?, withinMinutes?, userDataDir? })` read cookies and history from `userDataDir` (default: the dedicated CDP profile). `cookieCount` counts the cookies a request to the page's host would carry (see `CookieClient.getCookiesForHostname`).
 - `shutdownChrome()` never throws for a failed shutdown, but an invalid endpoint (a host the endpoint policy refuses) rejects with `CDP_UNREACHABLE` and `detail.reason` `invalid-endpoint` before any work. `ok` is `false` when the soft shutdown itself failed; `running` says whether Chrome still answers afterwards (a deliberate deferral to an active session leaves `ok: true, running: true`).
 - A network recording opened through the store sink is created owner-only (0600, in a 0700 directory) together with its `-wal` and `-shm` files, and the open fails with `CAPTURE_SINK_UNAVAILABLE` when that cannot be done. The recorder default stays identity redaction because replay needs the cookies; pass `redactHeaders()` to mask `cookie`, `set-cookie` and `authorization` headers. A token in a URL query string is never masked.
+- `fingerprint.createFingerprintTransport` impersonates a browser profile's TLS ClientHello (JA3/JA4), HTTP/2 SETTINGS and pseudo-header order and default headers on the library's own HTTP requests (non-browser paths) through the lazily loaded `wreq-js` engine; it supports a per-request `resolve` map for IP pinning, manual redirects and a `bytes(maxBytes)` cap. `fingerprint.applyFingerprintToChrome` sets Chrome's User-Agent, client hints, Accept-Language and `navigator.platform` via `Emulation.setUserAgentOverride` for Chromium-family profiles only (Chrome's TLS handshake is native); a non-Chromium profile reports `chrome-native`.

@@ -23,7 +23,7 @@ import { nxCopyAssetsPlugin } from '@nx/vite/plugins/nx-copy-assets.plugin';
  */
 const SIBLING_EXTERNALS = ['@adhd/stealth-core-browser', '@adhd/resilience-core-tripwire'];
 
-export default defineConfig(() => ({
+export default defineConfig({
   root: import.meta.dirname,
   cacheDir: projectCacheDir(__dirname),
   // NOTE (test resolution): the pre-ordered tsconfig-paths plugin below makes
@@ -91,4 +91,4 @@ export default defineConfig(() => ({
       provider: 'v8' as const,
     },
   },
-}));
+});

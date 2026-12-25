@@ -15,7 +15,7 @@ import { importMetaUrlCjs } from '../../../tools/vite-plugins/import-meta-url-cj
 import { externalizeRealDeps } from '../../../tools/vite-plugins/externalize.mjs';
 import { nxCopyAssetsPlugin } from '@nx/vite/plugins/nx-copy-assets.plugin';
 
-export default defineConfig(() => ({
+export default defineConfig({
   root: import.meta.dirname,
   cacheDir: projectCacheDir(__dirname),
   // NOTE (test resolution): the pre-ordered tsconfig-paths plugin below makes
@@ -76,4 +76,4 @@ export default defineConfig(() => ({
       provider: 'v8' as const,
     },
   },
-}));
+});

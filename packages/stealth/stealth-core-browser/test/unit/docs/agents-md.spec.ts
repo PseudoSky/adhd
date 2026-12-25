@@ -33,10 +33,11 @@ describe('8468f7b1 [audit-fixes.5] P33 AGENTS.md names only what the package con
     expect(existsSync(join(root, token))).toBe(true)
   })
 
-  it('does not advertise an e2e lane or a vitest.e2e.config.ts', () => {
-    expect(existsSync(join(root, 'vitest.e2e.config.ts'))).toBe(false)
-    expect(agents).not.toMatch(/vitest\.e2e\.config\.ts/)
-    expect(agents).not.toMatch(/`e2e`/)
+  it('advertises the e2e lane that exists', () => {
+    expect(existsSync(join(root, 'vitest.e2e.config.ts'))).toBe(true)
+    expect(existsSync(join(root, 'test', 'e2e'))).toBe(true)
+    expect(agents).toMatch(/vitest\.e2e\.config\.ts/)
+    expect(agents).toMatch(/`e2e`/)
   })
 
   it('names a bin/ entry exactly when the package has a bin/ directory', () => {

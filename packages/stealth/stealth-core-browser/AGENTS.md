@@ -11,7 +11,7 @@ Factual notes for LLM/agent consumption. This file is not marketing.
 One entry, the package root. No subpath exports, no default export. Version policy: 0.x; the six verbs and their types are the stable surface, the namespaces are experimental until 1.0.
 
 - Flat verbs (`src/api.ts`), each takes one plain object: `chromeStatus`, `launchChrome`, `shutdownChrome`, `listPageTargets`, `checkChromeActivity`, `getPageContext`.
-- Namespaces (`src/index.ts`): `cdp`, `storage`, `capture`, `parsers`, `chromeManager`, `lifecycle`, `recording`, `endpoint`.
+- Namespaces (`src/index.ts`): `cdp`, `storage`, `capture`, `parsers`, `chromeManager`, `lifecycle`, `recording`, `endpoint`, `fingerprint`.
 - Errors: `StealthCoreBrowserError`, `ERROR_CODES`, `exitCodeFor`. Every failure is a `StealthCoreBrowserError` with a stable `code`; the registry is `docs/ERRORS.md`.
 
 ## Facts that change what code you write
@@ -23,16 +23,17 @@ One entry, the package root. No subpath exports, no default export. Version poli
 - `getPageContext` returns cookie counts, never names or values. The `storage` readers open Chrome databases read-only and immutable.
 - Lifecycle state lives in `<os.tmpdir()>/stealth-browser-<uid>-<port>` (mode 0700). If it cannot be created the manager runs degraded: idle Chrome is not closed automatically.
 - Google result-page parsers in `parsers` are provisional and verified against synthetic fixtures only.
+- `fingerprint` impersonates TLS (JA3/JA4), HTTP/2 and headers on non-browser HTTP requests through the lazily loaded `wreq-js` engine. Chrome's own TLS handshake is native; `fingerprint.applyFingerprintToChrome` aligns UA/client hints only for Chromium-family profiles, and non-Chromium profiles report `chrome-native`. Profile names come from `fingerprint.listProfiles`.
 - macOS is the verified platform. Linux and Windows code paths exist and are untested.
 
 ## Layout
 
-- `src/` library source (relative imports use `.js` specifiers); unit specs `test/unit/**/*.spec.ts`, support modules in `test/helpers/`, fixtures in `test/fixtures/`.
+- `src/` library source (relative imports use `.js` specifiers); unit specs `test/unit/**/*.spec.ts`, e2e specs `test/e2e/**/*.e2e.ts` (real loopback TLS ClientHello capture), support modules in `test/helpers/`, fixtures in `test/fixtures/`, e2e config `vitest.e2e.config.ts`.
 - `examples/` runnable usage, one file per verb and namespace, each targeting port 9333; `docs/` public documentation (`docs/ERRORS.md` is the error-code registry, `docs/CONFIGURATION.md`, `docs/RESPONSIBLE-USE.md`, `docs/EXAMPLES.md`, `docs/reference/` the API and protocol reference).
 
 ## Targets
 
-`build` (vite), `typecheck`, `typecheck-spec`, `test` (the unit lane, `test/unit`), `test-wiring`, `lint`, `verify-dist-load`, `dist-manifest`. There is no e2e target: every spec mocks process, network and fs, and no spec starts Chrome.
+`build` (vite), `typecheck`, `typecheck-spec`, `test` (the unit lane, `test/unit`), `e2e` (the real-socket lane, `test/e2e`, `vitest.e2e.config.ts`), `test-wiring`, `lint`, `verify-dist-load`, `dist-manifest`. Unit specs mock process, network and fs; the e2e lane binds a loopback TLS server and starts no Chrome.
 
 ## Constraints
 

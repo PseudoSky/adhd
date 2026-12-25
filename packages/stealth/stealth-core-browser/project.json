@@ -60,6 +60,28 @@
         "^build",
         "typecheck-spec"
       ]
+    },
+    "e2e": {
+      "//": "Real-socket TLS lane (docs/decisions/0009-test-lanes-unit-vs-e2e.md): runs test/e2e/**/*.e2e.ts through vitest.e2e.config.ts (loopback TLS ClientHello capture). Not in test.dependsOn so the unit lane stays socket-free; reached by `nx affected -t e2e` in CI.",
+      "executor": "nx:run-commands",
+      "dependsOn": [
+        "^build",
+        "build"
+      ],
+      "options": {
+        "cwd": "{projectRoot}",
+        "command": "vitest run --config vitest.e2e.config.ts"
+      },
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        {
+          "externalDependencies": [
+            "vitest"
+          ]
+        }
+      ]
     }
   }
 }
