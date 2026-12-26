@@ -1,3 +1,13 @@
+## 0.2.11 (2026-12-26)
+
+### 🩹 Fixes
+
+- **deps:** sox-telemetry 0.4.4 and sonic-boom 5.0.2 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.10 (2026-10-21)
 
 This was a version bump only for apigen-plugin-api-fastify to align it with other projects, there were no code changes.

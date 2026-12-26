@@ -1,3 +1,13 @@
+## 0.3.7 (2026-12-26)
+
+### 🩹 Fixes
+
+- **apigen-engine-runtime:** a closed or unread stderr no longer hangs the process ([3e5d9a147](https://github.com/PseudoSky/adhd/commit/3e5d9a147))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.3.6 (2026-10-27)
 
 This was a version bump only for apigen-engine-runtime to align it with other projects, there were no code changes.

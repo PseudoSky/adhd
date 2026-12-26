@@ -2,6 +2,9 @@
 
 ### 🩹 Fixes
 
+- **apigen-engine-runtime:** a closed or unread stderr no longer hangs the process (inlined logger) ([3e5d9a147](https://github.com/PseudoSky/adhd/commit/3e5d9a147))
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
+
 - **nx-test:** pre-push runs tier S only; tier P/H/X specs live in the e2e lane ([71039a60](https://github.com/PseudoSky/adhd/commit/71039a60))
 
 ### ❤️ Thank You

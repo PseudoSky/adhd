@@ -1,6 +1,9 @@
 ## 1.0.20 (2026-10-22)
 
-This was a version bump only for backlog to align it with other projects, there were no code changes.
+### 🩹 Fixes
+
+- **apigen-engine-runtime:** a closed or unread stderr no longer hangs the process (inlined logger) ([3e5d9a147](https://github.com/PseudoSky/adhd/commit/3e5d9a147))
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
 
 ## Unreleased
 
