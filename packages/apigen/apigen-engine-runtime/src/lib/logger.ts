@@ -21,6 +21,41 @@ export interface CreateLoggerOptions {
   destination?: string;
 }
 
+/** Longest wait for a stderr reader that is taking nothing: 10 x 100 ms. */
+const STDERR_STALL_RETRIES = 10;
+/** Cap on lines held while stderr cannot be written; later lines are dropped. */
+const STDERR_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * A stderr destination that can never keep the process alive.
+ *
+ * `sync: true` means pino registers no flush-on-exit hook. That hook calls
+ * sonic-boom's `flushSync`, which loops forever on EPIPE (and any other error
+ * that is not EAGAIN/EBUSY). A synchronous write to a full pipe would instead
+ * block on a reader that has stopped, so the EAGAIN retry is bounded.
+ */
+function stderrDestination() {
+  let pending = -1;
+  let attempts = 0;
+  const dest = pino.destination({
+    dest: 2,
+    sync: true,
+    maxLength: STDERR_MAX_BUFFER,
+    retryEAGAIN: (_err: Error, chunkLength: number) => {
+      attempts = chunkLength === pending ? attempts + 1 : 0;
+      pending = chunkLength;
+      return attempts < STDERR_STALL_RETRIES;
+    },
+  });
+  dest.on('write', (written: number) => {
+    if (written > 0) attempts = 0;
+  });
+  // A failed write to the log channel has nowhere to be reported; without a
+  // listener it is thrown out of the caller's logger.info().
+  dest.on('error', () => undefined);
+  return dest;
+}
+
 /**
  * Build the shared apigen pino logger.
  *
@@ -62,6 +97,6 @@ export function createLogger(opts: CreateLoggerOptions = {}): Logger {
   // json: raw jsonl. File destination via pino.destination, else fd 2 (stderr).
   const dest = toFile
     ? pino.destination({ dest: opts.destination, mkdir: true, sync: true })
-    : pino.destination(2);
+    : stderrDestination();
   return pino(options, dest);
 }
