@@ -83,6 +83,7 @@
       "dependsOn": [
         "^build",
         "build",
+        "bundle",
         "dist-manifest",
         "^dist-manifest",
         { "projects": ["backlog"], "target": "build" },

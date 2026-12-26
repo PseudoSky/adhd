@@ -15,7 +15,7 @@
     "@adhd/agent-base-types": "^2.3.13"
   },
   "dependencies": {
-    "@adhd/sox-telemetry": "^0.4.3",
+    "@adhd/sox-telemetry": "^0.4.4",
     "tslib": "^2.6.0",
     "zod": "^4.4.3"
   },
