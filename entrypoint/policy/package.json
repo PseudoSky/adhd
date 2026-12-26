@@ -19,7 +19,7 @@
     "@adhd/apigen-plugin-policy": "^0.0.1",
     "@adhd/apigen-plugin-tracing": "^0.2.0",
     "@adhd/policy-core-client": "^0.0.1",
-    "@adhd/sox-telemetry": "^0.4.3",
+    "@adhd/sox-telemetry": "^0.4.4",
     "@modelcontextprotocol/sdk": "1.29.0",
     "ajv": "^8.20.0",
     "ajv-formats": "2.1.1",

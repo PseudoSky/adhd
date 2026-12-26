@@ -130,7 +130,7 @@ console.log(`bundle: ${Object.keys(ENTRIES).map((n) => join(outDir, `${n}.js`)).
 /**
  * Verifies the bundle the way an MCP host starts it: spawn the file, send
  * `initialize` on stdin, and require a JSON-RPC result on stdout within a
- * bounded deadline. The server does not exit on stdin close, so the child is
+ * bounded deadline. stdin stays open, and the child is
  * killed once the result arrives. Any failure exits non-zero.
  */
 function verifyHandshake(bundleFile, deadlineMs = 60000) {

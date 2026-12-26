@@ -500,12 +500,20 @@ async function main() {
         }
     }
 
+    let shuttingDown = false;
     const shutdown = async (signal: string) => {
+        // stdin `end`, stdin `close` and a signal can all arrive for one stop.
+        if (shuttingDown) return;
+        shuttingDown = true;
         logger.info({ signal }, "Server shutdown");
         // Clear the price scheduler and abort an in-flight pull first, so its
         // ledger row is closed and no timer outlives the server.
         pricing.stop();
-        logServerStop({ reason: "signal", signal, startedAtMs, dbPath: dbPathOf(dbAny) });
+        logServerStop(
+            signal === "stdin-closed"
+                ? { reason: signal, startedAtMs, dbPath: dbPathOf(dbAny) }
+                : { reason: "signal", signal, startedAtMs, dbPath: dbPathOf(dbAny) }
+        );
         await close();
         // Remove the per-run srt policy file this process created (best-effort;
         // never an operator override).
@@ -513,7 +521,11 @@ async function main() {
         await egressProxy?.close();
         const activeSseServer = sseServer;
         if (activeSseServer) {
-            await new Promise<void>(resolve => activeSseServer.close(() => resolve()));
+            await new Promise<void>(resolve => {
+                activeSseServer.close(() => resolve());
+                // close() waits for active requests (an open task stream never ends on its own).
+                activeSseServer.closeAllConnections();
+            });
         }
         await closeLogChannels();
         process.exit(0);
@@ -521,6 +533,16 @@ async function main() {
 
     process.on("SIGTERM", () => void shutdown("SIGTERM"));
     process.on("SIGINT", () => void shutdown("SIGINT"));
+
+    // Over stdio the client owns this process: a closed stdin means it is gone. The http
+    // transport is a daemon and may run with no stdin at all.
+    if (env.config.transport.kind !== "http") {
+        const onStdinClosed = () => void shutdown("stdin-closed");
+        process.stdin.once("end", onStdinClosed);
+        process.stdin.once("close", onStdinClosed);
+        // It may have ended during the awaits above, before these listeners existed.
+        if (process.stdin.readableEnded || process.stdin.destroyed) onStdinClosed();
+    }
 }
 
 // Only run the server when this module is the process entrypoint (`node
