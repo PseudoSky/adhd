@@ -10,6 +10,8 @@ Install with `pnpm add @adhd/stealth-search`. Node.js 22.5 or newer. macOS is th
 
 Exactly two concrete choices. Chrome is launched without `--enable-automation`. Pages are read without `Runtime.evaluate`. That gives a lower footprint in your own logged-in browser. It does not promise that a site will not notice, throttle or block you. Read [docs/RESPONSIBLE-USE.md](docs/RESPONSIBLE-USE.md) before you point it at a site: terms of service, robots.txt, rate limits, your own profile only.
 
+An optional `fingerprint` input selects a browser TLS/HTTP2 profile (for example `chrome`, `chrome_149`, `firefox_151`, `safari_18`; `fingerprint.listProfiles` in the core lists them). Anonymous JSON-API fetches and the PDF direct fallback then send that profile's JA3/JA4 handshake, HTTP/2 fingerprint and User-Agent/client hints. A Chromium-family profile also aligns Chrome's User-Agent and client hints; the browser's own TLS handshake stays native Chrome, and a non-Chromium profile is reported as `chrome-native` on the browser leg rather than paired with Chrome's TLS.
+
 Stability: the package is 0.x. The surface can still change between minor versions. See [CHANGELOG.md](CHANGELOG.md).
 
 Every code block in this README is listed in `examples/manifest.json` and checked by `test/unit/examples/examples.spec.ts`. TypeScript blocks are lines of a runnable file in `examples/`. Command lines name real operations and flags. The sample output is what the example prints against a fake Chrome.
@@ -132,6 +134,7 @@ Two safe defaults have explicit opt-ins:
 | `offset`, `maxContentSize` | Window start (default 0) and size in bytes (default 20000; 0 = unbounded). |
 | `timeoutMs`, `maxAttempts` | One deadline for the call (default 30000); attempts on a transient failure (at most 3). |
 | `visibility` | `offscreen` (default) or `foreground`, to solve a challenge by hand. |
+| `fingerprint` | Optional browser TLS/HTTP2 fingerprint profile (`chrome`, `chrome_149`, `firefox_151`, `safari_18`, ...). Omitted = native Node TLS and Chrome's own identity. The result carries a `fingerprint` report (`profile`, and `browser`: `profile-aligned` or `chrome-native`). |
 
 **Result size.** A search over an engine provider (`duckduckgo`, `google`, `github`, ...) bounds the serialized result list with `maxResultBytes` (default 8192, a positive integer). Whole results are dropped from the tail, never cut, and `omitted` counts the dropped ones. The field is absent when nothing was dropped, so a result with `omitted` set is a truncated list. The `fetch` provider does not use `maxResultBytes` or `omitted`: its document is windowed by `content`, `offset` and `maxContentSize`, and `nextOffset` says where to continue.
 
@@ -195,4 +198,5 @@ Each claim below names a shipped capability in `docs/marketing/.catalog/capabili
 - [docs/LIBRARY.md](docs/LIBRARY.md): the wiring, configuration and error exports of the package root.
 - [docs/EXAMPLES.md](docs/EXAMPLES.md): every file under `examples/` with its scenario.
 - [docs/RESPONSIBLE-USE.md](docs/RESPONSIBLE-USE.md): terms of service, robots.txt, rate limits, no CAPTCHA or ban circumvention, your own profile only.
+- [docs/FINGERPRINT.md](docs/FINGERPRINT.md): the `fingerprint` option, profiles, what is spoofed on each leg and its limits.
 - [CHANGELOG.md](CHANGELOG.md), [LICENSE](LICENSE) (MIT).

@@ -96,6 +96,16 @@ export interface SearchInput {
   host?: string
   /** CDP remote-debugging port (default 9222). */
   port?: number
+  /** Browser TLS/HTTP fingerprint profile for the non-browser HTTP paths (for example `chrome`, `chrome_149`, `firefox_151`, `safari_18`; see `fingerprint.listProfiles` in the core). Anonymous JSON API fetches and the PDF fallback then use its TLS ClientHello (JA3/JA4), HTTP/2 fingerprint and headers; a Chromium-family profile also aligns Chrome's User-Agent and client hints. Omitted = native Node TLS and Chrome's own identity. */
+  fingerprint?: string
+}
+
+/** What a fingerprint profile did on one call. */
+export interface FingerprintApplied {
+  /** Resolved profile id, e.g. `chrome_149`. */
+  profile: string
+  /** `profile-aligned`: Chrome's UA and client hints were set to the profile (Chromium-family profile); `chrome-native`: Chrome kept its own identity (Chrome's TLS is always its own; a non-Chromium profile is NOT forced onto it to avoid a UA/TLS mismatch). */
+  browser: 'profile-aligned' | 'chrome-native'
 }
 
 /** One search result. */
@@ -164,6 +174,8 @@ export interface SearchOutput {
   contentSize?: number
   /** Byte offset of the next window while the body continues. */
   nextOffset?: number
+  /** Present when the call passed a `fingerprint` profile: the resolved profile and how the browser leg ran. */
+  fingerprint?: FingerprintApplied
 }
 
 /** One provider in the listing. */

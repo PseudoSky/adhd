@@ -1,15 +1,16 @@
 # @adhd/stealth-core-browser
 
-> Drive your own Chrome over CDP from Node.js: no `--enable-automation`, no `Runtime.evaluate`, six plain verbs.
+> Drive your own Chrome over CDP from Node.js: no `--enable-automation`, no `Runtime.evaluate`, six plain verbs, optional TLS/HTTP fingerprint impersonation.
 
 You already have a Chrome with your logins, tabs and history. This library talks to it over the Chrome DevTools Protocol, reads pages without injecting a single script, and keeps its hands off whatever a person is doing. Requires Node.js 22.5 or newer and an installed Chrome. macOS is the verified platform; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## What "stealth" means here
 
-Exactly two concrete choices, and nothing more:
+Exactly two concrete choices, plus one opt-in capability:
 
 1. Chrome is launched **without `--enable-automation`**.
 2. Pages are read **without `Runtime.evaluate`**: no script runs inside the page. Data comes from network capture and the CDP DOM tree and is parsed in your process.
+3. The `fingerprint` namespace can impersonate a browser's TLS/HTTP2 fingerprint (JA3/JA4, HTTP/2 SETTINGS and pseudo-header order, User-Agent and client hints) on the non-browser HTTP requests, and align Chrome's User-Agent and client hints with a Chromium profile (see [docs/FINGERPRINT.md](docs/FINGERPRINT.md)).
 
 That is the whole definition. It does not make a program invisible to a site, and it does not exempt you from a site's rules. Read [docs/RESPONSIBLE-USE.md](docs/RESPONSIBLE-USE.md) before pointing it at a real site.
 
@@ -57,6 +58,7 @@ The snippets above are lifted from runnable files: [examples/verbs/launchChrome.
 - **Look before you touch.** `checkChromeActivity` reports open web pages and the latest history visit, so a job can wait while a person is browsing.
 - **Describe a tab without reading secrets.** `getPageContext` returns URL, title, cookie *count* for the host and history count. Never cookie values.
 - **Read-only profile access.** `storage` opens Chrome's History, Cookies, Bookmarks and Profile SQLite files immutable.
+- **TLS/HTTP fingerprint impersonation.** `fingerprint` sends a selected browser profile's TLS ClientHello (JA3/JA4), HTTP/2 SETTINGS and default headers on the non-browser HTTP paths, and aligns Chrome's User-Agent and client hints for Chromium profiles.
 - **Capture, then parse in your process.** `capture` records real network responses and walks the DOM through CDP, with ban detection and a retry policy. `parsers` extracts rows from JSON and HTML.
 - **Recordings that do not leak.** `recording` masks credential headers before anything is stored.
 - **Loopback by default.** `endpoint` refuses any non-loopback host unless the host process opts in once.
@@ -83,6 +85,7 @@ Six flat verbs, plus namespaces on the one package root. There are no subpath ex
 | `parsers` | HTML and JSON extraction. The Google result parsers are provisional: verified against synthetic fixtures only | [docs/reference/parsers.md](docs/reference/parsers.md) | [examples/namespaces/parsers.ts](examples/namespaces/parsers.ts) |
 | `chromeManager` | Auto-start, idle timer, reaper-host safety shutdown | [docs/reference/chrome-manager.md](docs/reference/chrome-manager.md) | [examples/namespaces/chromeManager.ts](examples/namespaces/chromeManager.ts) |
 | `recording` | Redacted network recording | [docs/LIFECYCLE-AND-RECORDING.md](docs/LIFECYCLE-AND-RECORDING.md) | [examples/namespaces/recording.ts](examples/namespaces/recording.ts) |
+| `fingerprint` | TLS/HTTP2 fingerprint impersonation (JA3/JA4) and Chrome identity alignment | [docs/FINGERPRINT.md](docs/FINGERPRINT.md) | — |
 | `lifecycle` | Idle-shutdown decision and launch-storm guard | [docs/LIFECYCLE-AND-RECORDING.md](docs/LIFECYCLE-AND-RECORDING.md) | [examples/namespaces/lifecycle.ts](examples/namespaces/lifecycle.ts) |
 | `endpoint` | Endpoint policy (loopback by default) | [docs/LIFECYCLE-AND-RECORDING.md](docs/LIFECYCLE-AND-RECORDING.md) | [examples/namespaces/endpoint.ts](examples/namespaces/endpoint.ts) |
 
@@ -136,7 +139,7 @@ endpoint.configureEndpointPolicy({ allowHosts: [remoteHost] })
 
 ## Stability
 
-The package is 0.x. Only the six verbs and their types are stable. The root namespaces `cdp`, `storage`, `capture`, `parsers` and `chromeManager` are experimental until 1.0, so their members may change in a minor release. There is no legacy subpath: everything is imported from `@adhd/stealth-core-browser`.
+The package is 0.x. Only the six verbs and their types are stable. The root namespaces `cdp`, `storage`, `capture`, `parsers`, `chromeManager`, `lifecycle`, `recording`, `endpoint` and `fingerprint` are experimental until 1.0, so their members may change in a minor release. There is no legacy subpath: everything is imported from `@adhd/stealth-core-browser`.
 
 ## Receipts
 
@@ -153,6 +156,7 @@ Each claim above maps to a shipped capability and the test run that verifies it.
 | Capture, ban check, retry <!-- receipt:capture --> | `capture` | `pnpm exec vitest run test/unit/capture test/unit/capture-parsers/dom.spec.ts test/unit/capture-parsers/network.spec.ts test/unit/capture-parsers/bans.spec.ts test/unit/use-cases/capture-a-page-load-and-spot-a-block.spec.ts` | exit 0; 246 tests passed |
 | Redacted recording <!-- receipt:recording --> | `recording` | `pnpm exec vitest run test/unit/capture/memory-sink.spec.ts test/unit/capture/store-sink.spec.ts test/unit/capture/open-store-sink.spec.ts test/unit/capture/redaction.spec.ts test/unit/use-cases/record-a-session-without-leaking-credentials.spec.ts` | exit 0; 37 tests passed |
 | Read-only profile readers <!-- receipt:storage --> | `storage` | `pnpm exec vitest run test/unit/domains-storage test/unit/use-cases/audit-my-browsing-history.spec.ts test/unit/use-cases/find-a-saved-bookmark-and-top-site.spec.ts` | exit 0; 173 tests passed |
+| TLS/HTTP fingerprint impersonation <!-- receipt:fingerprint --> | `fingerprint` | `pnpm exec vitest run test/unit/fingerprint` and `pnpm exec vitest run --config vitest.e2e.config.ts` | exit 0; 21 unit tests, 7 e2e tests passed |
 
 The Google result parsers inside `parsers` are provisional and are not listed as a receipt: they are verified against synthetic fixtures only.
 
@@ -164,6 +168,7 @@ The Google result parsers inside `parsers` are provisional and are not listed as
 - [docs/EXAMPLES.md](docs/EXAMPLES.md): every runnable file under `examples/` with its scenario
 - [docs/RESPONSIBLE-USE.md](docs/RESPONSIBLE-USE.md): terms of service, robots.txt, rate limits, read-only profile access
 - [docs/LIFECYCLE-AND-RECORDING.md](docs/LIFECYCLE-AND-RECORDING.md): members of `lifecycle`, `recording` and `endpoint`
+- [docs/FINGERPRINT.md](docs/FINGERPRINT.md): the `fingerprint` namespace, TLS/HTTP2 impersonation, Chrome identity alignment and its limits
 - [docs/reference/README.md](docs/reference/README.md): API and protocol reference
 - [CHANGELOG.md](CHANGELOG.md)
 

@@ -15,7 +15,7 @@ export * from './api.js'
 
 // The wiring entry and the search service.
 export { configureSearch, createSearchService, DEFAULT_SEARCH_TIMEOUT_MS, DEFAULT_MAX_ATTEMPTS } from './lib/search.js'
-export type { ConfigureSearchOptions, SearchCore, SearchDeps, SearchPage, SearchService, SearchServiceOptions } from './lib/search.js'
+export type { ConfigureSearchOptions, FingerprintPort, SearchCore, SearchDeps, SearchPage, SearchService, SearchServiceOptions } from './lib/search.js'
 
 // Guard configuration and the human-in-the-loop seam.
 export { createSearchHostConfig, DEFAULT_SEARCH_HOST_CONFIG } from './lib/config.js'

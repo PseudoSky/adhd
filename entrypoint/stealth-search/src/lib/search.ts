@@ -35,9 +35,10 @@
  * [search-verbs.13] [search-verbs.14] [search-verbs.15] [search-verbs.16]
  */
 import { createHash } from 'node:crypto'
-import { capture, cdp, endpoint as coreEndpoint, lifecycle, StealthCoreBrowserError } from '@adhd/stealth-core-browser'
+import { capture, cdp, endpoint as coreEndpoint, fingerprint, lifecycle, StealthCoreBrowserError } from '@adhd/stealth-core-browser'
 import type {
   ClearTripwireResult,
+  FingerprintApplied,
   ListProvidersResult,
   ProviderDescription,
   SearchHit,
@@ -52,6 +53,7 @@ import type { InteractionPort, SearchHostConfig } from './config.js'
 import { DEFAULT_CHALLENGE_WAIT_MS } from './challenge.js'
 import { DEFAULT_MAX_CONTENT_SIZE, fetchPage, sliceWindow } from './fetch/fetch.js'
 import type { FetchDeps, FetchResult } from './fetch/fetch.js'
+import { fingerprintDirectFetch, fingerprintFetch } from './fetch/fingerprint.js'
 import { createSearchGuard } from './guard.js'
 import type { SearchGuard } from './guard.js'
 import { runStrategies } from './network.js'
@@ -129,6 +131,14 @@ export interface SearchCore {
   navigate(pageWsUrl: string, url: string): Promise<void>
 }
 
+/** The fingerprint seam: profile resolution and the impersonating transport. */
+export interface FingerprintPort {
+  /** Resolve a profile alias or concrete id; rejects an unknown name. */
+  resolve(name: string): Promise<fingerprint.FingerprintProfile>
+  /** Build the impersonating TLS/HTTP2 transport for a resolved profile. */
+  create(profile: fingerprint.FingerprintProfile): Promise<fingerprint.FingerprintTransport>
+}
+
 /** The injectable collaborators of the search service. */
 export interface SearchDeps {
   core: SearchCore
@@ -138,6 +148,8 @@ export interface SearchDeps {
   strategies: typeof runStrategies
   /** Overrides for the fetch pipeline's session, settle, markdown and clock entries. */
   fetch: Partial<FetchDeps>
+  /** The fingerprint profile resolver and transport builder. */
+  fingerprint: FingerprintPort
   /** The provider registry the verb resolves ids against; tests inject a per-test copy instead of mutating the module singleton. */
   providers: Readonly<Record<ProviderName, ProviderConfig>>
   sleep(ms: number): Promise<void>
@@ -166,12 +178,21 @@ export function defaultSearchCore(): SearchCore {
   }
 }
 
+/** The production fingerprint seam: the core's profile resolver and impersonating transport. */
+function defaultFingerprintPort(): FingerprintPort {
+  return {
+    resolve: (name) => fingerprint.resolveProfile(name),
+    create: (profile) => fingerprint.createFingerprintTransport({ profile: profile.id, os: profile.os }),
+  }
+}
+
 function defaultDeps(): SearchDeps {
   return {
     core: defaultSearchCore(),
     engine: {},
     strategies: runStrategies,
     fetch: {},
+    fingerprint: defaultFingerprintPort(),
     providers: PROVIDERS as Readonly<Record<ProviderName, ProviderConfig>>,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
@@ -481,12 +502,15 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
     shape: Shape,
     endpoint: { cdpHost: string },
     timeoutMs: number,
+    profile: fingerprint.FingerprintProfile | undefined,
+    transport: fingerprint.FingerprintTransport | undefined,
   ): Promise<SearchOutput> => {
     const fetchDeps: Partial<FetchDeps> = {
       now: deps.now,
       sleep: deps.sleep,
       log: deps.log,
       openPage: async (cdpHost, opts) => openTracked(state, { cdpHost }, opts.foreground, false),
+      ...(transport !== undefined ? { fetchDirect: fingerprintDirectFetch(transport) } : {}),
       ...deps.fetch,
     }
     // A preview of a fetch is the head of the converted document, so ask the pipeline for it even when the body is not wanted.
@@ -503,6 +527,7 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
         ...(input.challengeWaitMs !== undefined ? { challengeWaitMs: input.challengeWaitMs } : {}),
         foreground: input.visibility === 'foreground',
         keepPage: input.pageDisposal === 'keep',
+        ...(profile !== undefined ? { profile } : {}),
       },
       fetchDeps,
     )
@@ -523,6 +548,8 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
     shape: Shape,
     endpoint: { cdpHost: string },
     timeoutMs: number,
+    profile: fingerprint.FingerprintProfile | undefined,
+    transport: fingerprint.FingerprintTransport | undefined,
   ): Promise<SearchOutput> => {
     const maxAttempts = input.maxAttempts ?? Math.min(resolved.retry.maxAttempts, DEFAULT_MAX_ATTEMPTS)
     const retryConfig = { ...resolved.retry, maxAttempts }
@@ -556,7 +583,11 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
           resolved,
           fullQuery,
           { strategy, content: shape.content, maxContentSize: 0, timeoutMs, challengeWaitMs },
-          deps.engine,
+          {
+            ...(profile !== undefined ? { profile } : {}),
+            ...(transport !== undefined ? { fetchImpl: fingerprintFetch(transport) } : {}),
+            ...deps.engine,
+          },
         )
         if (state.aborted) break
         raw.attempts = attempt + 1
@@ -667,6 +698,25 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
     checkNumber(p.id, 'offset', input.offset, 0, true)
     checkNumber(p.id, 'maxContentSize', input.maxContentSize, 0, true)
     checkNumber(p.id, 'maxResultBytes', input.maxResultBytes, 1, true)
+    // 1b. Fingerprint profile, before any gate or page: an unknown name or a missing engine is a typed usage error.
+    let profile: fingerprint.FingerprintProfile | undefined
+    if (input.fingerprint !== undefined) {
+      const requested = String(input.fingerprint).trim()
+      if (requested === '') throw searchError('SEARCH_FAILED', 'fingerprint must not be empty', { detail: { reason: 'invalid-option', provider: p.id, field: 'fingerprint' } })
+      try {
+        profile = await deps.fingerprint.resolve(requested)
+      } catch (e) {
+        const reason = (e as { code?: unknown } | null)?.code === 'FINGERPRINT_PROFILE_UNKNOWN' ? 'fingerprint-unknown' : 'fingerprint-unavailable'
+        const summary = reason === 'fingerprint-unknown' ? `unknown fingerprint profile "${requested}"` : `the fingerprint engine could not be loaded`
+        throw searchError('SEARCH_FAILED', `${summary}: ${e instanceof Error ? e.message : String(e)}`, {
+          cause: e,
+          detail: { reason, provider: p.id, fingerprint: requested },
+        })
+      }
+    }
+    const fpReport: FingerprintApplied | undefined = profile !== undefined ? { profile: profile.id, browser: profile.chromium ? 'profile-aligned' : 'chrome-native' } : undefined
+    const withReport = (out: SearchOutput): SearchOutput => (fpReport === undefined ? out : { ...out, fingerprint: fpReport })
+
     const endpoint = resolveEndpoint(input)
 
     const forced = input.strategy ?? 'auto'
@@ -689,7 +739,7 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
     if (gate.locked) {
       if (!interaction) {
         deps.log(`[search] ${p.id} is tripwire-locked (${gate.record?.reason ?? 'unknown'}) — search blocked without opening a window`)
-        return lockedOutput(p, query, gate.record)
+        return withReport(lockedOutput(p, query, gate.record))
       }
       const decision = await interaction.promptTripwireGate({
         provider: p.id,
@@ -709,7 +759,7 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
     const remainingMs = await guard.cooldownRemainingMs(cooldownKey)
     if (remainingMs > 0) {
       const cd = await guard.readProviderCooldown(cooldownKey)
-      return {
+      return withReport({
         provider: p.id,
         query,
         count: 0,
@@ -719,7 +769,7 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
         tookMs: 0,
         attempts: 0,
         strategy: p.strategies.primary,
-      }
+      })
     }
 
     const timeoutMs = input.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS
@@ -736,15 +786,30 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
       const state: RunState = { aborted: false, attempts: 0, pages: new Set(), kept: new Set() }
       const budget = new Budget(timeoutMs, deps.now)
       const work = (async (): Promise<SearchOutput> => {
-        await deps.core.ensureChrome(endpoint.host, endpoint.port)
-        deps.core.noteActivity(endpoint.host, endpoint.port)
+        let transport: fingerprint.FingerprintTransport | undefined
+        if (profile !== undefined) {
+          try {
+            transport = await deps.fingerprint.create(profile)
+          } catch (e) {
+            throw searchError('SEARCH_FAILED', `the fingerprint transport could not start: ${e instanceof Error ? e.message : String(e)}`, {
+              cause: e,
+              detail: { reason: 'fingerprint-unavailable', provider: p.id, fingerprint: profile.id },
+            })
+          }
+        }
         try {
-          const out = isFetch
-            ? await fetchRoute(state, p, query, input, shape, endpoint, timeoutMs)
-            : await searchRoute(state, budget, p, resolved, query, fullQuery, input, shape, endpoint, timeoutMs)
-          return out
-        } finally {
+          await deps.core.ensureChrome(endpoint.host, endpoint.port)
           deps.core.noteActivity(endpoint.host, endpoint.port)
+          try {
+            const out = isFetch
+              ? await fetchRoute(state, p, query, input, shape, endpoint, timeoutMs, profile, transport)
+              : await searchRoute(state, budget, p, resolved, query, fullQuery, input, shape, endpoint, timeoutMs, profile, transport)
+            return out
+          } finally {
+            deps.core.noteActivity(endpoint.host, endpoint.port)
+          }
+        } finally {
+          if (transport !== undefined) await transport.close().catch((e: unknown) => deps.log(`[search] fingerprint transport close failed: ${e instanceof Error ? e.message : String(e)}`))
         }
       })()
       // If the deadline wins, the hung work is abandoned; its eventual rejection must not surface.
@@ -758,7 +823,7 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
           // Hold the concurrency slot until the abandoned work has actually stopped (its pages are gone, so it fails fast),
           // bounded so a work item that never settles cannot hold the slot forever.
           await Promise.race([work.then(() => undefined, () => undefined), deps.sleep(ABANDONED_WORK_GRACE_MS)])
-          return {
+          return withReport({
             provider: p.id,
             query: isFetch ? query : fullQuery,
             ...(isFetch ? { url: query } : {}),
@@ -769,9 +834,9 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
             tookMs,
             attempts: state.attempts,
             strategy: isFetch ? 'fetch' : resolved.strategies.primary,
-          } satisfies SearchOutput
+          } satisfies SearchOutput)
         }
-        return { ...first, tookMs: deps.now() - started }
+        return withReport({ ...first, tookMs: deps.now() - started })
       } catch (e) {
         // A page that was allocated but whose attempt never reached its finally is closed here (I-14).
         state.aborted = true

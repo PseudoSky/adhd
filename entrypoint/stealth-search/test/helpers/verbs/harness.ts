@@ -10,7 +10,7 @@ import type { MemoryFs } from '@adhd/resilience-core-tripwire'
 import type { SearchInput } from '../../../src/api.js'
 import type { InteractionPort, SearchHostConfig } from '../../../src/lib/config.js'
 import { createSearchService } from '../../../src/lib/search.js'
-import type { SearchCore, SearchDeps, SearchPage, SearchService } from '../../../src/lib/search.js'
+import type { FingerprintPort, SearchCore, SearchDeps, SearchPage, SearchService } from '../../../src/lib/search.js'
 import type { FetchDeps } from '../../../src/lib/fetch/fetch.js'
 import type { EngineDeps } from '../../../src/lib/network.js'
 import { PROVIDERS } from '../../../src/lib/providers.js'
@@ -147,6 +147,8 @@ export interface WorldParts {
   fetch?: Partial<FetchDeps>
   /** A per-test provider registry; defaults to the module registry. */
   providers?: SearchDeps['providers']
+  /** A per-test fingerprint resolver/transport seam. */
+  fingerprint?: FingerprintPort
   interaction?: InteractionPort
   config?: Partial<SearchHostConfig>
   core?: FakeCore
@@ -187,6 +189,7 @@ export function makeWorld(parts: WorldParts = {}): World {
     ...(parts.engine ? { engine: parts.engine } : {}),
     ...(parts.fetch ? { fetch: parts.fetch } : {}),
     ...(parts.providers ? { providers: parts.providers } : {}),
+    ...(parts.fingerprint ? { fingerprint: parts.fingerprint } : {}),
   }
   const svc = createSearchService({
     ...(parts.interaction ? { interaction: parts.interaction } : {}),

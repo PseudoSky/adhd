@@ -4,6 +4,11 @@ All notable changes to `@adhd/stealth-search` are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `search` input `fingerprint`: optional browser TLS/HTTP2 profile (for example `chrome`, `chrome_149`, `firefox_151`, `safari_18`). Anonymous JSON-API fetches and the PDF direct fallback run through the core's impersonating transport (the validated IP pin, manual redirects and the body cap are preserved; the placeholder User-Agent is replaced by the profile's); a Chromium-family profile aligns Chrome's User-Agent and client hints, and the result carries `fingerprint: { profile, browser }` (`profile-aligned` or `chrome-native`).
+- New `e2e` lane (loopback TLS ClientHello capture) and `docs/FINGERPRINT.md`; `SearchDeps` gains the `FingerprintPort` seam.
+
 ## [0.1.0] - 2026-10-27
 
 ### Added

@@ -252,6 +252,18 @@
       "receipt": "cd entrypoint/stealth-search && pnpm exec vitest run test/unit/hosts/search-tracing-single-error.spec.ts test/unit/hosts/search-tracing-rejected-flag.spec.ts test/unit/hosts/search-tracing-unknown-provider.spec.ts",
       "verified_output": "single-error 2 passed, rejected-flag 3 passed, unknown-provider 3 passed; each exit 0",
       "notes": "A failing call writes exactly one adhd.<op>.error plus one upstream adhd.op.error twin (documented in docs/OBSERVABILITY.md)."
+    },
+    {
+      "id": "fingerprint-input",
+      "name": "search --fingerprint",
+      "status": "shipped",
+      "kind": "input",
+      "summary": "The optional search input fingerprint selects a browser TLS/HTTP2 profile: the direct JSON-API fetch and the PDF direct fallback run through the impersonating transport (SSRF pin preserved, placeholder UA replaced), a Chromium-family profile aligns Chrome UA/client hints, a non-Chromium profile reports chrome-native on the browser leg, and results carry a fingerprint report.",
+      "entry": "search({ fingerprint })",
+      "receipt": "pnpm exec vitest run test/unit/fetch/fingerprint-wiring.spec.ts test/unit/use-cases/fingerprint.spec.ts && pnpm exec vitest run --config vitest.e2e.config.ts",
+      "verified_output": "exit 0; 15 unit tests, 2 e2e tests passed",
+      "verified": true,
+      "source": "src/api.ts SearchInput.fingerprint; src/lib/search.ts; src/lib/fetch/fingerprint.ts"
     }
   ]
 }
