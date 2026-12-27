@@ -27,6 +27,39 @@ export interface IAgentLogger {
     attachOpsDestination(dest: IOpsDestination | undefined): void;
 }
 
+/** Longest wait for a stderr reader that is taking nothing: 10 x 100 ms. */
+const STDERR_STALL_RETRIES = 10;
+/** Cap on lines held while stderr cannot be written; later lines are dropped. */
+const STDERR_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * A stderr destination that can never keep the process alive: `sync: true` registers no
+ * flush-on-exit hook (that flush loops forever on a pipe nobody reads), and the EAGAIN retry
+ * is bounded so a stopped reader cannot block writes. Mirrors the one in
+ * `@adhd/apigen-engine-runtime`'s logger.ts.
+ */
+function stderrDestination(): pino.DestinationStream {
+    let pending = -1;
+    let attempts = 0;
+    const dest = pino.destination({
+        dest: 2,
+        sync: true,
+        maxLength: STDERR_MAX_BUFFER,
+        retryEAGAIN: (_err: Error, chunkLength: number) => {
+            attempts = chunkLength === pending ? attempts + 1 : 0;
+            pending = chunkLength;
+            return attempts < STDERR_STALL_RETRIES;
+        },
+    });
+    dest.on("write", (written: number) => {
+        if (written > 0) attempts = 0;
+    });
+    // A failed write to the log channel has nowhere to be reported; without a
+    // listener it is thrown out of the caller's logger.info().
+    dest.on("error", () => undefined);
+    return dest;
+}
+
 /**
  * Builds a pino logger whose output fans out to stderr (behaviour unchanged: same JSON lines,
  * same level) and, once attached, to the persistent `ops/` log channel (backlog c536ce29).
@@ -46,7 +79,7 @@ export function createAgentLogger(opts: ICreateAgentLoggerOptions = {}): IAgentL
             }
         },
     };
-    const stderr = opts.stderr ?? pino.destination(2);
+    const stderr = opts.stderr ?? stderrDestination();
     const logger = pino(
         {
             level: opts.level ?? env.config.logging.level,
