@@ -1,8 +1,18 @@
+## 0.3.8 (2026-12-27)
+
+### 🩹 Fixes
+
+- **apigen-plugin-mcp:** a stdio server now exits on SIGTERM while its client keeps stdin open ([aa34c2469](https://github.com/PseudoSky/adhd/commit/aa34c2469))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.3.7 (2026-12-26)
 
 ### 🩹 Fixes
 
-- **deps:** sox-telemetry 0.4.4 and sonic-boom 5.0.2 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3)). sonic-boom is not changed for installers: pino 10.3.1 still resolves sonic-boom 4.x (4.2.1); the stderr hang is fixed in `@adhd/apigen-engine-runtime` 0.3.7.
 
 ### ❤️ Thank You
 

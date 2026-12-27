@@ -1,6 +1,6 @@
 {
   "name": "@adhd/backlog",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "bin": {
     "adhd-backlog": "./dist/index.js"
   },
@@ -12,7 +12,7 @@
     "@adhd/apigen-plugin-batch": "^0.2.7",
     "@adhd/apigen-plugin-cli-output": "^0.2.12",
     "@adhd/apigen-plugin-ir-cache": "^0.1.6",
-    "@adhd/apigen-plugin-mcp": "^0.3.7",
+    "@adhd/apigen-plugin-mcp": "^0.3.8",
     "@adhd/apigen-plugin-openapi": "^0.2.7",
     "@adhd/apigen-plugin-tracing": "^0.2.0",
     "@adhd/environment": "^0.1.8",

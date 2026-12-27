@@ -1,3 +1,13 @@
+## 0.2.4 (2026-12-26)
+
+### 🩹 Fixes
+
+- **apigen-plugin-logger:** a closed or unread stderr no longer hangs the process ([f6d3de6cb](https://github.com/PseudoSky/adhd/commit/f6d3de6cb))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.2 (2026-09-26)
 
 ### 🚀 Features

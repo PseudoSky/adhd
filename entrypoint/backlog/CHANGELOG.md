@@ -1,3 +1,13 @@
+## 1.0.21 (2026-12-27)
+
+### 🩹 Fixes
+
+- **backlog:** `serve --transport mcp` and `both`: the server now exits on SIGTERM while its client keeps stdin open ([aa34c2469](https://github.com/PseudoSky/adhd/commit/aa34c2469)) (inlined apigen-plugin-mcp)
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 1.0.20 (2026-10-22)
 
 ### 🩹 Fixes
