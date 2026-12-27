@@ -1,3 +1,13 @@
+## 2.3.21 (2026-12-27)
+
+### 🩹 Fixes
+
+- **agent-mcp:** a stderr that is never read no longer hangs the process on exit ([63a9127b6](https://github.com/PseudoSky/adhd/commit/63a9127b6))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 2.3.20 (2026-10-22)
 
 ### 🩹 Fixes
