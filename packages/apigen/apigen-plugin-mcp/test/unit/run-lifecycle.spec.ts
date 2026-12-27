@@ -296,6 +296,22 @@ describe('awaitStdioClose() — stdio shutdown needs no signal', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('abort releases stdin, so a SIGTERM exits while the client keeps the pipe open', async () => {
+    const { transport, stdin } = stdioTransport();
+    await transport.start(); // the real 'data' listener, as after connect()
+    const controller = new AbortController();
+    const settled = awaitStdioClose(
+      transport,
+      createLogger(),
+      controller.signal,
+      stdin
+    );
+    controller.abort();
+    await settleWithin(settled, 1000, 'awaitStdioClose abort');
+    expect(stdin.listenerCount('data')).toBe(0);
+    expect(stdin.isPaused()).toBe(true);
+  });
+
   it('chains — never clobbers — the SDK Protocol.connect() onclose (HIGH-3)', async () => {
     const { transport, stdin } = stdioTransport();
     const server = new Server(

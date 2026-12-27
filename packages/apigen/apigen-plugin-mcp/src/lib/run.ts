@@ -1095,7 +1095,8 @@ function listenOrReject(
  * We capture and invoke the previous handler first.
  */
 export function awaitStdioClose(
-  t: Pick<StdioServerTransport, 'onclose'>,
+  t: Pick<StdioServerTransport, 'onclose'> &
+    Partial<Pick<StdioServerTransport, 'close'>>,
   logger: Logger,
   signal?: AbortSignal,
   stdin: NodeJS.ReadableStream = process.stdin
@@ -1116,6 +1117,9 @@ export function awaitStdioClose(
     }
     function onAbort(): void {
       settle('mcp server shutting down');
+      // Closing drops the transport's 'data' listener and pauses stdin; left
+      // in place it keeps the process alive until the client closes the pipe.
+      void t.close?.().catch(() => undefined);
     }
 
     const prev = t.onclose;
@@ -1130,7 +1134,7 @@ export function awaitStdioClose(
     stdin.once('close', onEnd);
     if (signal) {
       if (signal.aborted) {
-        settle('mcp server shutting down');
+        onAbort();
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });
