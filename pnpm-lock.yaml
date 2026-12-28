@@ -809,7 +809,7 @@ importers:
         specifier: ^0.2.0
         version: link:../../packages/apigen/apigen-plugin-tracing
       '@adhd/policy-core-client':
-        specifier: ^0.0.1
+        specifier: ^0.0.2
         version: link:../../packages/policy/policy-core-client
       '@adhd/sox-telemetry':
         specifier: ^0.4.4
