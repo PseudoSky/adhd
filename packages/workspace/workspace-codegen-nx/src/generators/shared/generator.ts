@@ -529,12 +529,19 @@ function patchTsconfigLib(tree: Tree, dir: string) {
  * live outside `src/`, one directory per lane — `test/unit/**\/*.spec.ts(x)`
  * and `test/e2e/**\/*.e2e.ts` — mirroring `src/`. The `@nx/js` library
  * generator emits `src/lib/<name>.spec.ts`; move it to `test/unit/lib/` and
- * re-point its relative import at the source file so the scaffold conforms to
- * `check-test-layout.mjs` from the first commit.
+ * re-point its import at the source file. Add the unit test header required
+ * by the repository's test header and tier check.
  */
 function relocateScaffoldSpec(tree: Tree, dir: string) {
   const libDir = joinPathFragments(dir, 'src', 'lib');
   if (!tree.exists(libDir)) return;
+  const header = `/**
+ * guards: the generated starter function cannot be imported or returns a value other than the scaffolded project name.
+ * tier: S
+ * cites: docs/standards/testing.md G9; the generated library's starter function returns its project name.
+ * red: changing the starter function's return value fails the project-name assertion.
+ */
+`;
   for (const file of tree.children(libDir)) {
     if (!file.endsWith('.spec.ts')) continue;
     const from = joinPathFragments(libDir, file);
@@ -543,7 +550,7 @@ function relocateScaffoldSpec(tree: Tree, dir: string) {
       /from '\.\/([^']+)'/g,
       "from '../../../src/lib/$1'"
     );
-    tree.write(to, body);
+    tree.write(to, `${header}${body}`);
     tree.delete(from);
   }
 }
