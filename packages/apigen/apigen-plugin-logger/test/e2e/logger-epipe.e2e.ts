@@ -1,4 +1,9 @@
 /**
+ * guards: the logger plugin hangs or crashes a process whose stderr cannot be written
+ * tier: P
+ * cites: apigen-plugin-logger CHANGELOG 0.2.4
+ * gap: This cannot be observed at tier S because only a real process has a real stderr pipe that can fill or close.
+ *
  * A process that logs through the logger plugin must still terminate when its
  * stderr reader is gone, and logging must not throw when fd 2 cannot be written.
  *

@@ -1,4 +1,9 @@
 /**
+ * guards: a pino flush on a closed pipe loops instead of throwing EPIPE
+ * tier: P
+ * cites: agent-mcp CHANGELOG 2.3.20
+ * gap: This cannot be observed at tier S because only a real process has a real stderr pipe that can fill or close.
+ *
  * A log destination whose reader has gone away must fail, not spin. sonic-boom 4.x retries EPIPE
  * forever inside `flushSync()`; the root `pnpm.overrides` entry holds it at 5.x. Drives the real
  * installed pino in a real child process over a real closed pipe.

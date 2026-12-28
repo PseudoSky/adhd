@@ -1,6 +1,11 @@
 /**
- * A process that logs through createLogger() must still terminate when its
- * stderr reader is gone, and logging must not throw when fd 2 cannot be written.
+ * guards: agent-mcp cannot exit while its stderr is unread or closed
+ * tier: P
+ * cites: agent-mcp CHANGELOG 2.3.21
+ * gap: This cannot be observed at tier S because only a real process has a real stderr pipe that can fill or close.
+ *
+ * A process that logs through createAgentLogger() must still terminate when its
+ * stderr reader takes nothing or is gone.
  *
  * Each case runs a real child node process that loads the real logger.ts
  * (transpiled, pino unmodified) and is given a bounded deadline to exit.
@@ -11,8 +16,8 @@ import * as path from 'node:path';
 import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-const ROOT = path.resolve(__dirname, '../../../../..');
-const SCRATCH_PARENT = path.join(ROOT, 'tmp', 'apigen-engine-runtime');
+const ROOT = path.resolve(__dirname, '../../../..');
+const SCRATCH_PARENT = path.join(ROOT, 'tmp', 'agent-mcp');
 const DEADLINE_MS = 8000;
 const LINES = 2000;
 
@@ -22,8 +27,8 @@ beforeAll(() => {
   fs.mkdirSync(SCRATCH_PARENT, { recursive: true });
   scratch = fs.mkdtempSync(path.join(SCRATCH_PARENT, 'logger-epipe-'));
   const source = fs.readFileSync(
-    path.resolve(__dirname, '../../src/lib/logger.ts'),
-    'utf8'
+    path.resolve(__dirname, '../../src/logger.ts'),
+    'utf8',
   );
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
@@ -34,9 +39,12 @@ beforeAll(() => {
   });
   fs.writeFileSync(path.join(scratch, 'logger.js'), outputText);
   fs.writeFileSync(
+    path.join(scratch, 'config.js'),
+    "exports.env = { config: { logging: { level: 'info' } }, instanceId: 'test' };",
+  );
+  fs.writeFileSync(
     path.join(scratch, 'child.js'),
-    `const { createLogger } = require('./logger.js');
-const logger = createLogger({ format: 'json' });
+    `const { logger } = require('./logger.js');
 const scenario = process.argv[2];
 process.stdin.once('data', () => {
   process.stdin.destroy();
@@ -50,7 +58,7 @@ process.stdin.once('data', () => {
   process.exit(0);
 });
 process.stdout.write('ready');
-`
+`,
   );
 });
 
@@ -65,7 +73,7 @@ type Stderr = 'closed-by-reader' | 'never-read' | 'read-only-fd' | 'read';
 
 function run(
   scenario: 'exit' | 'throw' | 'burst',
-  stderr: Stderr
+  stderr: Stderr,
 ): Promise<{ code: number | null; hung: boolean; lines: number }> {
   let readOnly: number | undefined;
   if (stderr === 'read-only-fd') {
@@ -76,7 +84,10 @@ function run(
   const child = spawn(
     process.execPath,
     [path.join(scratch, 'child.js'), scenario],
-    { stdio: ['pipe', 'pipe', readOnly ?? 'pipe'] }
+    {
+      stdio: ['pipe', 'pipe', readOnly ?? 'pipe'],
+      env: { ...process.env, HOME: scratch },
+    },
   );
   if (readOnly !== undefined) fs.closeSync(readOnly);
 
@@ -105,7 +116,7 @@ function run(
   });
 }
 
-describe('createLogger on a stderr that cannot be written', () => {
+describe('createAgentLogger on a stderr that cannot be written', () => {
   it('process.exit() terminates after the stderr reader closed', async () => {
     expect(await run('exit', 'closed-by-reader')).toMatchObject({
       hung: false,

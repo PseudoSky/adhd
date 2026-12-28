@@ -1,4 +1,8 @@
 /**
+ * guards: --use of a CommonJS plugin package takes the exports wrapper for the plugin
+ * tier: S
+ * cites: apigen-cli CHANGELOG 0.2.16
+ *
  * `--use <package>` of a built (CommonJS) plugin package. Node's import() of a
  * CommonJS module puts the whole `module.exports` object on `default`, so the
  * plugin sits one level down. Taking that wrapper as the plugin crashed every

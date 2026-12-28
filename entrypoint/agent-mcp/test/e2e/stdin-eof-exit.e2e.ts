@@ -1,4 +1,9 @@
 /**
+ * guards: a stdio agent-mcp is orphaned after its client closes stdin
+ * tier: P
+ * cites: agent-mcp CHANGELOG 2.3.20
+ * gap: This cannot be observed at tier S because the open listeners holding the event loop exist only in the built, running server.
+ *
  * A stdio MCP server's lifetime is its client's: when stdin closes, agent-mcp runs its shutdown and
  * exits. The default-on SSE/gateway server holds the event loop, so without this the process is
  * orphaned. Spawns the BUILT bundle (the file the published bin points at).
