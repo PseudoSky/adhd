@@ -7,10 +7,24 @@ import {
   writeJson,
 } from '@nx/devkit';
 import { libraryGenerator } from '@nx/js';
-import { readWorkspaceConfig, validateGroup, validatePlatform, validateNxLayer } from './workspace-config';
+import {
+  readWorkspaceConfig,
+  validateGroup,
+  validatePlatform,
+  validateNxLayer,
+} from './workspace-config';
 
 export interface ScaffoldGeneratorSchema {
-  type: 'base' | 'core' | 'engine' | 'store' | 'plugin' | 'generator' | 'query' | 'types' | 'entrypoint';
+  type:
+    | 'base'
+    | 'core'
+    | 'engine'
+    | 'store'
+    | 'plugin'
+    | 'generator'
+    | 'query'
+    | 'types'
+    | 'entrypoint';
   name: string;
   group: string;
   nxLayer: string;
@@ -31,8 +45,19 @@ const TYPE_TO_CLASS: Record<string, string> = {
   entrypoint: 'entrypoint',
 };
 
-export async function scaffoldGenerator(tree: Tree, schema: ScaffoldGeneratorSchema) {
-  const { type, name, group, nxLayer, platform, access = 'domain', publish = false } = schema;
+export async function scaffoldGenerator(
+  tree: Tree,
+  schema: ScaffoldGeneratorSchema,
+) {
+  const {
+    type,
+    name,
+    group,
+    nxLayer,
+    platform,
+    access = 'domain',
+    publish = false,
+  } = schema;
 
   // Determine directory and project name
   let dir: string;
@@ -112,7 +137,9 @@ export async function scaffoldGenerator(tree: Tree, schema: ScaffoldGeneratorSch
     const tsconfig = readJson(tree, tsconfigPath);
     if (!tsconfig.compilerOptions) tsconfig.compilerOptions = {};
     if (!tsconfig.compilerOptions.paths) tsconfig.compilerOptions.paths = {};
-    tsconfig.compilerOptions.paths[importPath] = [`./${projectRoot}/src/index.ts`];
+    tsconfig.compilerOptions.paths[importPath] = [
+      `./${projectRoot}/src/index.ts`,
+    ];
     writeJson(tree, tsconfigPath, tsconfig);
   }
 
@@ -172,7 +199,11 @@ function findViteConfig(tree: Tree, dir: string): string | null {
   return null;
 }
 
-function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' | 'shared') {
+function patchViteConfig(
+  tree: Tree,
+  dir: string,
+  platform: 'node' | 'browser' | 'shared',
+) {
   const vitePath = findViteConfig(tree, dir);
   if (!vitePath) return;
   let content = tree.read(vitePath, 'utf-8');
@@ -181,20 +212,29 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
   // Test layout standard: the unit lane is `test/unit/**/*.spec.ts(x)`, defined
   // once in tools/vite-plugins/e2e-globs.mjs (`UNIT_FILE_INCLUDES`).
   if (!content.includes('UNIT_FILE_INCLUDES')) {
-    content = content.replace(/include:\s*\[[^\]]*\]/, 'include: UNIT_FILE_INCLUDES');
+    content = content.replace(
+      /include:\s*\[[^\]]*\]/,
+      'include: UNIT_FILE_INCLUDES',
+    );
     content = `import { UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';\n${content}`;
   }
 
   // Add emptyOutDir: true
   if (!content.includes('emptyOutDir')) {
-    content = content.replace(/(\s*outDir:\s*['"][^'"]+['"],)/, '$1\n    emptyOutDir: true,');
+    content = content.replace(
+      /(\s*outDir:\s*['"][^'"]+['"],)/,
+      '$1\n    emptyOutDir: true,',
+    );
   }
 
   // ADR-0003 D2: `@adhd/*` publishes CommonJS-only. The `@nx/vite` library
   // template emits `formats: ['es' as const]` (vite/dist/src/utils/generator-utils.js,
   // the `lib: { ... formats }` block); rewrite it so a fresh package never
   // builds the ESM half the ADR removed.
-  content = content.replace(/formats:\s*\[\s*(['"])es\1(?:\s+as const)?\s*\]/, "formats: ['cjs']");
+  content = content.replace(
+    /formats:\s*\[\s*(['"])es\1(?:\s+as const)?\s*\]/,
+    "formats: ['cjs']",
+  );
 
   // Add copy-readme plugin
   if (!content.includes('copy-readme')) {
@@ -222,10 +262,13 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
     if (!content.includes('externalizeRealDeps')) {
       content = content.replace(
         /(import \{ nxViteTsPaths \} from '@nx\/vite\/plugins\/nx-tsconfig-paths\.plugin';\n)/,
-        `$1import { externalizeRealDeps } from '../../../tools/vite-plugins/externalize.mjs';\n`
+        `$1import { externalizeRealDeps } from '../../../tools/vite-plugins/externalize.mjs';\n`,
       );
     }
-    content = content.replace(/external:\s*\[\]/, 'external: externalizeRealDeps(__dirname)');
+    content = content.replace(
+      /external:\s*\[\]/,
+      'external: externalizeRealDeps(__dirname)',
+    );
   }
 
   // BUG-BUILD-002: Vite 8's library build defaults to Rolldown with
@@ -243,15 +286,21 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
     if (!content.includes('importMetaUrlCjs')) {
       content = content.replace(
         /(import \{ nxViteTsPaths \} from '@nx\/vite\/plugins\/nx-tsconfig-paths\.plugin';\n)/,
-        `$1import { importMetaUrlCjs } from '../../../tools/vite-plugins/import-meta-url-cjs.mjs';\n`
+        `$1import { importMetaUrlCjs } from '../../../tools/vite-plugins/import-meta-url-cjs.mjs';\n`,
       );
       if (/plugins:\s*\[\n/.test(content)) {
-        content = content.replace(/(plugins:\s*\[\n)/, `$1    importMetaUrlCjs(),\n`);
+        content = content.replace(
+          /(plugins:\s*\[\n)/,
+          `$1    importMetaUrlCjs(),\n`,
+        );
       } else {
-        content = content.replace(/plugins:\s*\[([^\n\]]*)\]/, (_m, inner: string) => {
-          const trimmed = inner.trim();
-          return `plugins: [importMetaUrlCjs()${trimmed ? ', ' + trimmed : ''}]`;
-        });
+        content = content.replace(
+          /plugins:\s*\[([^\n\]]*)\]/,
+          (_m, inner: string) => {
+            const trimmed = inner.trim();
+            return `plugins: [importMetaUrlCjs()${trimmed ? ', ' + trimmed : ''}]`;
+          },
+        );
       }
     }
   }
@@ -296,16 +345,16 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
   if (!content.includes('workspace-base-vite-paths/src/index')) {
     content = content.replace(
       /(import \{ nxViteTsPaths \} from '@nx\/vite\/plugins\/nx-tsconfig-paths\.plugin';\n)/,
-      `$1import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';\n`
+      `$1import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';\n`,
     );
   }
   content = content.replace(
     /cacheDir:\s*(?:'[^']*'|"[^"]*"|(?:path|p)\.join\([\s\S]*?\))\s*,/,
-    'cacheDir: projectCacheDir(__dirname),'
+    'cacheDir: projectCacheDir(__dirname),',
   );
   content = content.replace(
     /reportsDirectory:\s*(?:'[^']*'|"[^"]*"|(?:path|p)\.join\([\s\S]*?\))\s*,/,
-    'reportsDirectory: projectCoverage(__dirname),'
+    'reportsDirectory: projectCoverage(__dirname),',
   );
 
   // Centralized test-time source resolution — see
@@ -363,13 +412,13 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
         `// real Node child process (which resolves @adhd/* from each dependency's built\n` +
         `// \`dist\`), DELETE that pre-ordered plugin and keep ^build in the test target —\n` +
         `// otherwise one test run uses two builds. See BUG-062.\n` +
-        `        plugins: [${pre ?? ''}nxViteTsPaths()`
+        `        plugins: [${pre ?? ''}nxViteTsPaths()`,
     );
   }
   if (!content.includes('source-resolution.mjs')) {
     content = content.replace(
       /(import \{ nxViteTsPaths \} from '@nx\/vite\/plugins\/nx-tsconfig-paths\.plugin';\n)/,
-      `$1import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';\n`
+      `$1import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';\n`,
     );
   }
   if (!content.includes('nxViteTsPathsPre()')) {
@@ -378,7 +427,10 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
     // shape a hand-authored config has, so match the call token itself instead
     // of a line/array shape. `formatFiles` reformats the result into the
     // conventional multi-line form.
-    content = content.replace('nxViteTsPaths()', 'nxViteTsPaths(), nxViteTsPathsPre()');
+    content = content.replace(
+      'nxViteTsPaths()',
+      'nxViteTsPaths(), nxViteTsPathsPre()',
+    );
   }
 
   tree.write(vitePath, content);
@@ -418,7 +470,13 @@ function patchReleasePublish(tree: Tree, dir: string) {
   const projectJson = readJson(tree, projectPath);
   const pub = projectJson?.targets?.['nx-release-publish'];
   if (pub && !pub.dependsOn) {
-    pub.dependsOn = ['build', 'test', 'verify-dist-load', 'dist-manifest', 'publish-hygiene'];
+    pub.dependsOn = [
+      'build',
+      'test',
+      'verify-dist-load',
+      'dist-manifest',
+      'publish-hygiene',
+    ];
     writeJson(tree, projectPath, projectJson);
   }
 }
@@ -469,7 +527,7 @@ function patchInSourceDist(tree: Tree, dir: string) {
       // package's own directory, so `outDir: 'dist'` IS `{projectRoot}/dist`.
       content = content.replace(
         /outDir:\s*(?:'\.\.\/(?:\.\.\/)*dist\/[^']+'|"\.\.\/(?:\.\.\/)*dist\/[^"]+")/,
-        "outDir: 'dist'"
+        "outDir: 'dist'",
       );
       tree.write(vitePath, content);
     }
@@ -481,7 +539,7 @@ function ensureReadme(tree: Tree, dir: string, projectName: string) {
   if (tree.exists(readmePath)) return;
   tree.write(
     readmePath,
-    `# @adhd/${projectName}\n\n> TODO: one-line description of \`${projectName}\`.\n\n\`\`\`bash\nnpm install @adhd/${projectName}\n\`\`\`\n`
+    `# @adhd/${projectName}\n\n> TODO: one-line description of \`${projectName}\`.\n\n\`\`\`bash\nnpm install @adhd/${projectName}\n\`\`\`\n`,
   );
 }
 
@@ -489,29 +547,65 @@ function patchEslintrc(tree: Tree, dir: string) {
   const eslintPath = joinPathFragments(dir, '.eslintrc.json');
   if (!tree.exists(eslintPath)) return;
   const eslint = readJson(tree, eslintPath);
-  if (eslint.ignorePatterns && !eslint.ignorePatterns.some((p: string) => p.includes('vite.config'))) {
-    eslint.ignorePatterns.push('vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.mts');
+  if (
+    eslint.ignorePatterns &&
+    !eslint.ignorePatterns.some((p: string) => p.includes('vite.config'))
+  ) {
+    eslint.ignorePatterns.push(
+      'vite.config.js',
+      'vite.config.ts',
+      'vite.config.mjs',
+      'vite.config.mts',
+    );
     writeJson(tree, eslintPath, eslint);
   }
 }
 
 function scaffoldEntrypoint(tree: Tree, root: string, name: string) {
-  tree.write(joinPathFragments(root, 'src/index.ts'), `// Entrypoint: @adhd/${name}\n`);
-  tree.write(joinPathFragments(root, 'project.json'), JSON.stringify({
-    name,
-    $schema: '../../node_modules/nx/schemas/project-schema.json',
-    sourceRoot: `${root}/src`,
-    projectType: 'application',
-    tags: [`entrypoint:${name}`, 'pkg-class:entrypoint', 'platform:node'],
-    targets: {
-      build: {
-        executor: 'nx:run-commands',
-        options: { command: `tsc -p ${root}/tsconfig.json` },
+  tree.write(
+    joinPathFragments(root, 'src/index.ts'),
+    `// Entrypoint: @adhd/${name}\n`,
+  );
+  tree.write(
+    joinPathFragments(root, 'project.json'),
+    JSON.stringify(
+      {
+        name,
+        $schema: '../../node_modules/nx/schemas/project-schema.json',
+        sourceRoot: `${root}/src`,
+        projectType: 'application',
+        tags: [`entrypoint:${name}`, 'pkg-class:entrypoint', 'platform:node'],
+        targets: {
+          build: {
+            executor: 'nx:run-commands',
+            options: { command: `tsc -p ${root}/tsconfig.json` },
+          },
+        },
       },
-    },
-  }, null, 2) + '\n');
-  tree.write(joinPathFragments(root, 'package.json'), JSON.stringify({ name: `@adhd/${name}`, version: '0.0.1', private: true }, null, 2) + '\n');
-  tree.write(joinPathFragments(root, 'tsconfig.json'), JSON.stringify({ extends: '../../tsconfig.base.json', compilerOptions: { outDir: '../../dist/entrypoint' }, include: ['src'] }, null, 2) + '\n');
+      null,
+      2,
+    ) + '\n',
+  );
+  tree.write(
+    joinPathFragments(root, 'package.json'),
+    JSON.stringify(
+      { name: `@adhd/${name}`, version: '0.0.1', private: true },
+      null,
+      2,
+    ) + '\n',
+  );
+  tree.write(
+    joinPathFragments(root, 'tsconfig.json'),
+    JSON.stringify(
+      {
+        extends: '../../tsconfig.base.json',
+        compilerOptions: { outDir: '../../dist/entrypoint' },
+        include: ['src'],
+      },
+      null,
+      2,
+    ) + '\n',
+  );
 }
 
 function patchTsconfigLib(tree: Tree, dir: string) {
@@ -548,7 +642,7 @@ function relocateScaffoldSpec(tree: Tree, dir: string) {
     const to = joinPathFragments(dir, 'test', 'unit', 'lib', file);
     const body = (tree.read(from, 'utf-8') ?? '').replace(
       /from '\.\/([^']+)'/g,
-      "from '../../../src/lib/$1'"
+      "from '../../../src/lib/$1'",
     );
     tree.write(to, `${header}${body}`);
     tree.delete(from);
@@ -614,7 +708,10 @@ function patchTypecheckSpec(tree: Tree, dir: string, projectName: string) {
   const projectPath = joinPathFragments(dir, 'project.json');
   if (!tree.exists(specTsconfig) || !tree.exists(projectPath)) return;
 
-  const baselinePath = joinPathFragments(TYPECHECK_SPEC_DIR, `${projectName}.baseline.json`);
+  const baselinePath = joinPathFragments(
+    TYPECHECK_SPEC_DIR,
+    `${projectName}.baseline.json`,
+  );
   const projectJson = readJson(tree, projectPath);
   projectJson.targets = projectJson.targets ?? {};
   projectJson.targets['typecheck-spec'] = {
@@ -628,7 +725,9 @@ function patchTypecheckSpec(tree: Tree, dir: string, projectName: string) {
     },
   };
   const test = projectJson.targets.test ?? {};
-  const dependsOn: unknown[] = Array.isArray(test.dependsOn) ? test.dependsOn : ['lint', '^build'];
+  const dependsOn: unknown[] = Array.isArray(test.dependsOn)
+    ? test.dependsOn
+    : ['lint', '^build'];
   if (!dependsOn.includes('typecheck-spec')) dependsOn.push('typecheck-spec');
   test.dependsOn = dependsOn;
   projectJson.targets.test = test;
