@@ -1,6 +1,6 @@
 {
   "name": "@adhd/stealth-search",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Stealth Chrome search and fetch (CDP DOM walks, no automation flags) as a CLI and an MCP server",
   "bin": {
     "stealth-search": "./dist/bin/cli.js",
@@ -39,13 +39,13 @@
   "dependencies": {
     "@adhd/apigen-core-client": "^0.3.7",
     "@adhd/apigen-engine-naming": "^0.2.8",
-    "@adhd/apigen-engine-runtime": "^0.3.6",
-    "@adhd/apigen-plugin-cli-output": "^0.2.11",
-    "@adhd/apigen-plugin-mcp": "^0.3.6",
+    "@adhd/apigen-engine-runtime": "^0.3.8",
+    "@adhd/apigen-plugin-cli-output": "^0.2.12",
+    "@adhd/apigen-plugin-mcp": "^0.3.8",
     "@adhd/apigen-plugin-tracing": "^0.2.0",
     "@adhd/resilience-core-tripwire": "^0.1.0",
     "@adhd/sox-telemetry": "^0.4.4",
-    "@adhd/stealth-core-browser": "^0.1.0",
+    "@adhd/stealth-core-browser": "^0.1.2",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "commander": "^14.0.3",
     "pdfjs-dist": "^4.10.38",

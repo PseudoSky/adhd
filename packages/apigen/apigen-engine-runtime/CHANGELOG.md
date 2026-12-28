@@ -1,3 +1,13 @@
+## 0.3.8 (2026-12-28)
+
+### 🩹 Fixes
+
+- pretty logging to stderr runs in-process, so an unread or closed stderr no longer hangs the process; `pino-pretty` is now a declared dependency
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.3.7 (2026-12-26)
 
 ### 🩹 Fixes
@@ -64,20 +74,20 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 ### 🚀 Features
 
-- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
 
 ### 🩹 Fixes
 
-- ⚠️  **apigen:** regenerate the ADR-0004 golden snapshot, add the MAJOR release note, clear the format gate ([1fea3c2f](https://github.com/PseudoSky/adhd/commit/1fea3c2f))
+- ⚠️ **apigen:** regenerate the ADR-0004 golden snapshot, add the MAJOR release note, clear the format gate ([1fea3c2f](https://github.com/PseudoSky/adhd/commit/1fea3c2f))
 - **apigen:** rebase onto main — flip [BUG-APIGEN-059] to ADR-0004 semantics ([a8009900](https://github.com/PseudoSky/adhd/commit/a8009900))
 - **apigen:** ADR-0004 — MCP tool output is the flat content payload ([7896594d](https://github.com/PseudoSky/adhd/commit/7896594d))
 - **nx:** reconcile main's e2e lane with the flat ESLint config + fix missing-deps ([cf72a2ab](https://github.com/PseudoSky/adhd/commit/cf72a2ab))
 - **vite:** restore import.meta.url in CJS output under vite 8 ([7916e639](https://github.com/PseudoSky/adhd/commit/7916e639))
 - **nx:** finish the ESLint v9 flat-config migration and unblock the gate ([53f4ff3e](https://github.com/PseudoSky/adhd/commit/53f4ff3e))
 
-### ⚠️  Breaking Changes
+### ⚠️ Breaking Changes
 
-- **apigen:** regenerate the ADR-0004 golden snapshot, add the MAJOR release note, clear the format gate  ([1fea3c2f](https://github.com/PseudoSky/adhd/commit/1fea3c2f))
+- **apigen:** regenerate the ADR-0004 golden snapshot, add the MAJOR release note, clear the format gate ([1fea3c2f](https://github.com/PseudoSky/adhd/commit/1fea3c2f))
   McpOutputAdapter.wrapped (exported from
   @adhd/apigen-engine-runtime and @adhd/apigen-plugin-mcp) kept its name but
   inverted its meaning (true now means "the return is already a top-level object,
@@ -92,13 +102,11 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 ## 0.2.4 (2026-09-24)
 
-
 ### 🚀 Features
 
 - **apigen:** let a CLI host derive its process exit code from the result
 
 - **backlog:** INTERFACE_v2 consolidation — six-verb surface, web UI (search/stats/batch/edit), stats API (citationCount, closedAt, summary scope + window)
-
 
 ### 🩹 Fixes
 
@@ -108,8 +116,7 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 - **apigen:** audit fixes — S-18/S-19/C-20/C-21/S-20, java mvn race, union-encoder envelope, lazy heavy-dep loading
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - parity-harness-self-test
 - pseudosky
@@ -117,11 +124,9 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 ## 0.2.3 (2026-08-07)
 
-
 ### 🚀 Features
 
 - **apigen:** schema-driven worked examples for MCP tool descriptions + validation errors
-
 
 ### 🩹 Fixes
 
@@ -133,26 +138,22 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 - **apigen-engine-runtime:** delegate vgit() to runGit() in isolated-git.spec.ts (BUG-APIGEN-054)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - parity-harness-self-test
 - pseudosky
 
 ## 0.2.2 (2026-07-30)
 
-
 ### 🚀 Features
 
 - **apigen:** generic batch/bulk fan-out operations (FEAT-APIGEN-BULK-OPS-001)
-
 
 ### 🩹 Fixes
 
 - **apigen:** schema extraction required-array + CLI mount/discriminated-union gaps
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
@@ -162,25 +163,21 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 ## 0.1.6 (2026-07-27)
 
-
 ### 🚀 Features
 
 - **apigen-engine-runtime:** batch/bulk fan-out execution — `invokeBatch()` with concurrency control, per-item timeouts, and error semantics
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
 ## 0.1.5 (2026-07-25)
 
-
 ### 🔥 Performance
 
 - **test:** bound vitest thread pools to curb CPU oversubscription (DEBT-TEST-CPU-OVERSUBSCRIBED-001)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
@@ -190,30 +187,25 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 ## 0.1.3 (2026-07-24)
 
-
 ### 🚀 Features
 
 - **apigen-engine-runtime:** add serve-core OpPlan + TransportAdapter + createPackageInvoker + dispatchForPlan
-
 
 ### 🩹 Fixes
 
 - **apigen:** guarantee py-flask/py-grpc test subprocess teardown
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
 ## 0.1.2 (2026-07-23)
 
-
 ### 🚀 Features
 
 - session batch — dispatch tool-exec + provider routing, publish hygiene, agent/env/apigen fixes
 
 - **release:** nx release independent versioning + verify-dist-load publish gate (Agent 2)
-
 
 ### 🩹 Fixes
 
@@ -231,7 +223,7 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 - **apigen:** BUG-APIGEN-036 — named-type-param.spec.ts still called deleted v1 generateSchemas()
 
-- **apigen-engine-runtime:** BUG-APIGEN-030 — register x-apigen-* / discriminator as known Ajv keywords
+- **apigen-engine-runtime:** BUG-APIGEN-030 — register x-apigen-\* / discriminator as known Ajv keywords
 
 - **apigen:** BUG-APIGEN-017/018/019/020 — MCP tool-schema hardening bundle
 
@@ -241,22 +233,19 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 - **apigen-core-client:** BUG-APIGEN-029 — hoist nested definitions so complex/self-referential type $refs resolve at dispatch time
 
-- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (__filename/timeOrigin crash)
+- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (\_\_filename/timeOrigin crash)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
 ## 0.1.1 (2026-07-23)
 
-
 ### 🚀 Features
 
 - session batch — dispatch tool-exec + provider routing, publish hygiene, agent/env/apigen fixes
 
 - **release:** nx release independent versioning + verify-dist-load publish gate (Agent 2)
-
 
 ### 🩹 Fixes
 
@@ -274,7 +263,7 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 - **apigen:** BUG-APIGEN-036 — named-type-param.spec.ts still called deleted v1 generateSchemas()
 
-- **apigen-engine-runtime:** BUG-APIGEN-030 — register x-apigen-* / discriminator as known Ajv keywords
+- **apigen-engine-runtime:** BUG-APIGEN-030 — register x-apigen-\* / discriminator as known Ajv keywords
 
 - **apigen:** BUG-APIGEN-017/018/019/020 — MCP tool-schema hardening bundle
 
@@ -284,9 +273,8 @@ This was a version bump only for apigen-engine-runtime to align it with other pr
 
 - **apigen-core-client:** BUG-APIGEN-029 — hoist nested definitions so complex/self-referential type $refs resolve at dispatch time
 
-- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (__filename/timeOrigin crash)
+- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (\_\_filename/timeOrigin crash)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky

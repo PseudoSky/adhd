@@ -1,3 +1,15 @@
+## 0.1.1 (2026-12-28)
+
+### 🩹 Fixes
+
+- SIGHUP shuts the host down (via stealth-core-browser)
+- a closed stderr no longer turns an exit into an EPIPE crash
+- **deps:** sox-telemetry 0.4.4 and sonic-boom 5.0.2 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
+
+### ❤️ Thank You
+
+- pseudosky
+
 # Changelog
 
 All notable changes to `@adhd/stealth-search` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package follows [Semantic Versioning](https://semver.org/) (0.x: the surface can still change).

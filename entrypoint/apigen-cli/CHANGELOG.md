@@ -2,6 +2,7 @@
 
 ### 🩹 Fixes
 
+- `serve` pipes its hosts' stderr and survives an unread or closed stderr of its own
 - **use:** `--use <package>` of a built plugin package no longer crashes with "Cannot read properties of undefined (reading 'layer')". `import()` of a CommonJS module puts its exports object on `default`, so the loader now looks inside it for the plugin.
 
 ### ❤️ Thank You
@@ -595,7 +596,6 @@ lint` clean.
 - **BUG-APIGEN-017/018/019/020** — MCP tool-schema hardening bundle (all four filed
   2026-07-06 from the `scratch-agent-search`/agent-browser consumer). Root-caused each
   independently before fixing (`entrypoint/apigen-cli/BACKLOG.md`'s filed entries per ID):
-
   - **BUG-APIGEN-017** (unknown properties silently accepted) and **BUG-APIGEN-020**
     (the `data` envelope convention undocumented) were **already fixed** in an earlier
     session batch (`1498dd45`, 2026-07-15) — `apigen-core-client/src/lib/compose-schemas.ts`
