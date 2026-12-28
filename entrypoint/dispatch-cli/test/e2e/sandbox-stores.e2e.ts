@@ -11,9 +11,20 @@
  *    store under the fake HOME keep their mtime and size (absent stays absent)
  *    and a listener on the memory endpoint sees no connection. Negative control:
  *    the same script WITHOUT `--sandbox` trips the sentinel.
+ *
+ * guards: a --sandbox run writes to the production stores or connects to the memory endpoint, or writes before printing the store banner
+ * tier: P
+ * gap: This cannot be observed at tier S because the writes are made by a real CLI process and the agent-mcp child it spawns, each resolving its stores from its own environment.
+ * cites: backlog 3b715df2 AC2, AC4
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { join, relative } from 'node:path';
 
@@ -40,12 +51,16 @@ beforeAll(async () => {
     memoryConnections++;
     socket.destroy();
   });
-  await new Promise<void>((resolveListening) => memoryServer.listen(0, '127.0.0.1', resolveListening));
+  await new Promise<void>((resolveListening) =>
+    memoryServer.listen(0, '127.0.0.1', resolveListening),
+  );
   const addr = memoryServer.address();
   memoryPort = typeof addr === 'object' && addr ? addr.port : 0;
 });
 afterAll(async () => {
-  await new Promise<void>((resolveClosed) => memoryServer.close(() => resolveClosed()));
+  await new Promise<void>((resolveClosed) =>
+    memoryServer.close(() => resolveClosed()),
+  );
   cleanupScratch();
 });
 
@@ -93,7 +108,7 @@ function setup(name: string): Run {
   writeFileSync(
     join(personaDir, 'sandbox-persona.md'),
     '---\nname: sandbox-persona\ndescription: "A persona"\n---\n\nYou are a sandbox persona.\n',
-    'utf8'
+    'utf8',
   );
   return { scratch, home, personaDir };
 }
@@ -109,8 +124,17 @@ function runImport(run: Run, extraArgs: string[]) {
   });
   const res = spawnSync(
     'npx',
-    ['tsx', '--tsconfig', TSCONFIG_BASE, FALLBACK_CLI_PATH, 'agents', 'import', run.personaDir, ...extraArgs],
-    { cwd: run.scratch, env, encoding: 'utf8', timeout: 90_000 }
+    [
+      'tsx',
+      '--tsconfig',
+      TSCONFIG_BASE,
+      FALLBACK_CLI_PATH,
+      'agents',
+      'import',
+      run.personaDir,
+      ...extraArgs,
+    ],
+    { cwd: run.scratch, env, encoding: 'utf8', timeout: 90_000 },
   );
   expect(res.error, String(res.error)).toBeUndefined();
   return res;
@@ -124,7 +148,9 @@ describe('3b715df2 AC4 the sentinel: --sandbox leaves the production stores and 
     const connectionsBefore = memoryConnections;
 
     const res = runImport(run, ['--sandbox', sandboxDir]);
-    expect(res.status, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`).toBe(0);
+    expect(res.status, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`).toBe(
+      0,
+    );
     expect(JSON.parse(res.stdout.trim()).created).toEqual(['sandbox-persona']);
 
     expect(snapshotHome(run.home)).toEqual(before);
@@ -138,7 +164,9 @@ describe('3b715df2 AC4 the sentinel: --sandbox leaves the production stores and 
     const before = snapshotHome(run.home);
 
     const res = runImport(run, []);
-    expect(res.status, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`).toBe(0);
+    expect(res.status, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`).toBe(
+      0,
+    );
 
     const after = snapshotHome(run.home);
     expect(after).not.toEqual(before);
@@ -165,7 +193,9 @@ describe('3b715df2 AC2 the banner reaches stderr before the first write', () => 
     const res = runImport(run, []);
     expect(res.status, `stderr:\n${res.stderr}`).toBe(0);
     expect(res.stderr).toContain('dispatch-cli stores [production]');
-    expect(res.stderr).toContain(join(run.home, '.adhd', 'agent-mcp', 'production', 'data', 'agents.db'));
+    expect(res.stderr).toContain(
+      join(run.home, '.adhd', 'agent-mcp', 'production', 'data', 'agents.db'),
+    );
     expect(res.stderr).toContain('namespace production');
     expect(res.stderr).toContain(`http://127.0.0.1:${memoryPort}/sse`);
   }, 120_000);

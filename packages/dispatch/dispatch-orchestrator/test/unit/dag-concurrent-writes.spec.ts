@@ -20,6 +20,10 @@
  *   defect is the stale in-memory copy, not the process boundary (the cross-OS-process lock
  *   protocol is proven in dispatch-serializer-json's write-lock spec).
  *   red: recorded in the 19e60859 return (both cases fail on the pre-fix code).
+ *
+ * guards: a concurrent writer's committed edit is lost when a dispatch cycle saves
+ * tier: S
+ * cites: backlog 19e60859 AC1
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -47,7 +51,7 @@ const TMP_ROOT = path.join(
   process.cwd(),
   'tmp',
   'dispatch-orchestrator',
-  'dag-concurrent-writes-spec'
+  'dag-concurrent-writes-spec',
 );
 
 beforeAll(() => {
@@ -165,7 +169,7 @@ class HeldRunner extends MockAgentRunner {
   readonly release = latch();
   constructor(
     debugDir: string,
-    private readonly outcome: 'complete' | 'throw'
+    private readonly outcome: 'complete' | 'throw',
   ) {
     super({ debugDir });
   }
@@ -181,7 +185,7 @@ class HeldRunner extends MockAgentRunner {
 
 async function scenario(
   name: string,
-  outcome: 'complete' | 'throw'
+  outcome: 'complete' | 'throw',
 ): Promise<{ dagPath: string; deps: OrchestratorDeps; runner: HeldRunner }> {
   const dir = path.join(TMP_ROOT, name);
   fs.mkdirSync(dir, { recursive: true });
@@ -227,9 +231,12 @@ async function reload(dagPath: string): Promise<DagJson> {
   return createDagClient(createJsonFileSerializer(dagPath)).load();
 }
 
-describe('19e60859 AC1: orchestrateCycle does not lose a concurrent writer\'s edit', () => {
+describe("19e60859 AC1: orchestrateCycle does not lose a concurrent writer's edit", () => {
   it('19e60859 AC1: an authoring edit landed during the in-flight unit is still present after the cycle persists the run', async () => {
-    const { dagPath, deps, runner } = await scenario('edit-survives-run', 'complete');
+    const { dagPath, deps, runner } = await scenario(
+      'edit-survives-run',
+      'complete',
+    );
 
     const cycle = orchestrateCycle(deps);
     await runner.inFlight.wait;
@@ -245,11 +252,16 @@ describe('19e60859 AC1: orchestrateCycle does not lose a concurrent writer\'s ed
     // The run's own write landed too: its dispatch_log entry with the op result.
     expect(after.dispatch_log).toHaveLength(1);
     const entry = after.dispatch_log[0] as DispatchLogEntry;
-    expect(entry.results.find((r) => r.op_id === 'a.1')?.status).toBe('complete');
+    expect(entry.results.find((r) => r.op_id === 'a.1')?.status).toBe(
+      'complete',
+    );
   });
 
   it('19e60859 AC1: an authoring edit landed during a unit that then FAILS is still present after the failure entry is persisted', async () => {
-    const { dagPath, deps, runner } = await scenario('edit-survives-failure', 'throw');
+    const { dagPath, deps, runner } = await scenario(
+      'edit-survives-failure',
+      'throw',
+    );
 
     const cycle = orchestrateCycle(deps);
     await runner.inFlight.wait;
@@ -262,8 +274,10 @@ describe('19e60859 AC1: orchestrateCycle does not lose a concurrent writer\'s ed
     expect(after.milestones['added-by-b']?.authored_by).toBe('process-b');
     expect(after.dispatch_log).toHaveLength(1);
     const entry = after.dispatch_log[0] as DispatchLogEntry;
-    expect(entry.notes.some((n) => n.text.includes('19e60859 injected fire() failure'))).toBe(
-      true
-    );
+    expect(
+      entry.notes.some((n) =>
+        n.text.includes('19e60859 injected fire() failure'),
+      ),
+    ).toBe(true);
   });
 });
