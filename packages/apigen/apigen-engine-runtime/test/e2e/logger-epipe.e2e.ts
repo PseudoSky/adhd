@@ -41,7 +41,7 @@ beforeAll(() => {
   fs.writeFileSync(
     path.join(scratch, 'child.js'),
     `const { createLogger } = require('./logger.js');
-const logger = createLogger({ format: 'json' });
+const logger = createLogger({ format: process.argv[3] || 'json' });
 const scenario = process.argv[2];
 process.stdin.once('data', () => {
   process.stdin.destroy();
@@ -70,7 +70,8 @@ type Stderr = 'closed-by-reader' | 'never-read' | 'read-only-fd' | 'read';
 
 function run(
   scenario: 'exit' | 'throw' | 'burst',
-  stderr: Stderr
+  stderr: Stderr,
+  format: 'json' | 'pretty' = 'json'
 ): Promise<{ code: number | null; hung: boolean; lines: number }> {
   let readOnly: number | undefined;
   if (stderr === 'read-only-fd') {
@@ -80,7 +81,7 @@ function run(
   }
   const child = spawn(
     process.execPath,
-    [path.join(scratch, 'child.js'), scenario],
+    [path.join(scratch, 'child.js'), scenario, format],
     { stdio: ['pipe', 'pipe', readOnly ?? 'pipe'] }
   );
   if (readOnly !== undefined) fs.closeSync(readOnly);
@@ -145,5 +146,24 @@ describe('createLogger on a stderr that cannot be written', () => {
       code: 0,
       lines: LINES,
     });
+  }, 20_000);
+});
+
+describe('createLogger pretty format on a stderr that cannot be written', () => {
+  it.each(['closed-by-reader', 'never-read'] as const)(
+    'process.exit() terminates when stderr is %s',
+    async (stderr) => {
+      expect(await run('burst', stderr, 'pretty')).toMatchObject({
+        hung: false,
+        code: 0,
+      });
+    },
+    20_000
+  );
+
+  it('delivers every line to a live reader when the process exits at once', async () => {
+    const result = await run('burst', 'read', 'pretty');
+    expect(result).toMatchObject({ hung: false, code: 0 });
+    expect(result.lines).toBeGreaterThanOrEqual(LINES);
   }, 20_000);
 });

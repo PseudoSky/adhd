@@ -2,11 +2,11 @@
  * @adhd/stealth-core-browser — src/lib/lifecycle/exit-hooks.ts
  *
  * Shutdown on EVERY exit path of a hosting process (F23, gap G2): `exit`,
- * SIGINT, SIGTERM, uncaughtException, unhandledRejection and — opt-in, for a
+ * SIGHUP, SIGINT, SIGTERM, uncaughtException, unhandledRejection and — opt-in, for a
  * stdio server whose parent may vanish — stdin end. Each runs, exactly once,
  * `release()` (this process leaves the reaper's registry) and then the SOFT
  * `shutdownIfIdle()` (never a sibling's or a human's Chrome), bounded by a
- * force-exit after `forceExitMs` (default 5000). Exit codes: SIGINT 130,
+ * force-exit after `forceExitMs` (default 5000). Exit codes: SIGHUP 129, SIGINT 130,
  * SIGTERM 143, uncaughtException / unhandledRejection 1, stdin end 0.
  *
  * `exit` is synchronous in Node: on it the hooks only START the release and
@@ -57,6 +57,7 @@ export interface ExitHookOptions {
   clearTimer?: (handle: unknown) => void
 }
 
+export const EXIT_CODE_SIGHUP = 129
 export const EXIT_CODE_SIGINT = 130
 export const EXIT_CODE_SIGTERM = 143
 export const EXIT_CODE_FATAL = 1
@@ -116,6 +117,7 @@ export function installProcessExitHooks(manager: ExitHookTarget, opts: ExitHookO
     // Synchronous `exit`: start the teardown best effort; the process is already leaving.
     void teardown()
   }
+  const onSighup = (): void => run('SIGHUP', EXIT_CODE_SIGHUP)
   const onSigint = (): void => run('SIGINT', EXIT_CODE_SIGINT)
   const onSigterm = (): void => run('SIGTERM', EXIT_CODE_SIGTERM)
   const onUncaught = (err: unknown): void => {
@@ -130,6 +132,7 @@ export function installProcessExitHooks(manager: ExitHookTarget, opts: ExitHookO
 
   const listeners: Array<[string, (...args: unknown[]) => void]> = [
     ['exit', onExit],
+    ['SIGHUP', onSighup],
     ['SIGINT', onSigint],
     ['SIGTERM', onSigterm],
     ['uncaughtException', onUncaught as (...args: unknown[]) => void],

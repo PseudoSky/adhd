@@ -213,6 +213,7 @@ export async function runServeCommand(
   const controller = new AbortController();
   process.on('SIGTERM', () => controller.abort());
   process.on('SIGINT', () => controller.abort());
+  process.on('SIGHUP', () => controller.abort());
 
   const startOpts: StartOpts = {
     // Omitted (not `undefined`-valued) when no `--transport` flag was typed,

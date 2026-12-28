@@ -48,6 +48,9 @@ export class McpStartupError extends ToolError {
     }
 }
 
+/** Cap on child stderr held while this process's stderr is not being read. */
+const MAX_FORWARD_BUFFER = 16 * 1024 * 1024;
+
 /** MCP JSON-RPC `RequestTimeout` code, raised by the SDK when a request budget elapses. */
 const MCP_REQUEST_TIMEOUT_CODE = -32001;
 
@@ -99,6 +102,13 @@ export class StdioMcpClient implements IMcpClient {
                 ...this.config.subprocessEnv(),
                 ...this.serverConfig.env,
             } as Record<string, string>,
+            // Piped, never inherited: inheriting makes this process's own stderr
+            // pipe blocking, so a full one would hang the host on its next log.
+            stderr: "pipe",
+        });
+        // Forwarded so the operator still sees it; dropped while the reader lags.
+        transport.stderr?.on("data", (chunk: Buffer) => {
+            if (process.stderr.writableLength < MAX_FORWARD_BUFFER) process.stderr.write(chunk);
         });
 
         this.transport = transport;

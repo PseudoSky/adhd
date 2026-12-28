@@ -1,4 +1,5 @@
 import pino from 'pino';
+import pretty from 'pino-pretty';
 import type { Logger as PinoLogger } from 'pino';
 import type {
   Plugin,
@@ -144,19 +145,24 @@ function buildRootLogger(opts: LoggerOptions): Logger {
   const format = opts.format ?? (isTty ? 'pretty' : 'json');
 
   let inner: PinoLogger;
-  if (format === 'pretty') {
+  const prettyOptions = {
+    colorize: !toFile,
+    translateTime: 'SYS:HH:MM:ss.l',
+    ignore: 'pid,hostname',
+  };
+  if (format === 'pretty' && !toFile) {
+    // In-process, on the guarded stderr destination: a transport worker
+    // writing fd 2 keeps the process alive when nobody reads stderr.
+    inner = pino(
+      { level },
+      pretty({ ...prettyOptions, sync: true, destination: stderrDestination() })
+    );
+  } else if (format === 'pretty') {
     inner = pino({
       level,
       transport: {
         target: 'pino-pretty',
-        options: {
-          colorize: !toFile,
-          translateTime: 'SYS:HH:MM:ss.l',
-          ignore: 'pid,hostname',
-          ...(toFile
-            ? { destination: opts.destination, mkdir: true }
-            : { destination: 2 }),
-        },
+        options: { ...prettyOptions, destination: opts.destination, mkdir: true },
       },
     });
   } else {

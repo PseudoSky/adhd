@@ -105,6 +105,13 @@ describe("agent-mcp exits when its stdio client goes away", () => {
         expect(await exitWithin(server.exited, 15_000), server.io.err.slice(-2000)).toBe(0);
     }, 90_000);
 
+    it("SIGHUP: runs the shutdown and exits 0", async () => {
+        const server = start({ ADHD_AGENT_SSE_ENABLED: "false" });
+        await initialize(server);
+        server.child.kill("SIGHUP");
+        expect(await exitWithin(server.exited, 20_000)).toBe(0);
+    }, 120_000);
+
     it("http transport: a closed stdin does not stop the daemon", async () => {
         const port = await freePort();
         const server = start(

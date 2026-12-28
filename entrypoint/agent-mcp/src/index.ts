@@ -533,6 +533,7 @@ async function main() {
 
     process.on("SIGTERM", () => void shutdown("SIGTERM"));
     process.on("SIGINT", () => void shutdown("SIGINT"));
+    process.on("SIGHUP", () => void shutdown("SIGHUP"));
 
     // Over stdio the client owns this process: a closed stdin means it is gone. The http
     // transport is a daemon and may run with no stdin at all.

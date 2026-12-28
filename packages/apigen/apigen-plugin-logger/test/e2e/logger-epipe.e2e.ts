@@ -50,7 +50,9 @@ Module._load = function (request, ...rest) {
 const { loggerPlugin, makeLoggerPlugin } = require('./plugin.js');
 const [scenario, variant] = process.argv.slice(2);
 const plugin =
-  variant === 'factory' ? makeLoggerPlugin({ format: 'json' }) : loggerPlugin;
+  variant === 'factory' ? makeLoggerPlugin({ format: 'json' })
+  : variant === 'pretty' ? makeLoggerPlugin({ format: 'pretty' })
+  : loggerPlugin;
 const layer = plugin.capabilities.layer.layer;
 const log = (id) =>
   layer({ operation: { id }, ctx: new Map() }, () => Promise.resolve({}));
@@ -77,7 +79,7 @@ afterAll(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-type Variant = 'default' | 'factory';
+type Variant = 'default' | 'factory' | 'pretty';
 type Stderr = 'closed-by-reader' | 'never-read' | 'read-only-fd' | 'read';
 
 function run(
@@ -163,3 +165,16 @@ describe.each<Variant>(['default', 'factory'])(
     }, 20_000);
   },
 );
+
+describe('pretty logger plugin on a stderr that cannot be written', () => {
+  it.each(['closed-by-reader', 'never-read'] as const)(
+    'process.exit() terminates when stderr is %s',
+    async (stderr) => {
+      expect(await run('burst', stderr, 'pretty')).toMatchObject({
+        hung: false,
+        code: 0,
+      });
+    },
+    20_000
+  );
+});

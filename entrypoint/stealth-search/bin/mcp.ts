@@ -11,6 +11,9 @@
 
 export {}
 
+// A closed stderr drops log lines; unhandled it would turn any exit into an EPIPE crash.
+process.stderr.on('error', () => undefined)
+
 const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split('.').map(Number)
 
 if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 5)) {

@@ -545,10 +545,13 @@ export function spawnHost(
   args.push(...extraArgs);
 
   const child = spawn(process.execPath, args, {
-    stdio: ['ignore', 'inherit', 'inherit'],
+    // stderr is piped, never inherited: inheriting makes this process's own
+    // stderr pipe blocking, so a full one would hang `serve` on its next log.
+    stdio: ['ignore', 'inherit', 'pipe'],
     env: process.env,
     detached: false,
   });
+  forwardStderr(child);
   host.child = child;
   host.alive = true;
   child.on('exit', (code, signal) => {
@@ -557,6 +560,18 @@ export function spawnHost(
     onExit?.(host, code, signal);
   });
   return child;
+}
+
+/** Cap on host stderr held while this process's stderr is not being read. */
+const MAX_FORWARD_BUFFER = 16 * 1024 * 1024;
+
+/** Copy a host's stderr to ours, dropping it while our reader lags. */
+function forwardStderr(child: ChildProcess): void {
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (process.stderr.writableLength < MAX_FORWARD_BUFFER) {
+      process.stderr.write(chunk);
+    }
+  });
 }
 
 /**
@@ -598,10 +613,11 @@ function spawnGrpcHost(
   ];
 
   const child = spawn(process.execPath, args, {
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: process.env,
     detached: false,
   });
+  forwardStderr(child);
   host.child = child;
   host.alive = true;
 
@@ -1593,6 +1609,9 @@ export function registerServeCommand(program: Command): void {
     )
     .action(
       async (opts: { source: string[]; port: number; mount: string[] }) => {
+        // A closed stderr must not end `serve`: its log lines are dropped.
+        process.stderr.on('error', () => undefined);
+
         const mounts = parseMounts(opts.mount);
 
         // BUG-APIGEN-CLI-SERVE-SIGKILL-001: register signal handlers BEFORE

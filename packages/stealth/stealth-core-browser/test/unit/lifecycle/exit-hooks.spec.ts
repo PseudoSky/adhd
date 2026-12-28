@@ -70,6 +70,7 @@ describe('8468f7b1 [chrome-lifecycle.14] each exit path runs release() then the 
   it.each([
     ['SIGINT', 130],
     ['SIGTERM', 143],
+    ['SIGHUP', 129],
   ] as const)('%s: release, then shutdownIfIdle, then exit %i', async (sig, code) => {
     const r = rig()
     install(r)
