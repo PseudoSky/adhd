@@ -1,4 +1,5 @@
 import pino from 'pino';
+import pretty from 'pino-pretty';
 import type { Logger, LoggerOptions } from 'pino';
 
 export type { Logger };
@@ -77,19 +78,26 @@ export function createLogger(opts: CreateLoggerOptions = {}): Logger {
   const options: LoggerOptions = { level };
 
   if (format === 'pretty') {
-    // pino-pretty runs in a worker thread (pino transport). When a file is the
-    // destination we let pino-pretty write the file so colorless pretty output
-    // lands there; otherwise it colorizes to stderr (fd 2).
+    const prettyOptions = {
+      colorize: !toFile,
+      translateTime: 'SYS:HH:MM:ss.l',
+      ignore: 'pid,hostname',
+    };
+    if (!toFile) {
+      // In-process, on the guarded stderr destination: a transport worker
+      // writing fd 2 keeps the process alive when nobody reads stderr.
+      return pino(
+        options,
+        pretty({
+          ...prettyOptions,
+          sync: true,
+          destination: stderrDestination(),
+        }),
+      );
+    }
     options.transport = {
       target: 'pino-pretty',
-      options: {
-        colorize: !toFile,
-        translateTime: 'SYS:HH:MM:ss.l',
-        ignore: 'pid,hostname',
-        ...(toFile
-          ? { destination: opts.destination, mkdir: true }
-          : { destination: 2 }),
-      },
+      options: { ...prettyOptions, destination: opts.destination, mkdir: true },
     };
     return pino(options);
   }

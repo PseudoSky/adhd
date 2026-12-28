@@ -1,4 +1,5 @@
 import pino from 'pino';
+import pretty from 'pino-pretty';
 import type { Logger as PinoLogger } from 'pino';
 import type {
   Plugin,
@@ -144,18 +145,31 @@ function buildRootLogger(opts: LoggerOptions): Logger {
   const format = opts.format ?? (isTty ? 'pretty' : 'json');
 
   let inner: PinoLogger;
-  if (format === 'pretty') {
+  const prettyOptions = {
+    colorize: !toFile,
+    translateTime: 'SYS:HH:MM:ss.l',
+    ignore: 'pid,hostname',
+  };
+  if (format === 'pretty' && !toFile) {
+    // In-process, on the guarded stderr destination: a transport worker
+    // writing fd 2 keeps the process alive when nobody reads stderr.
+    inner = pino(
+      { level },
+      pretty({
+        ...prettyOptions,
+        sync: true,
+        destination: stderrDestination(),
+      }),
+    );
+  } else if (format === 'pretty') {
     inner = pino({
       level,
       transport: {
         target: 'pino-pretty',
         options: {
-          colorize: !toFile,
-          translateTime: 'SYS:HH:MM:ss.l',
-          ignore: 'pid,hostname',
-          ...(toFile
-            ? { destination: opts.destination, mkdir: true }
-            : { destination: 2 }),
+          ...prettyOptions,
+          destination: opts.destination,
+          mkdir: true,
         },
       },
     });
@@ -192,7 +206,7 @@ const _defaultRoot = new Logger(pino({ level: 'info' }, stderrDestination()));
 function makeLayer(rootLogger: Logger) {
   return function loggerLayer(
     call: Call,
-    next: Next
+    next: Next,
   ): Promise<Result> | AsyncIterable<Chunk> {
     const log = getOrInsertLogger(call, rootLogger);
     const op = call.operation.id;
@@ -220,7 +234,9 @@ function makeLayer(rootLogger: Logger) {
     // throw) keeps the full `Error` object, the one population a stack trace
     // is actually diagnostic for.
     function errorLogFields(e: unknown): Record<string, unknown> {
-      return isApiError(e) && e.code !== 'internal' ? { code: e.code, message: e.message } : { err: e };
+      return isApiError(e) && e.code !== 'internal'
+        ? { code: e.code, message: e.message }
+        : { err: e };
     }
 
     if (isAsyncIterable(downstream)) {
@@ -236,7 +252,10 @@ function makeLayer(rootLogger: Logger) {
           }
           log.info({ op, ms: Date.now() - t, chunks }, `← ${op} ok`);
         } catch (e) {
-          log.error({ op, ms: Date.now() - t, ...errorLogFields(e) }, `✗ ${op} stream error`);
+          log.error(
+            { op, ms: Date.now() - t, ...errorLogFields(e) },
+            `✗ ${op} stream error`,
+          );
           throw e; // §8.1 rule 2 — unwind outward
         }
       })();
@@ -250,9 +269,12 @@ function makeLayer(rootLogger: Logger) {
         return r;
       },
       (e: unknown) => {
-        log.error({ op, ms: Date.now() - t, ...errorLogFields(e) }, `✗ ${op} error`);
+        log.error(
+          { op, ms: Date.now() - t, ...errorLogFields(e) },
+          `✗ ${op} error`,
+        );
         throw e; // §8.1 rule 2 — unwind outward
-      }
+      },
     );
   };
 }
@@ -346,7 +368,7 @@ export const loggerPlugin: Plugin<LoggerOptions> = {
  * ```
  */
 export function makeLoggerPlugin(
-  opts: LoggerOptions = {}
+  opts: LoggerOptions = {},
 ): Plugin<LoggerOptions> {
   const root = buildRootLogger(opts);
   return {
