@@ -117,7 +117,9 @@ export function scanSource(file: string, src: string): ISite[] {
   const lines = stripNonCode(src).split('\n');
   const sites: ISite[] = [];
   lines.forEach((text, idx) => {
-    const hits = DETECTORS.filter((d) => d.pattern.test(text)).map((d) => d.name);
+    const hits = DETECTORS.filter((d) => d.pattern.test(text)).map(
+      (d) => d.name,
+    );
     if (hits.length === 0) return;
     sites.push({
       file,
@@ -181,61 +183,264 @@ function scanRealSource(): ISite[] {
  * DB open, explicit-outDir CLI codegen, or sandbox deny/allow lists.
  */
 const ALLOWLIST: readonly IEntry[] = [
-  { key: 'entrypoint/agent-mcp/src/eol-hook.ts :: await writeFile(tmp, restored, { encoding: \'utf8\', flag: \'wx\', mode: st1.mode & 0o7777 });', reason: 'writes a sibling temp file next to the USER workspace file the fs server just wrote, to restore its CRLF endings atomically (8dd148cf, 19354419 AC1); target is the tool call\'s own path, not an agent-mcp artifact' },
-  { key: 'entrypoint/agent-mcp/src/eol-hook.ts :: await rename(tmp, path);', reason: 'commits the CRLF-restored temp file over the USER workspace file the fs server just wrote (8dd148cf, 19354419 AC1); target is the tool call\'s own path, not an agent-mcp artifact' },
-  { key: 'entrypoint/agent-mcp/src/db/client.ts :: fs.mkdirSync(directory, {', reason: 'parent dir of the environment-resolved DB path' },
-  { key: 'entrypoint/agent-mcp/src/db/migrate-legacy.ts :: const effectiveHome = home ?? process.env[\'HOME\'] ?? os.homedir();', reason: 'read-only legacy DB migration source lookup' },
-  { key: 'entrypoint/agent-mcp/src/db/migrate-legacy.ts :: return path.join(effectiveHome, ".adhd", "agent-mcp", "agents.db");', reason: 'read-only legacy DB migration source (pre-environment layout)' },
-  { key: 'entrypoint/agent-mcp/src/scripts/tail-db-path.ts :: export function legacyTailDbPath(home: string = os.homedir()): string {', reason: 'read-only: names the pre-cascade DB path in the tail hint (never written)' },
-  { key: 'entrypoint/agent-mcp/src/scripts/tail-db-path.ts :: return path.join(home, ".adhd", "agent-mcp", "agents.db");', reason: 'read-only: names the pre-cascade DB path in the tail hint (never written)' },
-  { key: 'entrypoint/agent-mcp/src/install.ts :: mkdirSync(dirname(path), { recursive: true });', reason: 'install: user MCP client config writer' },
-  { key: 'entrypoint/agent-mcp/src/install.ts :: writeFileSync(path, JSON.stringify(doc, null, 2) + \'\\n\', \'utf8\');', reason: 'install: user MCP client config writer' },
-  { key: 'entrypoint/agent-mcp/src/install.ts :: const home = homeOverride ?? homedir();', count: 3, reason: 'install: locates client config files (test-overridable home)' },
-  { key: 'entrypoint/agent-mcp/src/install.ts :: mkdirSync(dirname(configPath), { recursive: true });', reason: 'install: user config writer' },
-  { key: 'entrypoint/agent-mcp/src/install.ts :: writeFileSync(configPath, updated, \'utf8\');', reason: 'install: user config writer' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: const home = homedir();', count: 2, reason: 'sandbox deny/allow path lists, not writes' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: tmpdir(),', reason: 'sandbox allow-write list entry, not a writer' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });', reason: 'lock file beside the srt policy dir (follows the srt settings path, which is under the namespaced temp root)' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: fd = openSync(lockPath, \'wx\');', reason: 'O_EXCL lock beside the srt policy dir' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return join(homedir(), \'.srt-settings.json\');', reason: 'third-party srt tool settings file (fixed location owned by srt)' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: mkdirSync(dirname(path), { recursive: true, mode: 0o700 });', reason: 'srt settings atomic write' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: fd = openSync(file, \'wx\', 0o600);', reason: 'srt settings atomic write: O_EXCL 0600 tmp file (BK7 515a2b50 SEC-F8)' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: home: string = homedir(),', count: 2, reason: 'injectable home for extraAllowWrite / spill-read-dir validation (BK7 515a2b50, BK9 3ad735bb), not a writer' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return validateSrtSpillReadDir(spill.dir, homedir(), defaultSrtDenyRead(), {', reason: 'sandbox allowRead validation input for the tool-result spill dir (BK9 3ad735bb), not a writer' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return foldPath(join(home, \'.adhd\'));', reason: 'protected-root comparison (adhdHomeFold) shared by the sandbox extraAllowWrite validator (BK7 515a2b50) and the spill read-dir validator (9ed453c1 HARD-H3), not a writer' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: const backlogFold = foldPath(join(home, \'.adhd\', \'backlog\'));', reason: 'allowlist root for the sandbox extraAllowWrite validator (BK7 515a2b50), not a writer' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: export function defaultSrtDenyWrite(home: string = homedir()): string[] {', reason: 'sandbox denyWrite path list, not a writer (BK7 515a2b50)' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return validateSrtExtraAllowWrite(configured ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE, homedir(), defaultSrtDenyRead(), {', reason: 'sandbox allow-write validation input, not a writer (BK7 515a2b50)' },
-  { key: 'entrypoint/agent-mcp/src/srt-policy.ts :: renameSync(tmp, path);', reason: 'srt settings atomic write' },
-  { key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: dotenvConfig({ path: path.join(os.homedir(), ".adhd", ".env"), quiet: true });', reason: 'read-only .env hierarchy' },
-  { key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: dotenvConfig({ path: path.join(cwd, ".adhd", ".env"), override: true, quiet: true });', reason: 'read-only .env hierarchy' },
-  { key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: const ENV_FILE_SEGMENTS = [".adhd", ".env"] as const;', reason: 'read-only .env hierarchy (de046157 store-path rule reads, never writes)' },
-  { key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: const homeFile = ENV_FILE(os.homedir());', reason: 'read-only .env hierarchy (de046157 store-path rule reads, never writes)' },
-  { key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: const staging = mkdtempSync(join(rootDir, `.staging-${key}-`));', reason: 'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy' },
-  { key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: mkdirSync(rootDir, { recursive: true });', reason: 'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy' },
-  { key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: renameSync(staging, dir);', reason: 'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy' },
-  { key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: writeFileSync(launcher, LAUNCHER_SOURCE, { mode: 0o555 });', reason: 'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy' },
-  { key: 'packages/agent/agent-core-env/src/open-registry-db.ts :: fs.mkdirSync(directory, { recursive: true });', reason: 'parent dir of the caller-supplied (environment-resolved) DB path' },
-  { key: 'packages/agent/agent-core-env/src/open-registry-store.ts :: fs.mkdirSync(directory, { recursive: true });', reason: 'parent dir of the caller-supplied (environment-resolved) DB path' },
-  { key: 'packages/agent/agent-engine-compiler/src/cli/compile.ts :: fs.mkdirSync(parent, { recursive: true });', reason: 'compile CLI: explicit user --out-dir' },
-  { key: 'packages/agent/agent-engine-compiler/src/cli/compile.ts :: fs.mkdirSync(args.outDir, { recursive: true });', reason: 'compile CLI: explicit user --out-dir' },
-  { key: 'packages/agent/agent-engine-compiler/src/cli/compile.ts :: fs.writeFileSync(dest, content, \'utf8\');', reason: 'compile CLI: explicit user --out-dir' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/plugins/loader.ts :: const nested = resolve(process.cwd(), \'.adhd\', \'agent-mcp\', \'config.json\');', reason: 'read-only config lookup' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/plugins/loader.ts :: const globalAdhd = resolve(homedir(), \'.adhd\', \'agent-mcp\', \'config.json\');', reason: 'read-only config lookup' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/plugins/loader.ts :: const globalLegacy = resolve(homedir(), \'.agent-mcp\', \'config.json\');', reason: 'read-only legacy config lookup' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: mkdirSync(dir, { recursive, mode: 0o700 });', reason: 'BK9 3ad735bb opt-in tool-result spill: the dir is the Environment-resolved <temp>/tool-results (config.ts resolveToolResultSpill) or an operator-set ABSOLUTE agent.toolResult.spill.dir; created 0700, symlinks refused' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: fd = openSync(file, flags, 0o600);', reason: 'BK9 3ad735bb spill file: O_EXCL|O_NOFOLLOW 0600 under the validated spill dir' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: closeSync(openSync(join(dir, SPILL_ROOT_MARKER), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600));', reason: '9ed453c1 BLIND F1: empty root marker claiming the validated spill dir (O_EXCL|O_NOFOLLOW 0600)' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: const fd = openSync(join(taskDir, SPILL_TASK_MARKER), constants.O_WRONLY | constants.O_CREAT | O_NOFOLLOW, 0o600);', reason: '9ed453c1 BLIND F1/F2: empty task marker inside the spill task dir, refreshed (futimes) on every spill; O_NOFOLLOW 0600' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: const fd = openSync(dir, constants.O_RDONLY | O_NOFOLLOW);', reason: 'BK9 3ad735bb: read-only fd on the verified spill dir to fchmod it to 0700, not a writer' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await mkdir(root, { recursive: true, mode: 0o700 });', reason: 'claudecli: creates the host-injected namespaced temp root (wire.tempDir)' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await writeFile(filePath, JSON.stringify({ mcpServers: mapped }), { encoding: "utf8", mode: 0o600 });', reason: 'claudecli: mcp-config written under the namespaced temp root' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: const dir = await mkdtemp(join(await this.ensureTempRoot(), "agent-mcp-spec-"));', reason: 'claudecli: spec dir under the namespaced temp root' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await mkdir(agentsDir, { recursive: true, mode: 0o700 });', reason: 'claudecli: inside the temp-root spec dir' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await writeFile(join(agentsDir, safeFile), content, { encoding: "utf8", mode: 0o600 });', reason: 'claudecli: inside the temp-root spec dir' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli-session.ts :: mkdirSync(dir, { recursive: true, mode: 0o700 });', reason: 'claudecli session registry: orphan-sweep ledger under the host namespaced temp root (wire.tempDir) (95ee2a24 AC4)' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli-session.ts :: writeFileSync(tmp, JSON.stringify({ pid: this.proc.pid, entries }), { mode: 0o600 });', reason: 'claudecli session registry: orphan-sweep ledger under the host namespaced temp root (wire.tempDir) (95ee2a24 AC4)' },
-  { key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli-session.ts :: renameSync(tmp, file);', reason: 'claudecli session registry: orphan-sweep ledger under the host namespaced temp root (wire.tempDir) (95ee2a24 AC4)' },
+  {
+    key: "entrypoint/agent-mcp/src/eol-hook.ts :: await writeFile(tmp, restored, { encoding: 'utf8', flag: 'wx', mode: st1.mode & 0o7777 });",
+    reason:
+      "writes a sibling temp file next to the USER workspace file the fs server just wrote, to restore its CRLF endings atomically (8dd148cf, 19354419 AC1); target is the tool call's own path, not an agent-mcp artifact",
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/eol-hook.ts :: await rename(tmp, path);',
+    reason:
+      "commits the CRLF-restored temp file over the USER workspace file the fs server just wrote (8dd148cf, 19354419 AC1); target is the tool call's own path, not an agent-mcp artifact",
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/db/client.ts :: fs.mkdirSync(directory, {',
+    reason: 'parent dir of the environment-resolved DB path',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/db/migrate-legacy.ts :: const effectiveHome = home ?? process.env['HOME'] ?? os.homedir();",
+    reason: 'read-only legacy DB migration source lookup',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/db/migrate-legacy.ts :: return path.join(effectiveHome, ".adhd", "agent-mcp", "agents.db");',
+    reason: 'read-only legacy DB migration source (pre-environment layout)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/scripts/tail-db-path.ts :: export function legacyTailDbPath(home: string = os.homedir()): string {',
+    reason:
+      'read-only: names the pre-cascade DB path in the tail hint (never written)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/scripts/tail-db-path.ts :: return path.join(home, ".adhd", "agent-mcp", "agents.db");',
+    reason:
+      'read-only: names the pre-cascade DB path in the tail hint (never written)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/install.ts :: mkdirSync(dirname(path), { recursive: true });',
+    reason: 'install: user MCP client config writer',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/install.ts :: writeFileSync(path, JSON.stringify(doc, null, 2) + '\\n', 'utf8');",
+    reason: 'install: user MCP client config writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/install.ts :: const home = homeOverride ?? homedir();',
+    count: 3,
+    reason: 'install: locates client config files (test-overridable home)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/install.ts :: mkdirSync(dirname(configPath), { recursive: true });',
+    reason: 'install: user config writer',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/install.ts :: writeFileSync(configPath, updated, 'utf8');",
+    reason: 'install: user config writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: const home = homedir();',
+    count: 2,
+    reason: 'sandbox deny/allow path lists, not writes',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return validateSrtSpillReadDir(spill.dir, homedir(), defaultSrtDenyRead(), {',
+    reason:
+      'sandbox allowRead validation input for the tool-result spill dir (BK9 3ad735bb), not a writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: homedir(),',
+    reason:
+      'home passed into the sandbox allow-write validator (BK7 515a2b50), not a writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: tmpdir(),',
+    reason: 'sandbox allow-write list entry, not a writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });',
+    reason:
+      'lock file beside the srt policy dir (follows the srt settings path, which is under the namespaced temp root)',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/srt-policy.ts :: fd = openSync(lockPath, 'wx');",
+    reason: 'O_EXCL lock beside the srt policy dir',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/srt-policy.ts :: const SRT_DEFAULT_TMPDIR = '/tmp/claude';",
+    reason:
+      'the sandbox TMPDIR srt hands its children (fixed location owned by srt), not an agent-mcp artifact',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: mkdirSync(dir, { recursive: true, mode: 0o700 });',
+    reason: 'creates the sandbox TMPDIR srt points TMPDIR at but never creates',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/srt-policy.ts :: return join(homedir(), '.srt-settings.json');",
+    reason: 'third-party srt tool settings file (fixed location owned by srt)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: mkdirSync(dirname(path), { recursive: true, mode: 0o700 });',
+    reason: 'srt settings atomic write',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/srt-policy.ts :: fd = openSync(file, 'wx', 0o600);",
+    reason:
+      'srt settings atomic write: O_EXCL 0600 tmp file (BK7 515a2b50 SEC-F8)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: home: string = homedir(),',
+    count: 2,
+    reason:
+      'injectable home for extraAllowWrite / spill-read-dir validation (BK7 515a2b50, BK9 3ad735bb), not a writer',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/srt-policy.ts :: return foldPath(join(home, '.adhd'));",
+    reason:
+      'protected-root comparison (adhdHomeFold) shared by the sandbox extraAllowWrite validator (BK7 515a2b50) and the spill read-dir validator (9ed453c1 HARD-H3), not a writer',
+  },
+  {
+    key: "entrypoint/agent-mcp/src/srt-policy.ts :: const backlogFold = foldPath(join(home, '.adhd', 'backlog'));",
+    reason:
+      'allowlist root for the sandbox extraAllowWrite validator (BK7 515a2b50), not a writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: export function defaultSrtDenyWrite(home: string = homedir()): string[] {',
+    reason: 'sandbox denyWrite path list, not a writer (BK7 515a2b50)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: renameSync(tmp, path);',
+    reason: 'srt settings atomic write',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: dotenvConfig({ path: path.join(os.homedir(), ".adhd", ".env"), quiet: true });',
+    reason: 'read-only .env hierarchy',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: dotenvConfig({ path: path.join(cwd, ".adhd", ".env"), override: true, quiet: true });',
+    reason: 'read-only .env hierarchy',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: const ENV_FILE_SEGMENTS = [".adhd", ".env"] as const;',
+    reason:
+      'read-only .env hierarchy (de046157 store-path rule reads, never writes)',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/utils/load-env.ts :: const homeFile = ENV_FILE(os.homedir());',
+    reason:
+      'read-only .env hierarchy (de046157 store-path rule reads, never writes)',
+  },
+  {
+    key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: const staging = mkdtempSync(join(rootDir, `.staging-${key}-`));',
+    reason:
+      'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy',
+  },
+  {
+    key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: mkdirSync(rootDir, { recursive: true });',
+    reason:
+      'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy',
+  },
+  {
+    key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: renameSync(staging, dir);',
+    reason:
+      'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy',
+  },
+  {
+    key: 'packages/agent/agent-core-native-tooling/src/lib/exit-shim.ts :: writeFileSync(launcher, LAUNCHER_SOURCE, { mode: 0o555 });',
+    reason:
+      'the exit-status launcher dir (61358b6f): created under the caller-supplied rootDir, which the agent-mcp host sets to the Environment-resolved <temp>/exit-shim (defaults.ts defaultExitShimRoot); staged in a private sibling, renamed into place, sealed 0555 and denied to the sandbox in the per-run srt policy',
+  },
+  {
+    key: 'packages/agent/agent-core-env/src/open-registry-db.ts :: fs.mkdirSync(directory, { recursive: true });',
+    reason: 'parent dir of the caller-supplied (environment-resolved) DB path',
+  },
+  {
+    key: 'packages/agent/agent-core-env/src/open-registry-store.ts :: fs.mkdirSync(directory, { recursive: true });',
+    reason: 'parent dir of the caller-supplied (environment-resolved) DB path',
+  },
+  {
+    key: 'packages/agent/agent-engine-compiler/src/cli/compile.ts :: fs.mkdirSync(parent, { recursive: true });',
+    reason: 'compile CLI: explicit user --out-dir',
+  },
+  {
+    key: 'packages/agent/agent-engine-compiler/src/cli/compile.ts :: fs.mkdirSync(args.outDir, { recursive: true });',
+    reason: 'compile CLI: explicit user --out-dir',
+  },
+  {
+    key: "packages/agent/agent-engine-compiler/src/cli/compile.ts :: fs.writeFileSync(dest, content, 'utf8');",
+    reason: 'compile CLI: explicit user --out-dir',
+  },
+  {
+    key: "packages/agent/agent-engine-orchestrator/src/plugins/loader.ts :: const nested = resolve(process.cwd(), '.adhd', 'agent-mcp', 'config.json');",
+    reason: 'read-only config lookup',
+  },
+  {
+    key: "packages/agent/agent-engine-orchestrator/src/plugins/loader.ts :: const globalAdhd = resolve(homedir(), '.adhd', 'agent-mcp', 'config.json');",
+    reason: 'read-only config lookup',
+  },
+  {
+    key: "packages/agent/agent-engine-orchestrator/src/plugins/loader.ts :: const globalLegacy = resolve(homedir(), '.agent-mcp', 'config.json');",
+    reason: 'read-only legacy config lookup',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: mkdirSync(dir, { recursive, mode: 0o700 });',
+    reason:
+      'BK9 3ad735bb opt-in tool-result spill: the dir is the Environment-resolved <temp>/tool-results (config.ts resolveToolResultSpill) or an operator-set ABSOLUTE agent.toolResult.spill.dir; created 0700, symlinks refused',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: fd = openSync(file, flags, 0o600);',
+    reason:
+      'BK9 3ad735bb spill file: O_EXCL|O_NOFOLLOW 0600 under the validated spill dir',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: closeSync(openSync(join(dir, SPILL_ROOT_MARKER), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600));',
+    reason:
+      '9ed453c1 BLIND F1: empty root marker claiming the validated spill dir (O_EXCL|O_NOFOLLOW 0600)',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: const fd = openSync(join(taskDir, SPILL_TASK_MARKER), constants.O_WRONLY | constants.O_CREAT | O_NOFOLLOW, 0o600);',
+    reason:
+      '9ed453c1 BLIND F1/F2: empty task marker inside the spill task dir, refreshed (futimes) on every spill; O_NOFOLLOW 0600',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/engine/tool-result-spill.ts :: const fd = openSync(dir, constants.O_RDONLY | O_NOFOLLOW);',
+    reason:
+      'BK9 3ad735bb: read-only fd on the verified spill dir to fchmod it to 0700, not a writer',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await mkdir(root, { recursive: true, mode: 0o700 });',
+    reason:
+      'claudecli: creates the host-injected namespaced temp root (wire.tempDir)',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await writeFile(filePath, JSON.stringify({ mcpServers: mapped }), { encoding: "utf8", mode: 0o600 });',
+    reason: 'claudecli: mcp-config written under the namespaced temp root',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: const dir = await mkdtemp(join(await this.ensureTempRoot(), "agent-mcp-spec-"));',
+    reason: 'claudecli: spec dir under the namespaced temp root',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await mkdir(agentsDir, { recursive: true, mode: 0o700 });',
+    reason: 'claudecli: inside the temp-root spec dir',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts :: await writeFile(join(agentsDir, safeFile), content, { encoding: "utf8", mode: 0o600 });',
+    reason: 'claudecli: inside the temp-root spec dir',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli-session.ts :: mkdirSync(dir, { recursive: true, mode: 0o700 });',
+    reason:
+      'claudecli session registry: orphan-sweep ledger under the host namespaced temp root (wire.tempDir) (95ee2a24 AC4)',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli-session.ts :: writeFileSync(tmp, JSON.stringify({ pid: this.proc.pid, entries }), { mode: 0o600 });',
+    reason:
+      'claudecli session registry: orphan-sweep ledger under the host namespaced temp root (wire.tempDir) (95ee2a24 AC4)',
+  },
+  {
+    key: 'packages/agent/agent-engine-orchestrator/src/providers/claudecli-session.ts :: renameSync(tmp, file);',
+    reason:
+      'claudecli session registry: orphan-sweep ledger under the host namespaced temp root (wire.tempDir) (95ee2a24 AC4)',
+  },
 ];
 
 /**
@@ -256,10 +461,18 @@ describe('c536ce29 TRC-AC16 stray-writer guard', () => {
     ].join('\n');
     const sites = scanSource('fixture/planted.ts', planted);
     expect(sites.map((s) => s.line)).toEqual([5]);
-    expect(sites[0].detectors).toEqual(expect.arrayContaining(['fs-write-call', 'os-tmpdir']));
+    expect(sites[0].detectors).toEqual(
+      expect.arrayContaining(['fs-write-call', 'os-tmpdir']),
+    );
 
-    const planted2 = scanSource('fixture/p2.ts', "const p = join(h, '.adhd', 'x');\nconst q = '/tmp/x';\n");
-    expect(planted2.map((s) => s.detectors[0])).toEqual(['adhd-literal', 'tmp-literal']);
+    const planted2 = scanSource(
+      'fixture/p2.ts',
+      "const p = join(h, '.adhd', 'x');\nconst q = '/tmp/x';\n",
+    );
+    expect(planted2.map((s) => s.detectors[0])).toEqual([
+      'adhd-literal',
+      'tmp-literal',
+    ]);
 
     const clean = [
       "import { writeFileSync } from 'node:fs';",
@@ -275,26 +488,48 @@ describe('c536ce29 TRC-AC16 stray-writer guard', () => {
   it('TRC-AC16-b: real source flags exactly ALLOWLIST + KNOWN_VIOLATIONS (no more, no fewer)', () => {
     const found = countKeys(scanRealSource());
     const expected = new Map<string, number>();
-    for (const e of [...ALLOWLIST, ...KNOWN_VIOLATIONS]) expected.set(e.key, (expected.get(e.key) ?? 0) + (e.count ?? 1));
-    const unexpected = [...found].filter(([k, n]) => n > (expected.get(k) ?? 0)).map(([k]) => k).sort();
-    expect(unexpected, 'NEW stray writer(s): route through @adhd/environment paths or review into ALLOWLIST').toEqual([]);
-    const missing = [...expected].filter(([k, n]) => (found.get(k) ?? 0) < n).map(([k]) => k).sort();
-    expect(missing, 'stale ALLOWLIST/KNOWN_VIOLATIONS entry: remove it').toEqual([]);
+    for (const e of [...ALLOWLIST, ...KNOWN_VIOLATIONS])
+      expected.set(e.key, (expected.get(e.key) ?? 0) + (e.count ?? 1));
+    const unexpected = [...found]
+      .filter(([k, n]) => n > (expected.get(k) ?? 0))
+      .map(([k]) => k)
+      .sort();
+    expect(
+      unexpected,
+      'NEW stray writer(s): route through @adhd/environment paths or review into ALLOWLIST',
+    ).toEqual([]);
+    const missing = [...expected]
+      .filter(([k, n]) => (found.get(k) ?? 0) < n)
+      .map(([k]) => k)
+      .sort();
+    expect(
+      missing,
+      'stale ALLOWLIST/KNOWN_VIOLATIONS entry: remove it',
+    ).toEqual([]);
   });
 
   it('TRC-AC16-b: a NEW identical-line duplicate of a reviewed site is also caught (count teeth)', () => {
     const one = countKeys(scanSource('f.ts', 'const a = homedir();\n'));
-    const two = countKeys(scanSource('f.ts', 'const a = homedir();\nconst a = homedir();\n'));
+    const two = countKeys(
+      scanSource('f.ts', 'const a = homedir();\nconst a = homedir();\n'),
+    );
     expect([...one.values()]).toEqual([1]);
     expect([...two.values()]).toEqual([2]);
   });
 
   it('TRC-AC16-c: a stale KNOWN_VIOLATIONS entry is detected as failing', () => {
     const found = countKeys(scanRealSource());
-    const withStale = [...KNOWN_VIOLATIONS.map((k) => k.key), 'packages/agent/gone/src/x.ts :: writeFileSync(p, d)'];
-    expect(withStale.filter((k) => !found.has(k))).toEqual(['packages/agent/gone/src/x.ts :: writeFileSync(p, d)']);
+    const withStale = [
+      ...KNOWN_VIOLATIONS.map((k) => k.key),
+      'packages/agent/gone/src/x.ts :: writeFileSync(p, d)',
+    ];
+    expect(withStale.filter((k) => !found.has(k))).toEqual([
+      'packages/agent/gone/src/x.ts :: writeFileSync(p, d)',
+    ]);
     // and the real list has none stale
-    expect(KNOWN_VIOLATIONS.map((k) => k.key).filter((k) => !found.has(k))).toEqual([]);
+    expect(
+      KNOWN_VIOLATIONS.map((k) => k.key).filter((k) => !found.has(k)),
+    ).toEqual([]);
     for (const k of KNOWN_VIOLATIONS) expect(k.fixedBy).toMatch(/^(S8B|P1)\b/);
   });
 
@@ -308,19 +543,41 @@ describe('c536ce29 S8B-AC1 stray-writer guard keeps its teeth', () => {
   it('c536ce29 S8B-AC1: KNOWN_VIOLATIONS is empty, the claudecli OS-tmpdir fallback is gone, and a re-introduced one is detected', () => {
     expect(KNOWN_VIOLATIONS).toEqual([]);
     const fixed = 'const root = this.config.wire?.tempDir;\n';
-    expect(scanSource('packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts', fixed)).toEqual([]);
+    expect(
+      scanSource(
+        'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts',
+        fixed,
+      ),
+    ).toEqual([]);
     const regressed = 'const root = this.config.wire?.tempDir ?? tmpdir();\n';
-    const sites = scanSource('packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts', regressed);
+    const sites = scanSource(
+      'packages/agent/agent-engine-orchestrator/src/providers/claudecli.ts',
+      regressed,
+    );
     expect(sites.map((s) => s.detectors)).toEqual([['os-tmpdir']]);
   });
 
   it('c536ce29 S8B-AC1: the scattered writers fixed in S8B are no longer detected, and a re-introduced raw writer is', () => {
     const fixedTail = 'const dbPath = resolveTailDbPath();\n';
-    expect(scanSource('entrypoint/agent-mcp/src/scripts/agent-mcp-tail.ts', fixedTail)).toEqual([]);
-    const fixedSrt = "export function srtRunPolicyDir(roots) {\n  return join(roots.temp, 'srt');\n}\n";
-    expect(scanSource('entrypoint/agent-mcp/src/srt-policy.ts', fixedSrt)).toEqual([]);
-    const regressed = "export function srtRunPolicyDir() {\n  return join(homedir(), '.adhd', 'agent-mcp', 'srt');\n}\n";
-    const sites = scanSource('entrypoint/agent-mcp/src/srt-policy.ts', regressed);
-    expect(sites.map((s) => s.detectors)).toEqual([expect.arrayContaining(['os-homedir', 'adhd-literal'])]);
+    expect(
+      scanSource(
+        'entrypoint/agent-mcp/src/scripts/agent-mcp-tail.ts',
+        fixedTail,
+      ),
+    ).toEqual([]);
+    const fixedSrt =
+      "export function srtRunPolicyDir(roots) {\n  return join(roots.temp, 'srt');\n}\n";
+    expect(
+      scanSource('entrypoint/agent-mcp/src/srt-policy.ts', fixedSrt),
+    ).toEqual([]);
+    const regressed =
+      "export function srtRunPolicyDir() {\n  return join(homedir(), '.adhd', 'agent-mcp', 'srt');\n}\n";
+    const sites = scanSource(
+      'entrypoint/agent-mcp/src/srt-policy.ts',
+      regressed,
+    );
+    expect(sites.map((s) => s.detectors)).toEqual([
+      expect.arrayContaining(['os-homedir', 'adhd-literal']),
+    ]);
   });
 });

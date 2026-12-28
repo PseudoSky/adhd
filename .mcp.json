@@ -3,15 +3,7 @@
     "agent-mcp-published": {
       "type": "stdio",
       "command": "npx",
-      "args": [
-        "-y",
-        "--prefer-online=false",
-        "@adhd/agent-mcp@latest"
-      ],
-      "env": {
-        "ADHD_AGENT_DATABASE_PATH": "/Users/nix/.adhd/agent-mcp/production/data/agents.db",
-        "ADHD_AGENT_REGISTRY_DB_PATH": "/Users/nix/.adhd/agent-registry/production/data/registry.db"
-      }
+      "args": ["-y", "--prefer-online=false", "@adhd/agent-mcp@latest"]
     },
     "backlog-published": {
       "type": "stdio",

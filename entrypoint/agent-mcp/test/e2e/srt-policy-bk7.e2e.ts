@@ -15,17 +15,35 @@
  *          backlog run truncate/modify a file outside it; it cannot plant anything outside the data dir.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { provisionSrtPolicy, resolveNativeBinDir } from '../../src/srt-policy.js';
+import {
+  provisionSrtPolicy,
+  resolveNativeBinDir,
+} from '../../src/srt-policy.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
-const BACKLOG_BIN = join(REPO_ROOT, 'entrypoint', 'backlog', 'dist', 'index.js');
+const BACKLOG_BIN = join(
+  REPO_ROOT,
+  'entrypoint',
+  'backlog',
+  'dist',
+  'index.js',
+);
 const CONFIG_YAML = 'embedding:\n  enabled: false\n';
 
 let workdir = '';
@@ -36,7 +54,11 @@ let production = '';
 let dataDir = '';
 
 /** Provision a policy for the fake HOME (homedir() reads $HOME), optionally overriding the extra roots. */
-function policyFor(name: string, extraAllowWrite?: string[], allowWrite?: string[]): string {
+function policyFor(
+  name: string,
+  extraAllowWrite?: string[],
+  allowWrite?: string[],
+): string {
   const path = join(workdir, `${name}.srt.json`);
   const prev = process.env['HOME'];
   process.env['HOME'] = home;
@@ -54,9 +76,25 @@ function policyFor(name: string, extraAllowWrite?: string[], allowWrite?: string
   return path;
 }
 
+/**
+ * The child's env: the runner's, minus every `ADHD_*` override (a scope or DB path inherited from the
+ * developer's shell would point the real backlog bin away from the fake HOME's store).
+ */
+function childEnv(): Record<string, string | undefined> {
+  return {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.startsWith('ADHD_')),
+    ),
+    HOME: home,
+  };
+}
+
+// Both runners start the child in the fake HOME, never the runner's cwd: project-root discovery walks
+// up from the cwd, so a checkout's own `.adhd/` would otherwise capture the store.
 function runInSandbox(policy: string, argv: string[]) {
   return spawnSync(srt, ['-s', policy, ...argv], {
-    env: { ...process.env, HOME: home },
+    cwd: home,
+    env: childEnv(),
     encoding: 'utf8',
     timeout: 120_000,
   });
@@ -64,7 +102,12 @@ function runInSandbox(policy: string, argv: string[]) {
 
 /** The same backlog call, UNSANDBOXED, as the host/user runs it. */
 function runOnHost(argv: string[]) {
-  return spawnSync(argv[0] as string, argv.slice(1), { env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 120_000 });
+  return spawnSync(argv[0] as string, argv.slice(1), {
+    cwd: home,
+    env: childEnv(),
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
 }
 
 function exists(p: string): boolean {
@@ -76,13 +119,26 @@ function exists(p: string): boolean {
   }
 }
 
-const BACKLOG_QUERY = [process.execPath, BACKLOG_BIN, 'backlog', 'query', '--input', '{"limit":1}'];
+const BACKLOG_QUERY = [
+  process.execPath,
+  BACKLOG_BIN,
+  'backlog',
+  'query',
+  '--input',
+  '{"limit":1}',
+];
 
 beforeAll(async () => {
   const bin = resolveNativeBinDir();
   srt = bin ? join(bin, 'srt') : '';
-  expect(existsSync(srt), 'srt must be installed (node_modules/.bin/srt) — BK7 requires the real sandbox').toBe(true);
-  expect(existsSync(BACKLOG_BIN), `built adhd-backlog bin missing: ${BACKLOG_BIN} (build the backlog project first)`).toBe(true);
+  expect(
+    existsSync(srt),
+    'srt must be installed (node_modules/.bin/srt) — BK7 requires the real sandbox',
+  ).toBe(true);
+  expect(
+    existsSync(BACKLOG_BIN),
+    `built adhd-backlog bin missing: ${BACKLOG_BIN} (build the backlog project first)`,
+  ).toBe(true);
   const root = join(REPO_ROOT, 'tmp', 'agent-mcp');
   await mkdir(root, { recursive: true });
   workdir = realpathSync(await mkdtemp(join(root, 'srt-bk7-')));
@@ -90,7 +146,13 @@ beforeAll(async () => {
   production = join(home, '.adhd', 'backlog', 'production');
   dataDir = join(production, 'data');
   // Pre-create the sibling dirs so a denial is EPERM (policy), never ENOENT (missing dir).
-  for (const d of ['.adhd/agent-mcp', '.adhd/other', '.ssh', '.adhd/backlog/production/backups', '.adhd/backlog/production/cache']) {
+  for (const d of [
+    '.adhd/agent-mcp',
+    '.adhd/other',
+    '.ssh',
+    '.adhd/backlog/production/backups',
+    '.adhd/backlog/production/cache',
+  ]) {
     await mkdir(join(home, d), { recursive: true });
   }
   // The production config the host's NEXT unsandboxed run would read (embedding off keeps the proof fast).
@@ -104,7 +166,7 @@ afterAll(async () => {
 function listFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? listFiles(join(dir, e.name)) : [join(dir, e.name)]
+    e.isDirectory() ? listFiles(join(dir, e.name)) : [join(dir, e.name)],
   );
 }
 
@@ -113,20 +175,31 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
     const r = runInSandbox(policyFor('no-backlog', []), BACKLOG_QUERY);
     expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).not.toBe(0);
     // The failure is the F2 symptom itself (EPERM creating the store dir), not an unrelated crash.
-    expect(`${r.stdout}${r.stderr}`).toMatch(/EPERM: operation not permitted, mkdir '[^']*\.adhd\/backlog/);
+    expect(`${r.stdout}${r.stderr}`).toMatch(
+      /EPERM: operation not permitted, mkdir '[^']*\.adhd\/backlog/,
+    );
     expect(listFiles(dataDir)).toEqual([]);
   });
 
   it('AC7.1 / SEC-F1 default policy: a real adhd-backlog call takes the store lease (+ SQLite sidecars) in production/data only and exits 0', () => {
     const r = runInSandbox(policyFor('default'), BACKLOG_QUERY);
     expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
-    expect(JSON.parse(r.stdout.trim().split('\n').find((l) => l.startsWith('{"ok"')) ?? '{}')).toMatchObject({ ok: true });
+    expect(
+      JSON.parse(
+        r.stdout
+          .trim()
+          .split('\n')
+          .find((l) => l.startsWith('{"ok"')) ?? '{}',
+      ),
+    ).toMatchObject({ ok: true });
     const files = listFiles(dataDir).map((f) => f.split('/').pop() ?? f);
     expect(files).toContain('backlog.db');
     // The sidecars sit in the allowed DIRECTORY, so they are covered without per-file rules.
     expect(files.some((f) => /\.db-(wal|shm)/.test(f))).toBe(true);
     // Nothing else under the backlog root was written: config.yaml untouched, backups/cache empty.
-    expect(readFileSync(join(production, 'config.yaml'), 'utf8')).toBe(CONFIG_YAML);
+    expect(readFileSync(join(production, 'config.yaml'), 'utf8')).toBe(
+      CONFIG_YAML,
+    );
     expect(listFiles(join(production, 'backups'))).toEqual([]);
     expect(listFiles(join(production, 'cache'))).toEqual([]);
   });
@@ -140,18 +213,33 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
     ['SEC-F1 production/x', '.adhd/backlog/production/x'],
     ['SEC-F1 production/backups/x', '.adhd/backlog/production/backups/x'],
     ['SEC-F1 production/cache/x', '.adhd/backlog/production/cache/x'],
-    ['SEC-F1 production/config.yaml (overwrite)', '.adhd/backlog/production/config.yaml'],
+    [
+      'SEC-F1 production/config.yaml (overwrite)',
+      '.adhd/backlog/production/config.yaml',
+    ],
   ])('AC7.2 default policy still denies a write to %s', (_label, rel) => {
     const target = join(home, rel);
-    const before = existsSync(target) ? readFileSync(target, 'utf8') : undefined;
-    const r = runInSandbox(policyFor('default'), ['/bin/sh', '-c', `printf deny > "${target}"`]);
+    const before = existsSync(target)
+      ? readFileSync(target, 'utf8')
+      : undefined;
+    const r = runInSandbox(policyFor('default'), [
+      '/bin/sh',
+      '-c',
+      `printf deny > "${target}"`,
+    ]);
     expect(r.status, `a write to ${target} must be denied`).not.toBe(0);
-    expect(existsSync(target) ? readFileSync(target, 'utf8') : undefined).toBe(before);
+    expect(existsSync(target) ? readFileSync(target, 'utf8') : undefined).toBe(
+      before,
+    );
   });
 
   it('AC7.2 control: the allowed data dir IS writable (so the denials above are policy, not a broken harness)', () => {
     const target = join(dataDir, 'probe.txt');
-    const r = runInSandbox(policyFor('default'), ['/bin/sh', '-c', `mkdir -p "${dataDir}" && printf ok > "${target}"`]);
+    const r = runInSandbox(policyFor('default'), [
+      '/bin/sh',
+      '-c',
+      `mkdir -p "${dataDir}" && printf ok > "${target}"`,
+    ]);
     expect(r.status, `stderr=${r.stderr}`).toBe(0);
     expect(statSync(target).size).toBe(2);
   });
@@ -160,13 +248,25 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
     // A wider operator allow (production/, passed as a raw allowWrite) must still not reach the managed denyWrite set.
     const policy = policyFor('wide', undefined, [production]);
     const cfg = join(production, 'config.yaml');
-    const denied = runInSandbox(policy, ['/bin/sh', '-c', `printf evil > "${cfg}"`]);
+    const denied = runInSandbox(policy, [
+      '/bin/sh',
+      '-c',
+      `printf evil > "${cfg}"`,
+    ]);
     expect(denied.status).not.toBe(0);
     expect(readFileSync(cfg, 'utf8')).toBe(CONFIG_YAML);
-    const deniedBackup = runInSandbox(policy, ['/bin/sh', '-c', `printf evil > "${join(production, 'backups', 'b')}"`]);
+    const deniedBackup = runInSandbox(policy, [
+      '/bin/sh',
+      '-c',
+      `printf evil > "${join(production, 'backups', 'b')}"`,
+    ]);
     expect(deniedBackup.status).not.toBe(0);
     // Control: the same wider allow DOES permit an unprotected sibling (cache), so the denies above are the deny rule winning.
-    const ok = runInSandbox(policy, ['/bin/sh', '-c', `printf ok > "${join(production, 'cache', 'c')}"`]);
+    const ok = runInSandbox(policy, [
+      '/bin/sh',
+      '-c',
+      `printf ok > "${join(production, 'cache', 'c')}"`,
+    ]);
     expect(ok.status, `stderr=${ok.stderr}`).toBe(0);
   });
 
@@ -186,7 +286,11 @@ describe('515a2b50 SEC-F2 — a sandbox that writes the data dir cannot turn the
       join(production, 'backups', 'planted'),
       join(home, '.adhd', 'backlog', 'planted'),
     ]) {
-      const r = runInSandbox(policy, ['/bin/sh', '-c', `ln -s "${victim}" "${link}"`]);
+      const r = runInSandbox(policy, [
+        '/bin/sh',
+        '-c',
+        `ln -s "${victim}" "${link}"`,
+      ]);
       expect(r.status, `planting ${link} must be denied`).not.toBe(0);
       expect(exists(link), `${link} must not exist`).toBe(false);
     }
@@ -207,7 +311,9 @@ describe('515a2b50 SEC-F2 — a sandbox that writes the data dir cannot turn the
         `ln -s "${victimFile}" "${dataDir}/backlog.db-wal" && ln -s "${victimDir}" "${dataDir}/backlog.db.sox-lease.d"`,
     ]);
     expect(plant.status, `stderr=${plant.stderr}`).toBe(0);
-    expect(lstatSync(join(dataDir, 'backlog.db-wal')).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(dataDir, 'backlog.db-wal')).isSymbolicLink()).toBe(
+      true,
+    );
     // 3. the host (full privileges) runs the real backlog bin: it must remove the planted links, never follow them.
     const host = runOnHost(BACKLOG_QUERY);
     expect(host.status, `stdout=${host.stdout}\nstderr=${host.stderr}`).toBe(0);

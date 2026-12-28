@@ -16,6 +16,7 @@
     "docs"
   ],
   "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "^0.0.78",
     "@modelcontextprotocol/server-filesystem": "2026.7.10",
     "better-sqlite3": "^12.10.0"
   },

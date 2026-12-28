@@ -45,10 +45,24 @@ import {
   writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { operationalEnv, resolveLogRoots, resolveToolResultSpill, type LogRoots } from './config.js';
+import {
+  operationalEnv,
+  resolveLogRoots,
+  resolveToolResultSpill,
+  type LogRoots,
+} from './config.js';
 
 /**
  * Path *value* override for the srt settings file (ADR-0008 D10: a path value
@@ -136,7 +150,9 @@ export interface ProvisionedSrtPolicy {
   updated: boolean;
   settings: SrtSettings;
   /** R5-WEB-SIMPLE AC2: `open` (allow-all loopback proxy) or `restricted` (srt domain allow-list). */
-  egress: { mode: 'open'; proxyPort: number } | { mode: 'restricted'; domains: number };
+  egress:
+    | { mode: 'open'; proxyPort: number }
+    | { mode: 'restricted'; domains: number };
 }
 
 /**
@@ -210,7 +226,9 @@ export function defaultSrtAllowWrite(): string[] {
  * repoint the host's next unsandboxed `adhd-backlog` at an attacker-chosen DB), `backups/`, `cache/`
  * and `test/` stay unwritable (SEC-F1).
  */
-export const DEFAULT_SRT_EXTRA_ALLOW_WRITE: readonly string[] = ['~/.adhd/backlog/production/data'];
+export const DEFAULT_SRT_EXTRA_ALLOW_WRITE: readonly string[] = [
+  '~/.adhd/backlog/production/data',
+];
 
 /** Default value of `agent.shell.sandbox.extraAllowWriteRoots`: no extra trust roots. */
 export const DEFAULT_SRT_EXTRA_ALLOW_WRITE_ROOTS: readonly string[] = [];
@@ -227,12 +245,18 @@ export const DEFAULT_SRT_BACKLOG_DENY_WRITE: readonly string[] = [
 
 /** Home-expanded {@link DEFAULT_SRT_BACKLOG_DENY_WRITE}. */
 export function defaultSrtDenyWrite(home: string = homedir()): string[] {
-  return DEFAULT_SRT_BACKLOG_DENY_WRITE.map((entry) => join(home, entry.slice(2)));
+  return DEFAULT_SRT_BACKLOG_DENY_WRITE.map((entry) =>
+    join(home, entry.slice(2)),
+  );
 }
 
 /** Thrown (fail loud) when `agent.shell.sandbox.extraAllowWrite` holds an unsafe entry. */
 export class SrtPolicyConfigError extends Error {
-  constructor(entry: unknown, reason: string, key = 'agent.shell.sandbox.extraAllowWrite') {
+  constructor(
+    entry: unknown,
+    reason: string,
+    key = 'agent.shell.sandbox.extraAllowWrite',
+  ) {
     super(`${key}: invalid entry ${JSON.stringify(entry)}: ${reason}`);
     this.name = 'SrtPolicyConfigError';
   }
@@ -318,14 +342,31 @@ function expandHome(entry: string, home: string, key: string): string {
   if (typeof entry !== 'string' || entry.trim() === '') {
     throw new SrtPolicyConfigError(entry, 'must be a non-empty string', key);
   }
-  if (entry.includes('\0')) throw new SrtPolicyConfigError(entry, 'NUL bytes are not allowed', key);
-  if (/[*?[\]{}]/.test(entry)) throw new SrtPolicyConfigError(entry, 'glob/wildcard characters are not allowed', key);
-  if (entry.split(/[\\/]/).includes('..')) throw new SrtPolicyConfigError(entry, "'..' segments are not allowed", key);
+  if (entry.includes('\0'))
+    throw new SrtPolicyConfigError(entry, 'NUL bytes are not allowed', key);
+  if (/[*?[\]{}]/.test(entry))
+    throw new SrtPolicyConfigError(
+      entry,
+      'glob/wildcard characters are not allowed',
+      key,
+    );
+  if (entry.split(/[\\/]/).includes('..'))
+    throw new SrtPolicyConfigError(entry, "'..' segments are not allowed", key);
   let expanded = entry;
   if (entry === '~') expanded = home;
   else if (entry.startsWith('~/')) expanded = join(home, entry.slice(2));
-  else if (entry.startsWith('~')) throw new SrtPolicyConfigError(entry, "only a leading '~/' is expanded", key);
-  if (!isAbsolute(expanded)) throw new SrtPolicyConfigError(entry, 'must be absolute (or start with ~/)', key);
+  else if (entry.startsWith('~'))
+    throw new SrtPolicyConfigError(
+      entry,
+      "only a leading '~/' is expanded",
+      key,
+    );
+  if (!isAbsolute(expanded))
+    throw new SrtPolicyConfigError(
+      entry,
+      'must be absolute (or start with ~/)',
+      key,
+    );
   return expanded;
 }
 
@@ -355,7 +396,7 @@ export function validateSrtExtraAllowWrite(
   entries: readonly string[],
   home: string = homedir(),
   denyRead: readonly string[] = defaultSrtDenyRead(),
-  opts: ValidateSrtExtraAllowWriteOptions = {}
+  opts: ValidateSrtExtraAllowWriteOptions = {},
 ): string[] {
   const homeFold = foldPath(home);
   const adhdFold = adhdHomeFold(home);
@@ -364,27 +405,44 @@ export function validateSrtExtraAllowWrite(
     ...(opts.protectedPaths ?? []).map((p) => foldPath(p)),
     ...denyRead.map((p) => foldPath(p)),
   ];
-  const check = (entry: string, key: string): { real: string; fold: string } => {
+  const check = (
+    entry: string,
+    key: string,
+  ): { real: string; fold: string } => {
     const expanded = expandHome(entry, home, key);
     const real = resolveRealPrefix(expanded);
     const fold = foldPath(expanded);
     if (!fold.startsWith(homeFold + sep) || fold === homeFold) {
-      throw new SrtPolicyConfigError(entry, `must be strictly under the home directory (${home})`, key);
+      throw new SrtPolicyConfigError(
+        entry,
+        `must be strictly under the home directory (${home})`,
+        key,
+      );
     }
     for (const prot of protectedFolds) {
       if (isSameOrAncestor(fold, prot) || isSameOrAncestor(prot, fold)) {
-        throw new SrtPolicyConfigError(entry, `must not be, contain, or sit inside the protected path ${prot}`, key);
+        throw new SrtPolicyConfigError(
+          entry,
+          `must not be, contain, or sit inside the protected path ${prot}`,
+          key,
+        );
       }
     }
     return { real, fold };
   };
 
   const backlogFold = foldPath(join(home, '.adhd', 'backlog'));
-  const trustRoots: { fold: string; strict: boolean }[] = [{ fold: backlogFold, strict: true }];
+  const trustRoots: { fold: string; strict: boolean }[] = [
+    { fold: backlogFold, strict: true },
+  ];
   for (const root of opts.extraRoots ?? []) {
     const { fold } = check(root, 'agent.shell.sandbox.extraAllowWriteRoots');
     if (isSameOrAncestor(adhdFold, fold) || isSameOrAncestor(fold, adhdFold)) {
-      throw new SrtPolicyConfigError(root, 'a trust root may not be (or contain) ~/.adhd', 'agent.shell.sandbox.extraAllowWriteRoots');
+      throw new SrtPolicyConfigError(
+        root,
+        'a trust root may not be (or contain) ~/.adhd',
+        'agent.shell.sandbox.extraAllowWriteRoots',
+      );
     }
     trustRoots.push({ fold, strict: false });
   }
@@ -392,12 +450,16 @@ export function validateSrtExtraAllowWrite(
   const out: string[] = [];
   for (const entry of entries) {
     const { real, fold } = check(entry, 'agent.shell.sandbox.extraAllowWrite');
-    const allowed = trustRoots.some((r) => (r.strict ? fold !== r.fold && isSameOrAncestor(r.fold, fold) : isSameOrAncestor(r.fold, fold)));
+    const allowed = trustRoots.some((r) =>
+      r.strict
+        ? fold !== r.fold && isSameOrAncestor(r.fold, fold)
+        : isSameOrAncestor(r.fold, fold),
+    );
     if (!allowed) {
       throw new SrtPolicyConfigError(
         entry,
         'must be inside ~/.adhd/backlog (e.g. ~/.adhd/backlog/production/data) or inside a root declared in ' +
-          'agent.shell.sandbox.extraAllowWriteRoots'
+          'agent.shell.sandbox.extraAllowWriteRoots',
       );
     }
     out.push(real);
@@ -412,13 +474,20 @@ export function validateSrtExtraAllowWrite(
  * settings file are protected from being allowed.
  */
 export function resolveSrtExtraAllowWrite(
-  configured: readonly string[] | undefined = operationalEnv.config.agent.shell.sandbox.extraAllowWrite,
-  roots: readonly string[] | undefined = operationalEnv.config.agent.shell.sandbox.extraAllowWriteRoots
+  configured: readonly string[] | undefined = operationalEnv.config.agent.shell
+    .sandbox.extraAllowWrite,
+  roots: readonly string[] | undefined = operationalEnv.config.agent.shell
+    .sandbox.extraAllowWriteRoots,
 ): string[] {
-  return validateSrtExtraAllowWrite(configured ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE, homedir(), defaultSrtDenyRead(), {
-    extraRoots: roots ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE_ROOTS,
-    protectedPaths: [srtRunPolicyDir(), resolveSrtSettingsPath()],
-  });
+  return validateSrtExtraAllowWrite(
+    configured ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE,
+    homedir(),
+    defaultSrtDenyRead(),
+    {
+      extraRoots: roots ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE_ROOTS,
+      protectedPaths: [srtRunPolicyDir(), resolveSrtSettingsPath()],
+    },
+  );
 }
 
 /** Extra inputs to {@link validateSrtSpillReadDir}. */
@@ -456,7 +525,7 @@ export function validateSrtSpillReadDir(
   dir: string,
   home: string = homedir(),
   denyRead: readonly string[] = defaultSrtDenyRead(),
-  opts: ValidateSrtSpillReadDirOptions = {}
+  opts: ValidateSrtSpillReadDirOptions = {},
 ): string {
   const key = 'agent.toolResult.spill.dir';
   const rootsKey = 'agent.shell.sandbox.extraAllowWriteRoots';
@@ -466,12 +535,18 @@ export function validateSrtSpillReadDir(
   const homeFold = foldPath(home);
   const adhdFold = adhdHomeFold(home);
 
-  const spillSubtree = opts.tempRoot === undefined ? undefined : join(foldPath(opts.tempRoot), 'tool-results');
-  const inSpillSubtree = spillSubtree !== undefined && isSameOrAncestor(spillSubtree, fold);
+  const spillSubtree =
+    opts.tempRoot === undefined
+      ? undefined
+      : join(foldPath(opts.tempRoot), 'tool-results');
+  const inSpillSubtree =
+    spillSubtree !== undefined && isSameOrAncestor(spillSubtree, fold);
 
   // Credential locations: the spill dir may not be, contain, or sit inside them. The agent-mcp home
   // subtree (`.adhd/agent-mcp`) is a protected location EXCEPT for the allowlisted spill subtree above.
-  const protectedHome = PROTECTED_HOME_RELATIVE.filter((rel) => !(inSpillSubtree && rel === '.adhd/agent-mcp'));
+  const protectedHome = PROTECTED_HOME_RELATIVE.filter(
+    (rel) => !(inSpillSubtree && rel === '.adhd/agent-mcp'),
+  );
   const protectedFolds = [
     ...protectedHome.map((rel) => foldPath(join(home, rel))),
     ...denyRead.map((p) => foldPath(p)),
@@ -479,11 +554,19 @@ export function validateSrtSpillReadDir(
   ];
   for (const prot of protectedFolds) {
     if (isSameOrAncestor(fold, prot) || isSameOrAncestor(prot, fold)) {
-      throw new SrtPolicyConfigError(dir, `must not be, contain, or sit inside the protected path ${prot}`, key);
+      throw new SrtPolicyConfigError(
+        dir,
+        `must not be, contain, or sit inside the protected path ${prot}`,
+        key,
+      );
     }
   }
   if (isSameOrAncestor(fold, homeFold)) {
-    throw new SrtPolicyConfigError(dir, 'must not be (or contain) the home directory', key);
+    throw new SrtPolicyConfigError(
+      dir,
+      'must not be (or contain) the home directory',
+      key,
+    );
   }
 
   if (inSpillSubtree) return real;
@@ -492,14 +575,32 @@ export function validateSrtSpillReadDir(
     const rootExpanded = expandHome(root, home, rootsKey);
     const rootFold = foldPath(rootExpanded);
     if (!rootFold.startsWith(homeFold + sep)) {
-      throw new SrtPolicyConfigError(root, `must be strictly under the home directory (${home})`, rootsKey);
+      throw new SrtPolicyConfigError(
+        root,
+        `must be strictly under the home directory (${home})`,
+        rootsKey,
+      );
     }
-    if (isSameOrAncestor(adhdFold, rootFold) || isSameOrAncestor(rootFold, adhdFold)) {
-      throw new SrtPolicyConfigError(root, 'a trust root may not be (or contain) ~/.adhd', rootsKey);
+    if (
+      isSameOrAncestor(adhdFold, rootFold) ||
+      isSameOrAncestor(rootFold, adhdFold)
+    ) {
+      throw new SrtPolicyConfigError(
+        root,
+        'a trust root may not be (or contain) ~/.adhd',
+        rootsKey,
+      );
     }
     for (const prot of protectedFolds) {
-      if (isSameOrAncestor(rootFold, prot) || isSameOrAncestor(prot, rootFold)) {
-        throw new SrtPolicyConfigError(root, `must not be, contain, or sit inside the protected path ${prot}`, rootsKey);
+      if (
+        isSameOrAncestor(rootFold, prot) ||
+        isSameOrAncestor(prot, rootFold)
+      ) {
+        throw new SrtPolicyConfigError(
+          root,
+          `must not be, contain, or sit inside the protected path ${prot}`,
+          rootsKey,
+        );
       }
     }
     if (isSameOrAncestor(rootFold, fold)) return real;
@@ -508,7 +609,7 @@ export function validateSrtSpillReadDir(
     dir,
     'must be inside the agent-mcp tool-result spill subtree (<temp>/tool-results) or inside a root declared in ' +
       'agent.shell.sandbox.extraAllowWriteRoots (the agent-mcp data dir, logs, temp root and run-policy dir are never readable)',
-    key
+    key,
   );
 }
 
@@ -524,12 +625,20 @@ export function resolveSrtSpillAllowRead(): string[] {
 }
 
 /** {@link validateSrtSpillReadDir} bound to the live temp root, protected paths and operator trust roots. */
-function validateSpillReadDirInContext(spill: { readonly dir: string }, tempRootOverride?: string): string {
-  const roots = tempRootOverride === undefined ? resolveLogRoots() : { ...resolveLogRoots(), temp: tempRootOverride };
+function validateSpillReadDirInContext(
+  spill: { readonly dir: string },
+  tempRootOverride?: string,
+): string {
+  const roots =
+    tempRootOverride === undefined
+      ? resolveLogRoots()
+      : { ...resolveLogRoots(), temp: tempRootOverride };
   return validateSrtSpillReadDir(spill.dir, homedir(), defaultSrtDenyRead(), {
     tempRoot: roots.temp,
     protectedPaths: [srtRunPolicyDir(roots), resolveSrtSettingsPath()],
-    trustRoots: operationalEnv.config.agent.shell.sandbox.extraAllowWriteRoots ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE_ROOTS,
+    trustRoots:
+      operationalEnv.config.agent.shell.sandbox.extraAllowWriteRoots ??
+      DEFAULT_SRT_EXTRA_ALLOW_WRITE_ROOTS,
   });
 }
 
@@ -540,7 +649,9 @@ function validateSpillReadDirInContext(spill: { readonly dir: string }, tempRoot
  *
  * @param roots the resolved log/temp roots (tests pass an isolated set).
  */
-export function srtRunPolicyDir(roots: Pick<LogRoots, 'temp'> = resolveLogRoots()): string {
+export function srtRunPolicyDir(
+  roots: Pick<LogRoots, 'temp'> = resolveLogRoots(),
+): string {
   return join(roots.temp, 'srt');
 }
 
@@ -553,7 +664,7 @@ export function srtRunPolicyDir(roots: Pick<LogRoots, 'temp'> = resolveLogRoots(
  */
 export function resolveSrtRunSettingsPath(
   env: NodeJS.ProcessEnv = process.env,
-  roots?: Pick<LogRoots, 'temp'>
+  roots?: Pick<LogRoots, 'temp'>,
 ): string {
   const override = env[SRT_SETTINGS_ENV];
   if (override) return override;
@@ -586,7 +697,7 @@ export function provisionRunSrtPolicy(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
   roots?: Pick<LogRoots, 'temp'>,
-  openEgressProxyPort?: number
+  openEgressProxyPort?: number,
 ): ProvisionedSrtPolicy {
   const path = resolveSrtRunSettingsPath(env, roots);
   const override = Boolean(env[SRT_SETTINGS_ENV]);
@@ -599,7 +710,12 @@ export function provisionRunSrtPolicy(
       /* ignore */
     }
   }
-  const result = provisionSrtPolicy({ settingsPath: path, allowWrite: [cwd], applySandboxExtras: true, openEgressProxyPort });
+  const result = provisionSrtPolicy({
+    settingsPath: path,
+    allowWrite: [cwd],
+    applySandboxExtras: true,
+    openEgressProxyPort,
+  });
   activeOpenEgressPort = openEgressProxyPort;
   activeRunSettingsPath = path;
   activeRunSettingsIsOverride = Boolean(env[SRT_SETTINGS_ENV]);
@@ -635,7 +751,12 @@ export function addRunSrtAllowWrite(roots: readonly string[]): void {
   if (roots.length === 0) return;
   const fresh = roots.filter((root) => !appliedRunRoots.has(root));
   if (fresh.length === 0) return;
-  provisionSrtPolicy({ settingsPath: activeRunSettingsPath, allowWrite: fresh, applySandboxExtras: true, openEgressProxyPort: activeOpenEgressPort });
+  provisionSrtPolicy({
+    settingsPath: activeRunSettingsPath,
+    allowWrite: fresh,
+    applySandboxExtras: true,
+    openEgressProxyPort: activeOpenEgressPort,
+  });
   for (const root of fresh) appliedRunRoots.add(root);
 }
 
@@ -650,7 +771,13 @@ export function addRunSrtReadOnlyDir(dir: string): void {
   if (!activeRunSettingsPath) return;
   const key = `ro:${dir}`;
   if (appliedRunRoots.has(key)) return;
-  provisionSrtPolicy({ settingsPath: activeRunSettingsPath, allowRead: [dir], denyWrite: [dir], applySandboxExtras: true, openEgressProxyPort: activeOpenEgressPort });
+  provisionSrtPolicy({
+    settingsPath: activeRunSettingsPath,
+    allowRead: [dir],
+    denyWrite: [dir],
+    applySandboxExtras: true,
+    openEgressProxyPort: activeOpenEgressPort,
+  });
   appliedRunRoots.add(key);
 }
 
@@ -740,7 +867,7 @@ export function withSrtPolicyLock<T>(settingsPath: string, fn: () => T): T {
 
 /** The default settings path (`ADHD_AGENT_SRT_SETTINGS` wins, then `~/.srt-settings.json`). */
 export function resolveSrtSettingsPath(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
   const override = env[SRT_SETTINGS_ENV];
   if (override) return override;
@@ -748,7 +875,9 @@ export function resolveSrtSettingsPath(
 }
 
 /** True when a parseable srt settings file exists at `path`. */
-export function isSrtPolicyProvisioned(path = resolveSrtSettingsPath()): boolean {
+export function isSrtPolicyProvisioned(
+  path = resolveSrtSettingsPath(),
+): boolean {
   if (!existsSync(path)) return false;
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
@@ -759,11 +888,16 @@ export function isSrtPolicyProvisioned(path = resolveSrtSettingsPath()): boolean
 }
 
 function toArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string')
+    : [];
 }
 
 /** Union `extra` into `existing`, preserving order and dropping duplicates. */
-function union(existing: readonly string[], extra: readonly string[]): string[] {
+function union(
+  existing: readonly string[],
+  extra: readonly string[],
+): string[] {
   return [...new Set([...existing, ...extra])];
 }
 
@@ -779,7 +913,8 @@ interface IManaged {
 /** The host-managed entries recorded by the previous provision (see `adhdManaged`). */
 function readManaged(current: SrtSettings): IManaged {
   const raw = current['adhdManaged'];
-  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const port = obj['httpProxyPort'];
   return {
     extraAllowWrite: toArray(obj['extraAllowWrite']),
@@ -808,7 +943,8 @@ function writeExclusive0600(file: string, data: string): void {
     try {
       fd = openSync(file, 'wx', 0o600);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0)
+        throw err;
       unlinkSync(file); // removes a symlink itself, not what it points at
     }
   }
@@ -820,6 +956,43 @@ function writeExclusive0600(file: string, data: string): void {
   chmodSync(file, 0o600);
 }
 
+/** `sandbox-runtime`'s own fixed default. */
+const SRT_DEFAULT_TMPDIR = '/tmp/claude';
+
+/**
+ * The `TMPDIR` `srt` hands every sandboxed child (`@anthropic-ai/sandbox-runtime` `generateProxyEnvVars`:
+ * `CLAUDE_CODE_TMPDIR`, then `CLAUDE_TMPDIR`, then `/tmp/claude`).
+ */
+export function resolveSrtSandboxTmpdir(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return (
+    env['CLAUDE_CODE_TMPDIR'] || env['CLAUDE_TMPDIR'] || SRT_DEFAULT_TMPDIR
+  );
+}
+
+/**
+ * `srt` points `TMPDIR` at that directory and allows writes to it but never creates it, so on a host
+ * where nothing else has made it every temp-file writer in the sandbox fails (`adhd-backlog`'s store
+ * open among them). Best-effort: a path that cannot be created leaves the sandbox as it was.
+ */
+function ensureSrtSandboxTmpdir(): void {
+  // Both: a spawned `srt` falls back to the default when the override is not in the env it is handed.
+  for (const dir of new Set([SRT_DEFAULT_TMPDIR, resolveSrtSandboxTmpdir()])) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      // Imported lazily: logger.ts loads the config that imports this module.
+      void import('./logger.js').then(({ logger }) =>
+        logger.warn(
+          { dir, err: (err as Error).message },
+          'srt sandbox TMPDIR could not be created',
+        ),
+      );
+    }
+  }
+}
+
 /**
  * Create — or additively merge into — an `srt` policy so the wrapped builtins
  * can spawn (ADR-0008 D7; deferral `a5a2f1d4`). Every pre-existing rule is
@@ -829,9 +1002,10 @@ function writeExclusive0600(file: string, data: string): void {
  * Idempotent: calling twice with the same inputs yields byte-identical bytes.
  */
 export function provisionSrtPolicy(
-  opts: ProvisionSrtPolicyOptions = {}
+  opts: ProvisionSrtPolicyOptions = {},
 ): ProvisionedSrtPolicy {
   const path = opts.settingsPath ?? resolveSrtSettingsPath();
+  ensureSrtSandboxTmpdir();
   // The whole read-modify-write runs under one exclusive lock so a concurrent
   // provisioner cannot lose our rule (ADR-0012; finding 535c1101).
   return withSrtPolicyLock(path, () => {
@@ -842,48 +1016,83 @@ export function provisionSrtPolicy(
     // ignores) are dropped first and recomputed, so narrowing/removing the config takes effect on
     // the next provision instead of accumulating forever (SEC-F7). Operator-authored entries stay.
     const prevManaged = readManaged(current);
-    const withoutManaged = (list: readonly string[], managed: readonly string[]): string[] =>
-      list.filter((entry) => !managed.includes(entry));
+    const withoutManaged = (
+      list: readonly string[],
+      managed: readonly string[],
+    ): string[] => list.filter((entry) => !managed.includes(entry));
     const managedExtra = opts.applySandboxExtras
-      ? resolveSrtExtraAllowWrite(opts.extraAllowWrite, opts.extraAllowWriteRoots)
+      ? resolveSrtExtraAllowWrite(
+          opts.extraAllowWrite,
+          opts.extraAllowWriteRoots,
+        )
       : [];
     const managedDeny = opts.applySandboxExtras ? defaultSrtDenyWrite() : [];
     // BK9: the tool-result spill dir is READ-allowed only when spill is enabled (never in the global file).
     let managedRead: string[] = [];
     if (opts.applySandboxExtras && opts.spillReadDir !== null) {
-      managedRead = opts.spillReadDir === undefined ? resolveSrtSpillAllowRead() : [validateSpillReadDirInContext({ dir: opts.spillReadDir }, opts.spillTempRoot)];
+      managedRead =
+        opts.spillReadDir === undefined
+          ? resolveSrtSpillAllowRead()
+          : [
+              validateSpillReadDirInContext(
+                { dir: opts.spillReadDir },
+                opts.spillTempRoot,
+              ),
+            ];
     }
 
     const allowWrite = union(
-      withoutManaged(toArray(current.filesystem?.allowWrite), prevManaged.extraAllowWrite),
-      union(defaultSrtAllowWrite(), union(managedExtra, opts.allowWrite ?? []))
+      withoutManaged(
+        toArray(current.filesystem?.allowWrite),
+        prevManaged.extraAllowWrite,
+      ),
+      union(defaultSrtAllowWrite(), union(managedExtra, opts.allowWrite ?? [])),
     );
     const allowRead = union(
-      withoutManaged(toArray(current.filesystem?.allowRead), prevManaged.allowRead),
-      union(managedRead, opts.allowRead ?? [])
+      withoutManaged(
+        toArray(current.filesystem?.allowRead),
+        prevManaged.allowRead,
+      ),
+      union(managedRead, opts.allowRead ?? []),
     );
-    const configuredDomains = opts.applySandboxExtras ? [...operationalEnv.config.agent.shell.sandbox.allowedDomains] : [];
+    const configuredDomains = opts.applySandboxExtras
+      ? [...operationalEnv.config.agent.shell.sandbox.allowedDomains]
+      : [];
     const allowedDomains = union(
       toArray(current.network?.allowedDomains),
-      union(DEFAULT_SRT_ALLOWED_DOMAINS, union(configuredDomains, opts.allowedDomains ?? []))
+      union(
+        DEFAULT_SRT_ALLOWED_DOMAINS,
+        union(configuredDomains, opts.allowedDomains ?? []),
+      ),
     );
     // R5-WEB-SIMPLE AC2: egress is OPEN (srt delegates filtering to the allow-all loopback proxy) unless
     // the operator restricted it: any domain beyond the PyPI defaults (config key, caller option, or
     // already in an operator-pinned file) or an operator-authored `httpProxyPort` keeps srt's own filter.
     const operatorProxy =
-      current.network?.httpProxyPort !== undefined && current.network.httpProxyPort !== prevManaged.httpProxyPort;
+      current.network?.httpProxyPort !== undefined &&
+      current.network.httpProxyPort !== prevManaged.httpProxyPort;
     const restricted =
       opts.openEgressProxyPort === undefined ||
       operatorProxy ||
       allowedDomains.some((d) => !DEFAULT_SRT_ALLOWED_DOMAINS.includes(d));
     const proxyPort = restricted ? undefined : opts.openEgressProxyPort;
-    const { httpProxyPort: priorProxyPort, ...networkRest } = current.network ?? {};
+    const { httpProxyPort: priorProxyPort, ...networkRest } =
+      current.network ?? {};
     void priorProxyPort;
 
-    const denyRead = union(toArray(current.filesystem?.denyRead), defaultSrtDenyRead());
+    const denyRead = union(
+      toArray(current.filesystem?.denyRead),
+      defaultSrtDenyRead(),
+    );
     const denyWrite = union(
-      union(withoutManaged(toArray(current.filesystem?.denyWrite), prevManaged.denyWrite), managedDeny),
-      opts.denyWrite ?? []
+      union(
+        withoutManaged(
+          toArray(current.filesystem?.denyWrite),
+          prevManaged.denyWrite,
+        ),
+        managedDeny,
+      ),
+      opts.denyWrite ?? [],
     );
 
     const next: SrtSettings = {
@@ -898,12 +1107,17 @@ export function provisionSrtPolicy(
       network: {
         ...networkRest,
         // An operator-authored proxy port survives; a port WE injected earlier is dropped unless re-applied.
-        ...(operatorProxy ? { httpProxyPort: current.network?.httpProxyPort } : {}),
+        ...(operatorProxy
+          ? { httpProxyPort: current.network?.httpProxyPort }
+          : {}),
         allowedDomains,
         deniedDomains: toArray(current.network?.deniedDomains),
         ...(proxyPort !== undefined ? { httpProxyPort: proxyPort } : {}),
       },
-      ...(managedExtra.length > 0 || managedDeny.length > 0 || managedRead.length > 0 || proxyPort !== undefined
+      ...(managedExtra.length > 0 ||
+      managedDeny.length > 0 ||
+      managedRead.length > 0 ||
+      proxyPort !== undefined
         ? {
             adhdManaged: {
               extraAllowWrite: managedExtra,
@@ -914,11 +1128,15 @@ export function provisionSrtPolicy(
           }
         : {}),
     };
-    if (managedExtra.length === 0 && managedDeny.length === 0 && managedRead.length === 0 && proxyPort === undefined) delete next['adhdManaged'];
+    if (
+      managedExtra.length === 0 &&
+      managedDeny.length === 0 &&
+      managedRead.length === 0 &&
+      proxyPort === undefined
+    )
+      delete next['adhdManaged'];
 
-    const before = existed
-      ? JSON.stringify(current)
-      : '';
+    const before = existed ? JSON.stringify(current) : '';
     const after = JSON.stringify(next);
     const updated = !existed || before !== after;
 
@@ -933,7 +1151,9 @@ export function provisionSrtPolicy(
     }
 
     const egress: ProvisionedSrtPolicy['egress'] =
-      proxyPort !== undefined ? { mode: 'open', proxyPort } : { mode: 'restricted', domains: allowedDomains.length };
+      proxyPort !== undefined
+        ? { mode: 'open', proxyPort }
+        : { mode: 'restricted', domains: allowedDomains.length };
     return { path, created: !existed, updated, settings: next, egress };
   });
 }
@@ -947,7 +1167,8 @@ export function resolveNativeBinDir(): string | undefined {
   let dir = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 12; i++) {
     const bin = join(dir, 'node_modules', '.bin');
-    if (existsSync(join(bin, 'srt')) || existsSync(join(bin, 'uvx'))) return bin;
+    if (existsSync(join(bin, 'srt')) || existsSync(join(bin, 'uvx')))
+      return bin;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
@@ -962,7 +1183,7 @@ export function resolveNativeBinDir(): string | undefined {
  */
 export function ensureBinDirOnPath(
   pathValue: string | undefined,
-  binDir: string | undefined
+  binDir: string | undefined,
 ): string | undefined {
   if (!binDir) return pathValue;
   const parts = (pathValue ?? '').split(delimiter).filter(Boolean);

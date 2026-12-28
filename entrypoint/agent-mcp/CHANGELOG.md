@@ -4,6 +4,8 @@
 
 - SIGHUP runs the shutdown and exits 0
 - stdio MCP clients pipe their server's stderr instead of inheriting it, which made agent-mcp's own stderr pipe blocking
+- an installed package ships `@anthropic-ai/sandbox-runtime`, so the sandboxed `fs` and `shell` tools find `srt` (they failed with `spawn srt ENOENT`)
+- the sandbox's `TMPDIR` is created before use; a missing `/tmp/claude` made temp-file writers in the sandbox fail
 
 ### ❤️ Thank You
 
