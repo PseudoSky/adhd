@@ -13,6 +13,7 @@
   "include": [
     "vite.config.ts",
     "vitest.config.ts",
+    "vitest.e2e.config.ts",
     "test/**/*.ts",
     "test/**/*.tsx",
     "src/**/*.d.ts"
