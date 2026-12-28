@@ -2,6 +2,11 @@
 
 ### 🩹 Fixes
 
+- a queued or unreadable stderr no longer keeps `adhd-policy-mcp` / `adhd-policy-http` alive or crashes them
+- rebuilt against the published `@adhd/policy-core-client`, so the baked operation surface is used again
+
+### 🩹 Fixes
+
 - the MCP and HTTP servers close on SIGHUP
 - **apigen-engine-runtime:** a closed or unread stderr no longer hangs the process (inlined logger) ([3e5d9a147](https://github.com/PseudoSky/adhd/commit/3e5d9a147))
 - **policy:** a stdio server now exits on SIGTERM while its client keeps stdin open ([aa34c2469](https://github.com/PseudoSky/adhd/commit/aa34c2469)) (inlined apigen-plugin-mcp)
