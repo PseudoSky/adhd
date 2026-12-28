@@ -237,13 +237,7 @@ export async function loadUsePlugins(
       ? pathToFileURL(path.resolve(spec)).href
       : spec;
     const mod = (await import(target)) as Record<string, unknown>;
-    const candidate =
-      (mod['default'] as Plugin | undefined) ??
-      (mod['plugin'] as Plugin | undefined) ??
-      Object.values(mod).find(
-        (v): v is Plugin =>
-          !!v && typeof v === 'object' && 'capabilities' in (v as object)
-      );
+    const candidate = findPlugin(mod);
     if (!candidate) {
       throw new Error(
         `--use ${spec}: module exported no plugin (expected a default export, ` +
@@ -253,6 +247,27 @@ export async function loadUsePlugins(
     loaded.push(finish(candidate, spec));
   }
   return loaded;
+}
+
+/** True for an object carrying a `capabilities` object, the mark of a plugin. */
+function isPlugin(value: unknown): value is Plugin {
+  if (!value || typeof value !== 'object') return false;
+  const { capabilities } = value as { capabilities?: unknown };
+  return !!capabilities && typeof capabilities === 'object';
+}
+
+/**
+ * Pick the plugin out of an imported module: `default`, then `plugin`, then any
+ * export. For a CommonJS module (every built plugin package), `import()` puts
+ * the whole `module.exports` on `default`, so its members are searched too.
+ */
+function findPlugin(mod: Record<string, unknown>): Plugin | undefined {
+  const exportsOf = (value: unknown): unknown[] => {
+    if (!value || typeof value !== 'object') return [value];
+    const ns = value as Record<string, unknown>;
+    return [value, ns['default'], ns['plugin'], ...Object.values(ns)];
+  };
+  return [...exportsOf(mod['default']), ...exportsOf(mod)].find(isPlugin);
 }
 
 /**
