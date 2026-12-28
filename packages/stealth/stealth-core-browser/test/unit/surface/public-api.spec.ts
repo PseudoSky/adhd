@@ -12,23 +12,36 @@
  * tier: S
  * cites: 8468f7b1 [tests-unit-surface.5]
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', async (orig) => {
-  const real = await orig<Record<string, unknown>>()
+  const real = await orig<Record<string, unknown>>();
   const refuse = (): never => {
-    throw new Error('process spawn is forbidden in the unit lane')
-  }
-  return { ...real, spawn: refuse, exec: refuse, execFile: refuse, execSync: refuse, execFileSync: refuse, spawnSync: refuse }
-})
+    throw new Error('process spawn is forbidden in the unit lane');
+  };
+  return {
+    ...real,
+    spawn: refuse,
+    exec: refuse,
+    execFile: refuse,
+    execSync: refuse,
+    execFileSync: refuse,
+    spawnSync: refuse,
+  };
+});
 vi.stubGlobal('fetch', () => {
-  throw new Error('network is forbidden in the unit lane')
-})
+  throw new Error('network is forbidden in the unit lane');
+});
 
-import * as root from '../../../src/index.js'
-import { must } from '../../helpers/must.js'
+import * as root from '../../../src/index.js';
+import { must } from '../../helpers/must.js';
 
-const ERRORS_GROUP = ['ERROR_CODES', 'StealthCoreBrowserError', 'exitCodeFor', 'recording'] as const
+const ERRORS_GROUP = [
+  'ERROR_CODES',
+  'StealthCoreBrowserError',
+  'exitCodeFor',
+  'recording',
+] as const;
 
 const ROOT_EXPORTS = [
   'capture',
@@ -45,7 +58,7 @@ const ROOT_EXPORTS = [
   'parsers',
   'shutdownChrome',
   'storage',
-]
+];
 
 const MEMBERS: Record<string, string[]> = {
   fingerprint: [
@@ -61,7 +74,16 @@ const MEMBERS: Record<string, string[]> = {
     'listProfiles',
     'resolveProfile',
   ],
-  endpoint: ['DEFAULT_HOST', 'DEFAULT_PORT', 'allowedHosts', 'assertSameEndpoint', 'configureEndpointPolicy', 'isLoopbackHost', 'portOf', 'resolveEndpoint'],
+  endpoint: [
+    'DEFAULT_HOST',
+    'DEFAULT_PORT',
+    'allowedHosts',
+    'assertSameEndpoint',
+    'configureEndpointPolicy',
+    'isLoopbackHost',
+    'portOf',
+    'resolveEndpoint',
+  ],
   cdp: [
     'CdpClient',
     'CdpSession',
@@ -164,38 +186,54 @@ const MEMBERS: Record<string, string[]> = {
     'runChromeReaper',
     'withIsolatedPage',
   ],
-}
+};
 
-const sorted = (o: object): string[] => Object.keys(o).sort()
+const sorted = (o: object): string[] => Object.keys(o).sort();
 
 /** Remove the prod-errors group when it is fully present; fail when only part of it is. */
 function withoutErrorsGroup(names: string[]): string[] {
-  const present = ERRORS_GROUP.filter((n) => names.includes(n))
+  const present = ERRORS_GROUP.filter((n) => names.includes(n));
   if (present.length !== 0 && present.length !== ERRORS_GROUP.length) {
-    throw new Error(`the errors group is all-or-none; present: ${present.join(', ')}`)
+    throw new Error(
+      `the errors group is all-or-none; present: ${present.join(', ')}`,
+    );
   }
-  return names.filter((n) => !(ERRORS_GROUP as readonly string[]).includes(n))
+  return names.filter((n) => !(ERRORS_GROUP as readonly string[]).includes(n));
 }
 
 describe('public API snapshot', () => {
   it('exports exactly the documented root names', () => {
-    expect(withoutErrorsGroup(sorted(root))).toEqual(ROOT_EXPORTS)
-  })
+    expect(withoutErrorsGroup(sorted(root))).toEqual(ROOT_EXPORTS);
+  });
 
-  it.each(Object.keys(MEMBERS))('the %s namespace exposes exactly its documented members', (ns) => {
-    expect(sorted(must((root as unknown as Record<string, object>)[ns]))).toEqual(MEMBERS[ns])
-  })
+  it.each(Object.keys(MEMBERS))(
+    'the %s namespace exposes exactly its documented members',
+    (ns) => {
+      expect(
+        sorted(must((root as unknown as Record<string, object>)[ns])),
+      ).toEqual(MEMBERS[ns]);
+    },
+  );
 
   it('treats the errors group as all-or-none', () => {
-    expect(() => withoutErrorsGroup(['a', 'recording'])).toThrow(/all-or-none/)
-    expect(withoutErrorsGroup(['a', ...ERRORS_GROUP])).toEqual(['a'])
-    expect(withoutErrorsGroup(['a'])).toEqual(['a'])
-  })
+    expect(() => withoutErrorsGroup(['a', 'recording'])).toThrow(/all-or-none/);
+    expect(withoutErrorsGroup(['a', ...ERRORS_GROUP])).toEqual(['a']);
+    expect(withoutErrorsGroup(['a'])).toEqual(['a']);
+  });
 
   it('exposes the recorder and its sinks in recording when the group has landed', () => {
-    const r = (root as unknown as Record<string, object | undefined>)['recording']
-    if (r === undefined) return
+    const r = (root as unknown as Record<string, object | undefined>)[
+      'recording'
+    ];
+    if (r === undefined) return;
     // the member list of recording is owned by prod-errors and grows with it: pin the stable core
-    expect(sorted(r)).toEqual(expect.arrayContaining(['MemoryRecordingSink', 'NetworkRecorder', 'StoreRecordingSink', 'redactHeaders']))
-  })
-})
+    expect(sorted(r)).toEqual(
+      expect.arrayContaining([
+        'MemoryRecordingSink',
+        'NetworkRecorder',
+        'StoreRecordingSink',
+        'redactHeaders',
+      ]),
+    );
+  });
+});
