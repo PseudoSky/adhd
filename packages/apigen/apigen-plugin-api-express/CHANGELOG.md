@@ -1,3 +1,13 @@
+## 0.2.11 (2026-12-26)
+
+### 🩹 Fixes
+
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3)). sonic-boom is not changed for installers: pino 10.3.1 still resolves sonic-boom 4.x (4.2.1); the stderr hang is fixed in `@adhd/apigen-engine-runtime` 0.3.7.
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.10 (2026-10-21)
 
 This was a version bump only for apigen-plugin-api-express to align it with other projects, there were no code changes.

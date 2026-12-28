@@ -1,6 +1,19 @@
+## 2.3.21 (2026-12-27)
+
+### 🩹 Fixes
+
+- **agent-mcp:** a stderr that is never read no longer hangs the process on exit ([63a9127b6](https://github.com/PseudoSky/adhd/commit/63a9127b6))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 2.3.20 (2026-10-22)
 
 ### 🩹 Fixes
+
+- **agent-mcp:** a stdio server shuts down and exits when its client closes stdin ([482e70618](https://github.com/PseudoSky/adhd/commit/482e70618))
+- **agent-mcp:** a closed log pipe no longer spins the process: the bundle ships sonic-boom 5.0.2 and sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
 
 - **nx-test:** pre-push runs tier S only; tier P/H/X specs live in the e2e lane ([71039a60](https://github.com/PseudoSky/adhd/commit/71039a60))
 

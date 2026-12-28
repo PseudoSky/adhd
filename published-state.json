@@ -48,10 +48,10 @@
     "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
   },
   "@adhd/agent-mcp": {
-    "version": "2.3.19",
-    "normalizedHash": "sha256:0f3625405ab9797125bc1d0b83b5a08449f8b31905a07a13c05f24c2e7543595",
-    "publishedIntegrity": "sha512-YXsPTnoKx+aw9/AxkGrdjYPdOM/arId1TaDcZGz5ld1N1gZEet4cttFM9QRDO1aVhVFoK4yNgIFJAgRdFX79wA==",
-    "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
+    "version": "2.3.21",
+    "normalizedHash": "sha256:c1e8912fbd77730452d6448bb0d1841d44e54f90d35f76721aea56cf12afbf4a",
+    "publishedIntegrity": "sha512-p2i3vjte2YyhnVOdQY6VjqcD/IeF7CQRWwlgufAKOAhJUFpufDrVYtFbVKlcdQS40lNxS+Htm87djEU6AP7OFA==",
+    "publishedFromRef": "52dccd5ab6f16de3c17d7ffb46afd3d128fc9811"
   },
   "@adhd/agent-plugin-budget": {
     "version": "0.2.11",
@@ -114,10 +114,10 @@
     "publishedFromRef": "a1a6ba024c5526b930f97c5420e920639d14e110"
   },
   "@adhd/apigen-cli": {
-    "version": "0.2.14",
-    "normalizedHash": "sha256:d454d5688455fdec07834fee1ef6b6b2cad3f8cd4efe127f73348a389a657b3f",
-    "publishedIntegrity": "sha512-dgV45+mHjmXytHvKMwqI8zDempbPrr1NGptDEh6zUKWlKKZ48cfujXByOtrXNIqC7Qfv+Ue3/m3D9YI2glMdWQ==",
-    "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
+    "version": "0.2.15",
+    "normalizedHash": "sha256:e8de0e603b4d7ae4415d9cdb9c5e804e03af9918c7537a951d9483025824afcc",
+    "publishedIntegrity": "sha512-nb5QLpl87pzyS6+4PF/xiWfnNd79WeVDSFIvqWA4IttvV+ie08yICQt+zKGMJ9EnLdFYrX34ENxElONZSOnyWw==",
+    "publishedFromRef": "389a4e2ee280dacf94fff6ca2a9995a2c38db945"
   },
   "@adhd/apigen-codegen-openapi": {
     "version": "0.2.7",
@@ -150,10 +150,10 @@
     "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
   },
   "@adhd/apigen-engine-runtime": {
-    "version": "0.3.6",
-    "normalizedHash": "sha256:0696c5d987115c742f94d64bc5a7dd4be3e5be29f903522636b6c948a2101738",
-    "publishedIntegrity": "sha512-ycXYpITGv9TqScqp2waLJz88YipzoLduyoNar40DPUR6tktPw0yysABNl9Fx5E2xsC2M2LgWFdAgiDCpy4AOEw==",
-    "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
+    "version": "0.3.7",
+    "normalizedHash": "sha256:567079e3888696608bcec56d4dd228eb4bf8131bfffb9b2efdfe85dde9028a94",
+    "publishedIntegrity": "sha512-pg4DoLBgVPcbPKJEFVnWi+VTzTrYS/tOhsHMA2KQpAyU6hYgZNWp+GYBlfA5tKSrtQR7ptc5OdWQU1y0oikVyA==",
+    "publishedFromRef": "389a4e2ee280dacf94fff6ca2a9995a2c38db945"
   },
   "@adhd/apigen-generator-nx": {
     "version": "0.1.8",
@@ -162,16 +162,16 @@
     "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
   },
   "@adhd/apigen-plugin-api-express": {
-    "version": "0.2.10",
-    "normalizedHash": "sha256:526c0b4f076028e58cca72fb776b99bb9ed88507401209009940a4a3f3cfeab2",
-    "publishedIntegrity": "sha512-3/SZMGHUCcPgsfi2DdKagmfGdlsXofSU/w2VouJMQFDJ7MPuTcS435PLWHihn/5WCRl+QRu8QDWhGS3Ow9DxdQ==",
-    "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
+    "version": "0.2.11",
+    "normalizedHash": "sha256:1cc3ece2a4117f085133b3e83849e08e800571e096eb055d93963130b9fb6653",
+    "publishedIntegrity": "sha512-IruaIrViajvZTBz8wSWFEy2G2rCZX2QXGs/sTShCuJSPDzYxcfW2rjFUIYrUiKemEFnFHQ6P/W0dWPzhewyEHw==",
+    "publishedFromRef": "389a4e2ee280dacf94fff6ca2a9995a2c38db945"
   },
   "@adhd/apigen-plugin-api-fastify": {
-    "version": "0.2.10",
-    "normalizedHash": "sha256:fda6edd993f085c7c57362e951987ce6d17c3c3c56ebee433f7c1addfa56c1c6",
-    "publishedIntegrity": "sha512-JtDxUjUQcFfMBHmaxX5d8H1/GgLxYHnHoBpIV/UfSvW5U0g75XBTqsc+lCqnvz5uK8paG7ZlxI63CtrfwL7Agg==",
-    "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
+    "version": "0.2.11",
+    "normalizedHash": "sha256:93b2232fc9de13e2f1ab78b2f86efb681e94b7d334e376a948728385118a6970",
+    "publishedIntegrity": "sha512-ItwLMlOkrtdQf0l1TFR4OsYRrL6A4KZL6qcACWH9gvjjk10Ki2zH6CEs+gHYWljgEvPE0jBGOK0ovoRbRnENiA==",
+    "publishedFromRef": "389a4e2ee280dacf94fff6ca2a9995a2c38db945"
   },
   "@adhd/apigen-plugin-batch": {
     "version": "0.2.7",
@@ -180,10 +180,10 @@
     "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
   },
   "@adhd/apigen-plugin-cli-output": {
-    "version": "0.2.11",
-    "normalizedHash": "sha256:87cc7485770e16f1be11388fbc8bd06529f74e401a2aa7d6cb0806075fc4ef80",
-    "publishedIntegrity": "sha512-pAgc8iU63GK+grnjg78czC6EQWtxNb/dU9R93j90C86sb3/VNWVFjS6LpaTaBYVg9+Jmd26nyUU835Vb0Mo6Sw==",
-    "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
+    "version": "0.2.12",
+    "normalizedHash": "sha256:4403a3cd10bfa6816751b7cb26324bf1200350c0a9eba944fd00835281de6b5c",
+    "publishedIntegrity": "sha512-mneCxltlpSWyh/ud+MVR1jWSrgXW5rouumwVgt2PnbNA8shnD5seMhWSRX6G1IhqO0qns38DMp5xMdPJrMKBow==",
+    "publishedFromRef": "389a4e2ee280dacf94fff6ca2a9995a2c38db945"
   },
   "@adhd/apigen-plugin-health": {
     "version": "0.2.7",
@@ -210,16 +210,16 @@
     "publishedFromRef": "a1a6ba024c5526b930f97c5420e920639d14e110"
   },
   "@adhd/apigen-plugin-logger": {
-    "version": "0.2.3",
-    "normalizedHash": "sha256:f518b003aaaf5bc3db43196765c915ebe0fd5f622e49eb5c464f45f2b87ae828",
-    "publishedIntegrity": "sha512-9VOKmq2UPDmozyp4TcdTcSgDGj3KnXOYbLWyzAJ7KUq1Td0F7rPbfFRADu0o/Z2uRSYJlZxyIvAVIvH5kXX63w==",
-    "publishedFromRef": "a1a6ba024c5526b930f97c5420e920639d14e110"
+    "version": "0.2.4",
+    "normalizedHash": "sha256:b6d35a7d4398a7010fdfb51a61b801e35d126ce1573f7efc8d4a8357e8dac2a8",
+    "publishedIntegrity": "sha512-6iP5K2m1coQLO5YeMn7hhNLktkMuFq1xsboz3aBCQ2Qyh8VLtqBu5EK3W7hPFmMtDTsnSKK3rYXlhM9FUw9+Xg==",
+    "publishedFromRef": "52dccd5ab6f16de3c17d7ffb46afd3d128fc9811"
   },
   "@adhd/apigen-plugin-mcp": {
-    "version": "0.3.6",
-    "normalizedHash": "sha256:6496019c894b9ccfd7b1dd89093193a2814a72af7f953c12b2a056d94732de52",
-    "publishedIntegrity": "sha512-jYBIkb3wvxHvQg76l0cckq/XZTKhgGE/lkyF0Gv4/gzitL6+1Um7C/vSzjku/BbfLRzQHfwX0OXHkL2mjPhufw==",
-    "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
+    "version": "0.3.8",
+    "normalizedHash": "sha256:b09e38f2fc17fafd0c1c5e710fc5a095e7cf12fe9bf5a20e7c4b65aa30b28326",
+    "publishedIntegrity": "sha512-UluVNP3qGi/6mjGIG3D0DAP2tUNKI3zsAKu2woRa/+mGC7EyQolAX2HZV9t9Y8dwYmef6heXA3mi+TGK02tyzQ==",
+    "publishedFromRef": "52dccd5ab6f16de3c17d7ffb46afd3d128fc9811"
   },
   "@adhd/apigen-plugin-openapi": {
     "version": "0.2.7",
@@ -264,10 +264,10 @@
     "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
   },
   "@adhd/backlog": {
-    "version": "1.0.19",
-    "normalizedHash": "sha256:ff128dec2c72f0f6adbea5b28d9877eed5b1c7475e0de429de0223b01696d35a",
-    "publishedIntegrity": "sha512-OtuaglNf9rIg4T06jg1qlbRy5WPz7pkgYrSRYroQIlmgRDdjXm8tlZJXsVQMrm1D7iBG/TtFmTQdJDZLIWaTMQ==",
-    "publishedFromRef": "7506cba1290abd2867bd1ca03122a36dc888c758"
+    "version": "1.0.21",
+    "normalizedHash": "sha256:efbbd93491c9ae33aed83452c6f6bc1d418739d18557d2c6e92b33fab38e1f29",
+    "publishedIntegrity": "sha512-OAQlU0HgCZxqL00VAOu6/7SdZMDK16ozUzg/E3NCOB897xTC8nMJLJzYqusZT8t1PJGJs9MkOQRddzJF+vt0uQ==",
+    "publishedFromRef": "52dccd5ab6f16de3c17d7ffb46afd3d128fc9811"
   },
   "@adhd/data-base-transforms": {
     "version": "2.3.4",
