@@ -1,3 +1,13 @@
+## 0.2.16 (2026-12-27)
+
+### 🩹 Fixes
+
+- **use:** `--use <package>` of a built plugin package no longer crashes with "Cannot read properties of undefined (reading 'layer')". `import()` of a CommonJS module puts its exports object on `default`, so the loader now looks inside it for the plugin.
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.15 (2026-12-26)
 
 ### 🩹 Fixes
