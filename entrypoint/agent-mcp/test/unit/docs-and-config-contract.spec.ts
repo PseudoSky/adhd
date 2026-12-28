@@ -42,7 +42,7 @@ let fixtureCatalogDb: string | undefined;
 
 function seedFixtureCatalog(): string {
   const seed = JSON.parse(
-    read(resolve(here, '..', 'fixtures', 'catalog-shell-config.seed.json'))
+    read(resolve(here, '..', 'fixtures', 'catalog-shell-config.seed.json')),
   ) as {
     agents: Array<{
       name: string;
@@ -54,18 +54,16 @@ function seedFixtureCatalog(): string {
     repoRoot,
     'tmp',
     'agent-mcp',
-    `docs-contract-fixture-${process.pid}`
+    `docs-contract-fixture-${process.pid}`,
   );
   mkdirSync(dir, { recursive: true });
   const dbPath = resolve(dir, 'catalog.db');
   const db = new Database(dbPath);
   try {
     db.exec(
-      'CREATE TABLE agents (name TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL)'
+      'CREATE TABLE agents (name TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL)',
     );
-    const insert = db.prepare(
-      'INSERT INTO agents (name, data) VALUES (?, ?)'
-    );
+    const insert = db.prepare('INSERT INTO agents (name, data) VALUES (?, ?)');
     for (const agent of seed.agents) {
       for (const srv of Object.values(agent.mcpServers ?? {})) {
         const cfg = srv?.env?.['MCP_SHELL_SEC_CONFIG_FILE'];
@@ -75,7 +73,10 @@ function seedFixtureCatalog(): string {
       }
       insert.run(
         agent.name,
-        JSON.stringify({ name: agent.name, mcpServers: agent.mcpServers ?? {} })
+        JSON.stringify({
+          name: agent.name,
+          mcpServers: agent.mcpServers ?? {},
+        }),
       );
     }
   } finally {
@@ -94,7 +95,6 @@ afterAll(() => {
   }
 });
 
-
 describe('cecf2a94 — architecture-and-security.md provider claims', () => {
   const doc = read(resolve(pkgRoot, 'docs', 'architecture-and-security.md'));
 
@@ -107,7 +107,9 @@ describe('cecf2a94 — architecture-and-security.md provider claims', () => {
 
   it('AC2: the Provider-Specific Differences table has three columns (no DeepSeek/Gemini columns)', () => {
     expect(doc).not.toMatch(/\|\s*DeepSeek\s*\|\s*Gemini\s*\|/);
-    expect(doc).toMatch(/\|\s*Aspect\s*\|\s*Anthropic\s*\|\s*OpenAI[^|]*\|\s*claudecli\s*\|/);
+    expect(doc).toMatch(
+      /\|\s*Aspect\s*\|\s*Anthropic\s*\|\s*OpenAI[^|]*\|\s*claudecli\s*\|/,
+    );
   });
 
   it('AC3: the doc explicitly states there is no deepseek/gemini provider type (deepseek via env.base_url)', () => {
@@ -150,7 +152,11 @@ describe('d58c1155 — env-gated live tests carry a named-owner approval', () =>
   });
 
   it('AC3: each gated test header names the approval and references AGENTS.md §7', () => {
-    for (const f of ['live-budget.e2e.ts', 'live-dag.e2e.ts', 'live-oauth.e2e.ts']) {
+    for (const f of [
+      'live-budget.e2e.ts',
+      'live-dag.e2e.ts',
+      'live-oauth.e2e.ts',
+    ]) {
       const src = read(resolve(pkgRoot, 'test', 'e2e', 'integration', f));
       expect(src, `${f} must name the approval owner`).toContain(OWNER);
       expect(src, `${f} must reference AGENTS.md`).toMatch(/AGENTS\.md/);
@@ -174,7 +180,18 @@ describe('f141baad — mcp-shell security-config path is real', () => {
       if (!existsSync(dbPath)) continue;
       const db = new Database(dbPath, { readonly: true, fileMustExist: true });
       try {
-        const rows = db.prepare('SELECT name, data FROM agents').all() as Array<{ name: string; data: string }>;
+        // A machine-global file that was opened but never migrated has no catalog to check.
+        if (
+          !db
+            .prepare(
+              "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents'",
+            )
+            .get()
+        )
+          continue;
+        const rows = db
+          .prepare('SELECT name, data FROM agents')
+          .all() as Array<{ name: string; data: string }>;
         for (const row of rows) {
           const parsed = JSON.parse(row.data) as {
             mcpServers?: Record<string, { env?: Record<string, string> }>;
@@ -183,7 +200,10 @@ describe('f141baad — mcp-shell security-config path is real', () => {
             const cfg = srv?.env?.['MCP_SHELL_SEC_CONFIG_FILE'];
             if (!cfg) continue;
             checked += 1;
-            expect(existsSync(cfg), `${row.name} shell config ${cfg} must exist`).toBe(true);
+            expect(
+              existsSync(cfg),
+              `${row.name} shell config ${cfg} must exist`,
+            ).toBe(true);
             // Must be the per-repo mcp-shell policy, NOT the bogus scripts/ path. The
             // catalog is machine-global and may name the main checkout, so compare the
             // canonical relative suffix rather than an absolute path.
@@ -205,7 +225,9 @@ describe('f141baad — mcp-shell security-config path is real', () => {
 
 describe('NAT-TOOL-4 — the authored mcp-shell fallback is permanently removed', () => {
   it('AC4: the retired fallback server file is gone', () => {
-    expect(existsSync(resolve(repoRoot, 'tools', 'mcp-shell', 'server.mjs'))).toBe(false);
+    expect(
+      existsSync(resolve(repoRoot, 'tools', 'mcp-shell', 'server.mjs')),
+    ).toBe(false);
   });
 
   it('AC4: no runtime source references the retired server or its env override', () => {
@@ -216,12 +238,14 @@ describe('NAT-TOOL-4 — the authored mcp-shell fallback is permanently removed'
       ['src', 'srt-policy.ts'],
     ]) {
       const src = read(resolve(pkgRoot, ...rel));
-      expect(src, `${rel.join('/')} must not reference the retired server`).not.toContain(
-        'mcp-shell/server.mjs'
-      );
-      expect(src, `${rel.join('/')} must not reference the retired env var`).not.toContain(
-        'ADHD_AGENT_SHELL_MCP_PATH'
-      );
+      expect(
+        src,
+        `${rel.join('/')} must not reference the retired server`,
+      ).not.toContain('mcp-shell/server.mjs');
+      expect(
+        src,
+        `${rel.join('/')} must not reference the retired env var`,
+      ).not.toContain('ADHD_AGENT_SHELL_MCP_PATH');
     }
   });
 });
@@ -234,8 +258,12 @@ describe('c00ad483 — provider-call-audit.md cites real source paths', () => {
   });
 
   it('AC2: the orchestrator + provider citations point at the real monorepo homes', () => {
-    expect(doc).toContain('packages/agent/agent-engine-orchestrator/src/engine/orchestrator.ts');
-    expect(doc).toContain('packages/agent/agent-engine-orchestrator/src/providers/openai.ts');
+    expect(doc).toContain(
+      'packages/agent/agent-engine-orchestrator/src/engine/orchestrator.ts',
+    );
+    expect(doc).toContain(
+      'packages/agent/agent-engine-orchestrator/src/providers/openai.ts',
+    );
   });
 });
 
@@ -250,14 +278,21 @@ describe('d965f490 — project.json dist-manifest comment cites a real test file
   it('AC2: the named file actually exists in dispatch-cli', () => {
     expect(
       existsSync(
-        resolve(repoRoot, 'entrypoint', 'dispatch-cli', 'test', 'e2e', 'agents-import.e2e.ts')
-      )
+        resolve(
+          repoRoot,
+          'entrypoint',
+          'dispatch-cli',
+          'test',
+          'e2e',
+          'agents-import.e2e.ts',
+        ),
+      ),
     ).toBe(true);
   });
 
   it('AC3: dispatch-cli project.json no longer cites the non-existent agent-mcp-registry.e2e.ts', () => {
     const dispatchProjectJson = read(
-      resolve(repoRoot, 'entrypoint', 'dispatch-cli', 'project.json')
+      resolve(repoRoot, 'entrypoint', 'dispatch-cli', 'project.json'),
     );
     expect(dispatchProjectJson).not.toContain('agent-mcp-registry.e2e');
     expect(dispatchProjectJson).toContain('helpers/agent-mcp-registry.ts');
@@ -284,7 +319,9 @@ function discoverCatalogDbs(): string[] {
   const home = process.env['HOME'];
   if (home) {
     found.add(resolve(home, '.adhd', 'agent-mcp', 'agents.db'));
-    found.add(resolve(home, '.adhd', 'agent-mcp', 'production', 'data', 'agents.db'));
+    found.add(
+      resolve(home, '.adhd', 'agent-mcp', 'production', 'data', 'agents.db'),
+    );
   }
   // Repo-owned seeded fixture catalog — always present, so AC2 is never vacuous.
   if (fixtureCatalogDb) found.add(fixtureCatalogDb);

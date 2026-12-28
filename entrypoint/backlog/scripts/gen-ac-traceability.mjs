@@ -38,19 +38,44 @@
  * longer exists, or the generated body differs from the committed artifact (drift).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
 const PKG_ROOT = join(REPO_ROOT, 'entrypoint', 'backlog');
-const STRATEGY = join(REPO_ROOT, 'docs', 'plan', 'backlog-consolidation', 'QA-STRATEGY.md');
-const OUT = join(REPO_ROOT, 'docs', 'plan', 'backlog-consolidation', 'ac-traceability.json');
+const STRATEGY = join(
+  REPO_ROOT,
+  'docs',
+  'plan',
+  'backlog-consolidation',
+  'QA-STRATEGY.md',
+);
+const OUT = join(
+  REPO_ROOT,
+  'docs',
+  'plan',
+  'backlog-consolidation',
+  'ac-traceability.json',
+);
 const EXPECTED_AC_COUNT = 107;
 
 /** The 12 spec ids, in order. */
-const SPEC_IDS = ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08', 'S09', 'S10', 'S11', 'S12'];
+const SPEC_IDS = [
+  'S01',
+  'S02',
+  'S03',
+  'S04',
+  'S05',
+  'S06',
+  'S07',
+  'S08',
+  'S09',
+  'S10',
+  'S11',
+  'S12',
+];
 
 /** Markers in a row's status/candidate column that mean "no shipped surface". */
 const ABSENT_MARKERS = [
@@ -66,30 +91,32 @@ const ABSENT_MARKERS = [
 
 function gitHead() {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    }).trim();
   } catch {
     return '<unknown>';
   }
 }
 
-/** Count case-insensitive fixed-string matches of `token` under entrypoint/backlog/src. */
-function rgCount(token) {
+/**
+ * Count fixed-string matches of `token` under entrypoint/backlog/src. Counted in process: the committed
+ * artifact records these numbers, so they must not depend on a search binary the machine may lack.
+ */
+function srcCount(token) {
   if (!token) return null;
-  try {
-    const out = execFileSync(
-      'rg',
-      ['-F', '--count-matches', '--no-messages', token, join(PKG_ROOT, 'src')],
-      { cwd: REPO_ROOT, encoding: 'utf8' }
-    );
-    const total = out
-      .split('\n')
-      .filter(Boolean)
-      .reduce((n, line) => n + Number(line.split(':').pop() ?? 0), 0);
-    return total;
-  } catch (err) {
-    if (err && err.status === 1) return 0; // rg: no matches
-    return null; // rg missing / other error — never fabricate
+  let total = 0;
+  for (const entry of readdirSync(join(PKG_ROOT, 'src'), {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isFile() || entry.name.startsWith('.')) continue;
+    total +=
+      readFileSync(join(entry.parentPath, entry.name), 'utf8').split(token)
+        .length - 1;
   }
+  return total;
 }
 
 /**
@@ -155,7 +182,8 @@ function parseAcRows(md) {
 }
 
 function classify(row) {
-  const candidate = resolveCandidate(row.statusCell) ?? resolveCandidate(row.claim);
+  const candidate =
+    resolveCandidate(row.statusCell) ?? resolveCandidate(row.claim);
   const hay = `${row.statusCell} ${row.claim}`.toLowerCase();
   const absent = ABSENT_MARKERS.some((mk) => hay.includes(mk.toLowerCase()));
   if (candidate) {
@@ -173,7 +201,7 @@ function classify(row) {
   if (absent) {
     // Extract a short backticked token from the row to cross-check with a real rg.
     const tok = (row.claim.match(/`([a-zA-Z0-9_.:\- ]{2,40})`/) ?? [])[1];
-    const n = rgCount(tok);
+    const n = srcCount(tok);
     return {
       binding: 'unreachable',
       reason: row.statusCell,
@@ -200,7 +228,7 @@ function build() {
   if (rows.length !== EXPECTED_AC_COUNT) {
     throw new Error(
       `AC count drift: parsed ${rows.length}, expected ${EXPECTED_AC_COUNT}. ` +
-        `Either QA-STRATEGY.md §3 changed (update this generator) or the parser failed.`
+        `Either QA-STRATEGY.md §3 changed (update this generator) or the parser failed.`,
     );
   }
   const bindings = rows.map((row) => {
@@ -243,7 +271,8 @@ function build() {
     schema: 1,
     generated_from: gitHead(),
     generated_by: 'entrypoint/backlog/scripts/gen-ac-traceability.mjs',
-    source: 'docs/plan/backlog-consolidation/QA-STRATEGY.md §3 (107 measured AC bullets, SPEC-SET.md S01–S12)',
+    source:
+      'docs/plan/backlog-consolidation/QA-STRATEGY.md §3 (107 measured AC bullets, SPEC-SET.md S01–S12)',
     counts,
     per_spec: perSpec,
     bindings,
@@ -257,7 +286,9 @@ function main() {
 
   if (check) {
     if (!existsSync(OUT)) {
-      console.error(`[ac-traceability] MISSING ${OUT} — run without --check to generate`);
+      console.error(
+        `[ac-traceability] MISSING ${OUT} — run without --check to generate`,
+      );
       process.exit(1);
     }
     const committed = readFileSync(OUT, 'utf8');
@@ -265,14 +296,20 @@ function main() {
     // commit does not spuriously fail a `--check` on an otherwise-identical body.
     const norm = (s) => s.replace(/"generated_from": "[^"]*",\n/, '');
     if (norm(committed) !== norm(json)) {
-      console.error('[ac-traceability] DRIFT: committed artifact differs from generated body');
+      console.error(
+        '[ac-traceability] DRIFT: committed artifact differs from generated body',
+      );
       process.exit(1);
     }
     const missing = artifact.bindings
-      .filter((b) => b.status === 'bound' && !existsSync(join(PKG_ROOT, b.test)))
+      .filter(
+        (b) => b.status === 'bound' && !existsSync(join(PKG_ROOT, b.test)),
+      )
       .map((b) => `${b.spec}/${b.ac} -> ${b.test}`);
     if (missing.length) {
-      console.error(`[ac-traceability] bound test missing:\n  ${missing.join('\n  ')}`);
+      console.error(
+        `[ac-traceability] bound test missing:\n  ${missing.join('\n  ')}`,
+      );
       process.exit(1);
     }
   } else {
@@ -281,7 +318,7 @@ function main() {
   const c = artifact.counts;
   console.log(
     `[ac-traceability] total=${c.total} bound=${c.bound} unreachable=${c.unreachable} ` +
-      `unbound=${c.unbound} proven=${c.proven}`
+      `unbound=${c.unbound} proven=${c.proven}`,
   );
 }
 
