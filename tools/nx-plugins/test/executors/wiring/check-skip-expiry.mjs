@@ -42,7 +42,8 @@ const { cleanGitEnv } = require('../../../lib/git-env.js');
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../../../../..');
 export const BASELINE_PATH = join(HERE, 'skip-expiry.baseline.json');
-const SKIP_DIRS = /(^|\/)(node_modules|dist|\.worktrees|\.claude|\.nx|\.git)(\/|$)/;
+const SKIP_DIRS =
+  /(^|\/)(node_modules|dist|\.worktrees|\.claude|\.nx|\.git)(\/|$)/;
 const TEST_GLOB = '**/*.{spec,test,e2e}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}';
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -55,7 +56,9 @@ function regexAllowed(out) {
   if (end === 0) return true;
   if (/[(,=:[!&|?{};+\-*%<>~^]/.test(out[end - 1])) return true;
   // Eight characters cover the longest keyword (six) plus the boundary character before it.
-  return /\b(?:return|typeof|case|in|of|void|delete|throw|yield|await)$/.test(out.slice(Math.max(0, end - 8), end));
+  return /\b(?:return|typeof|case|in|of|void|delete|throw|yield|await)$/.test(
+    out.slice(Math.max(0, end - 8), end),
+  );
 }
 
 /** Index just past the regex literal (and its flags) starting at `i`, or `i` when no closing `/` is on the line. */
@@ -64,7 +67,10 @@ function regexEnd(src, i) {
   let inClass = false;
   while (j < src.length && src[j] !== '\n') {
     const ch = src[j];
-    if (ch === '\\') { j += 2; continue; }
+    if (ch === '\\') {
+      j += 2;
+      continue;
+    }
     if (ch === '[') inClass = true;
     else if (ch === ']') inClass = false;
     else if (ch === '/' && !inClass) {
@@ -87,24 +93,49 @@ export function blank(src) {
     const c = src[i];
     const d = src[i + 1];
     if (c === '/' && d === '/') {
-      while (i < n && src[i] !== '\n') { out += ' '; i++; }
+      while (i < n && src[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
     } else if (c === '/' && d === '*') {
-      out += '  '; i += 2;
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { out += keep(src[i]); i++; }
-      if (i < n) { out += '  '; i += 2; }
+      out += '  ';
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
+        out += keep(src[i]);
+        i++;
+      }
+      if (i < n) {
+        out += '  ';
+        i += 2;
+      }
     } else if (c === '/' && regexAllowed(out) && regexEnd(src, i) > i) {
       const end = regexEnd(src, i);
-      while (i < end) { out += ' '; i++; }
+      while (i < end) {
+        out += ' ';
+        i++;
+      }
     } else if (c === '"' || c === "'" || c === '`') {
       const q = c;
-      out += ' '; i++;
+      out += ' ';
+      i++;
       while (i < n && src[i] !== q) {
-        if (src[i] === '\\' && i + 1 < n) { out += ' ' + keep(src[i + 1]); i += 2; continue; }
+        if (src[i] === '\\' && i + 1 < n) {
+          out += ' ' + keep(src[i + 1]);
+          i += 2;
+          continue;
+        }
         if (q !== '`' && src[i] === '\n') break; // an unterminated ordinary string ends at the line
-        out += keep(src[i]); i++;
+        out += keep(src[i]);
+        i++;
       }
-      if (i < n && src[i] === q) { out += ' '; i++; }
-    } else { out += c; i++; }
+      if (i < n && src[i] === q) {
+        out += ' ';
+        i++;
+      }
+    } else {
+      out += c;
+      i++;
+    }
   }
   return out;
 }
@@ -121,7 +152,8 @@ function closeParen(code, open) {
 
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 
-const CALL_SKIP = /\b(?:(?:it|test|describe)\.(?:skip|skipIf)|x(?:it|test|describe)|(?:t|ctx|context)\.skip)\s*\(/g;
+const CALL_SKIP =
+  /\b(?:(?:it|test|describe)\.(?:skip|skipIf)|x(?:it|test|describe)|(?:t|ctx|context)\.skip)\s*\(/g;
 const CALL_TODO = /\b(?:it|test|describe)\.todo\s*\(/g;
 const TEST_CALL = /\b(?:it|test|describe)\s*\(/g;
 const OPTION = /\b(skip|todo)\s*:/g;
@@ -132,7 +164,10 @@ const VALUED = /^\s*(?!false\b)[^\s,}]/;
 export function findMarkers(src) {
   const code = blank(src);
   const found = new Map();
-  const add = (kind, index) => { const line = lineOf(code, index); found.set(`${kind}:${line}`, { kind, line }); };
+  const add = (kind, index) => {
+    const line = lineOf(code, index);
+    found.set(`${kind}:${line}`, { kind, line });
+  };
   for (const m of code.matchAll(CALL_SKIP)) add('skip', m.index);
   for (const m of code.matchAll(CALL_TODO)) add('todo', m.index);
   for (const m of code.matchAll(TEST_CALL)) {
@@ -152,11 +187,14 @@ export function findMarkers(src) {
 export function isStubSpec(src, markers) {
   if (!markers.some((m) => m.kind === 'todo')) return false;
   const code = blank(src).replace(CALL_TODO, ' ').replace(CALL_SKIP, ' ');
-  return !/\b(?:it|test)(?:\.(?:each|concurrent|sequential|fails))?\s*\(/.test(code);
+  return !/\b(?:it|test)(?:\.(?:each|concurrent|sequential|fails))?\s*\(/.test(
+    code,
+  );
 }
 
 const ANNOTATION = /\b([0-9a-f]{8})\b[^\n]*?\buntil\s+(\d{4}-\d{2}-\d{2})\b/i;
-const PRAGMA = /skip-expiry:\s*([0-9a-f]{8})\b[^\n]*?\buntil\s+(\d{4}-\d{2}-\d{2})\b/i;
+const PRAGMA =
+  /skip-expiry:\s*([0-9a-f]{8})\b[^\n]*?\buntil\s+(\d{4}-\d{2}-\d{2})\b/i;
 
 /** The tracking item and date a text names, or null when it names both in no order this check reads. */
 export function parseAnnotation(text, pattern = ANNOTATION) {
@@ -177,14 +215,24 @@ function statementText(lines, code, marker) {
   // the nearest earlier line that opens an it/test/describe call.
   let first = marker.line;
   for (let l = marker.line; l >= Math.max(1, marker.line - 8); l--) {
-    if (/\b(?:it|test|describe)(?:\.\w+)?\s*\(/.test(codeLines[l - 1])) { first = l; break; }
+    if (/\b(?:it|test|describe)(?:\.\w+)?\s*\(/.test(codeLines[l - 1])) {
+      first = l;
+      break;
+    }
   }
   let end = first;
   let depth = 0;
   let seenOpen = false;
-  for (let l = first; l <= Math.min(codeLines.length, Math.max(marker.line, first) + 8); l++) {
+  for (
+    let l = first;
+    l <= Math.min(codeLines.length, Math.max(marker.line, first) + 8);
+    l++
+  ) {
     for (const ch of codeLines[l - 1]) {
-      if (ch === '(') { depth++; seenOpen = true; } else if (ch === ')') depth--;
+      if (ch === '(') {
+        depth++;
+        seenOpen = true;
+      } else if (ch === ')') depth--;
     }
     end = l;
     if (seenOpen && depth <= 0 && l >= marker.line) break;
@@ -203,7 +251,8 @@ export function scanSource(src, today) {
   const out = markers.map((m) => {
     const ann = parseAnnotation(statementText(lines, code, m)) ?? filePragma;
     let state = 'unannotated';
-    if (ann) state = !isRealDate(ann.date) || ann.date < today ? 'expired' : 'tracked';
+    if (ann)
+      state = !isRealDate(ann.date) || ann.date < today ? 'expired' : 'tracked';
     return { ...m, state, ...(ann ? { id: ann.id, date: ann.date } : {}) };
   });
   return { markers: out, stub: isStubSpec(src, markers) };
@@ -211,16 +260,26 @@ export function scanSource(src, today) {
 
 function gitHead(cwd) {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, env: cleanGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd,
+      env: cleanGitEnv(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
   } catch (err) {
     // A workspace that is not a repository (a fixture or scratch tree) has no HEAD: that is a null, not an error.
     if (/not a git repository/.test(String(err.stderr ?? ''))) return null;
-    console.error(`check-skip-expiry: cannot read HEAD in ${cwd}: ${err.message}`);
+    console.error(
+      `check-skip-expiry: cannot read HEAD in ${cwd}: ${err.message}`,
+    );
     return null;
   }
 }
 
-const loadBaseline = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { reviewBy: null, files: {} });
+const loadBaseline = (file) =>
+  existsSync(file)
+    ? JSON.parse(readFileSync(file, 'utf8'))
+    : { reviewBy: null, files: {} };
 const today0 = () => new Date().toISOString().slice(0, 10);
 
 /**
@@ -230,28 +289,55 @@ const today0 = () => new Date().toISOString().slice(0, 10);
 export function listTestFiles(workspaceRoot) {
   let tracked = null;
   try {
-    tracked = execFileSync('git', ['ls-files', '-z', '--cached'], { cwd: workspaceRoot, env: cleanGitEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    tracked = execFileSync('git', ['ls-files', '-z', '--cached'], {
+      cwd: workspaceRoot,
+      env: cleanGitEnv(),
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
       .split('\0')
       .filter(Boolean);
   } catch (err) {
     // not a git repository (a fixture workspace): fall back to the files on disk below
-    if (err?.status === undefined && err?.code !== 'ENOENT') console.error(`check-skip-expiry: git ls-files failed in ${workspaceRoot}: ${err.message}`);
+    if (err?.status === undefined && err?.code !== 'ENOENT')
+      console.error(
+        `check-skip-expiry: git ls-files failed in ${workspaceRoot}: ${err.message}`,
+      );
   }
-  const isTest = (p) => /\.(?:spec|test|e2e)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/.test(p);
+  const isTest = (p) =>
+    /\.(?:spec|test|e2e)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/.test(p);
   const paths = tracked
     ? tracked.filter((p) => isTest(p) && existsSync(join(workspaceRoot, p)))
-    : globSync(TEST_GLOB, { cwd: workspaceRoot, exclude: (p) => SKIP_DIRS.test(String(p?.name ?? p).replaceAll('\\', '/')) });
-  return paths.map((p) => p.replaceAll('\\', '/')).filter((p) => !SKIP_DIRS.test(p)).sort();
+    : globSync(TEST_GLOB, {
+        cwd: workspaceRoot,
+        exclude: (p) =>
+          SKIP_DIRS.test(String(p?.name ?? p).replaceAll('\\', '/')),
+      });
+  return paths
+    .map((p) => p.replaceAll('\\', '/'))
+    .filter((p) => !SKIP_DIRS.test(p))
+    .sort();
 }
 
 /**
  * Scan `workspaceRoot` and judge it against `baseline`. Returns { violations, legacy, report } where `legacy`
  * is the per-file unannotated count a `--write-baseline` run records.
  */
-export function collectSkipExpiry(workspaceRoot, { baseline = loadBaseline(BASELINE_PATH), today = today0() } = {}) {
+export function collectSkipExpiry(
+  workspaceRoot,
+  { baseline = loadBaseline(BASELINE_PATH), today = today0() } = {},
+) {
   const violations = [];
   const add = (rule, detail) => violations.push({ rule, detail });
-  const counts = { skipMarkers: 0, todoMarkers: 0, stubSpecFiles: 0, tracked: 0, unannotated: 0, expired: 0 };
+  const counts = {
+    skipMarkers: 0,
+    todoMarkers: 0,
+    stubSpecFiles: 0,
+    tracked: 0,
+    unannotated: 0,
+    expired: 0,
+  };
   const legacy = {};
   const paths = listTestFiles(workspaceRoot);
   for (const rel of paths) {
@@ -271,35 +357,65 @@ export function collectSkipExpiry(workspaceRoot, { baseline = loadBaseline(BASEL
       if (m.state === 'tracked') counts.tracked++;
       if (m.state === 'expired') {
         counts.expired++;
-        add('B-expired', `${rel}:${m.line} ${m.kind} names ${m.id} until ${m.date}, which is ${isRealDate(m.date) ? `before ${today}` : 'not a calendar date'}`);
+        add(
+          'B-expired',
+          `${rel}:${m.line} ${m.kind} names ${m.id} until ${m.date}, which is ${isRealDate(m.date) ? `before ${today}` : 'not a calendar date'}`,
+        );
       }
     }
     for (const kind of ['skip', 'todo']) {
-      const bare = markers.filter((m) => m.kind === kind && m.state === 'unannotated');
+      const bare = markers.filter(
+        (m) => m.kind === kind && m.state === 'unannotated',
+      );
       if (bare.length === 0) continue;
       counts.unannotated += bare.length;
       legacy[rel] = { ...(legacy[rel] ?? {}), [kind]: bare.length };
       const allowed = baseline.files?.[rel]?.[kind] ?? 0;
       if (bare.length > allowed) {
-        add('A-unannotated', `${rel} has ${bare.length} ${kind} marker(s) with no tracking item and date, ${allowed} allowed by the baseline (lines ${bare.map((m) => m.line).join(', ')}); add "<8 hex id> until YYYY-MM-DD" to the statement or a skip-expiry pragma to the file`);
+        add(
+          'A-unannotated',
+          `${rel} has ${bare.length} ${kind} marker(s) with no tracking item and date, ${allowed} allowed by the baseline (lines ${bare.map((m) => m.line).join(', ')}); add "<8 hex id> until YYYY-MM-DD" to the statement or a skip-expiry pragma to the file`,
+        );
       }
     }
   }
   for (const [rel, kinds] of Object.entries(baseline.files ?? {})) {
     for (const [kind, allowed] of Object.entries(kinds)) {
       const actual = legacy[rel]?.[kind] ?? 0;
-      if (actual < allowed) add('C-baseline-stale', `${rel} baseline allows ${allowed} untracked ${kind} marker(s) but holds ${actual}; run with --write-baseline so the ratchet only shrinks`);
+      if (actual < allowed)
+        add(
+          'C-baseline-stale',
+          `${rel} baseline allows ${allowed} untracked ${kind} marker(s) but holds ${actual}; run with --write-baseline so the ratchet only shrinks`,
+        );
     }
   }
-  if (paths.length === 0) add('E-scan-found-nothing', `${workspaceRoot} — zero test files scanned; the walker is broken`);
-  const remaining = Object.values(legacy).reduce((s, k) => s + Object.values(k).reduce((a, b) => a + b, 0), 0);
+  if (paths.length === 0)
+    add(
+      'E-scan-found-nothing',
+      `${workspaceRoot} — zero test files scanned; the walker is broken`,
+    );
+  const remaining = Object.values(legacy).reduce(
+    (s, k) => s + Object.values(k).reduce((a, b) => a + b, 0),
+    0,
+  );
   if (baseline.reviewBy && today > baseline.reviewBy && remaining > 0) {
-    add('D-baseline-expired', `the legacy baseline was due for review by ${baseline.reviewBy} and still holds ${remaining} untracked marker(s); track or remove them`);
+    add(
+      'D-baseline-expired',
+      `the legacy baseline was due for review by ${baseline.reviewBy} and still holds ${remaining} untracked marker(s); track or remove them`,
+    );
   }
   return {
     violations,
     legacy,
-    report: { kind: 'skip-expiry-report', commit: gitHead(workspaceRoot), today, scannedFiles: paths.length, counts, legacyUntracked: remaining, baselineReviewBy: baseline.reviewBy ?? null },
+    report: {
+      kind: 'skip-expiry-report',
+      commit: gitHead(workspaceRoot),
+      today,
+      scannedFiles: paths.length,
+      counts,
+      legacyUntracked: remaining,
+      baselineReviewBy: baseline.reviewBy ?? null,
+    },
   };
 }
 
@@ -310,36 +426,74 @@ function plusDays(day, n) {
 }
 
 function main(argv) {
-  const val = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? argv[i + 1] : undefined; };
+  const val = (flag) => {
+    const i = argv.indexOf(flag);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
   const root = resolve(val('--workspace-root') ?? REPO_ROOT);
   const baselineFile = resolve(val('--baseline') ?? BASELINE_PATH);
   const today = val('--today') ?? today0();
-  if (!isRealDate(today)) { console.error(`--today ${today} is not YYYY-MM-DD`); return 65; }
+  if (!isRealDate(today)) {
+    console.error(`--today ${today} is not YYYY-MM-DD`);
+    return 65;
+  }
   let baseline;
   try {
     baseline = loadBaseline(baselineFile);
   } catch (err) {
-    console.error(`check-skip-expiry: ${baselineFile} is not readable JSON: ${err.message}`);
+    console.error(
+      `check-skip-expiry: ${baselineFile} is not readable JSON: ${err.message}`,
+    );
     return 65;
   }
   const result = collectSkipExpiry(root, { baseline, today });
   if (argv.includes('--write-baseline')) {
-    const reviewBy = val('--review-by') ?? baseline.reviewBy ?? plusDays(today, 90);
-    if (!isRealDate(reviewBy)) { console.error(`--review-by ${reviewBy} is not YYYY-MM-DD`); return 65; }
-    const next = { '//': 'Legacy skip/todo markers with no tracking item, per file. It may only shrink (rule C) and must be emptied by reviewBy (rule D). Regenerate with check-skip-expiry.mjs --write-baseline.', reviewBy, recordedAt: today, commit: result.report.commit, counts: result.report.counts, files: result.legacy };
+    const reviewBy =
+      val('--review-by') ?? baseline.reviewBy ?? plusDays(today, 90);
+    if (!isRealDate(reviewBy)) {
+      console.error(`--review-by ${reviewBy} is not YYYY-MM-DD`);
+      return 65;
+    }
+    const next = {
+      '//': 'Legacy skip/todo markers with no tracking item, per file. It may only shrink (rule C) and must be emptied by reviewBy (rule D). Regenerate with check-skip-expiry.mjs --write-baseline.',
+      reviewBy,
+      recordedAt: today,
+      commit: result.report.commit,
+      counts: result.report.counts,
+      files: result.legacy,
+    };
     writeFileSync(baselineFile, `${JSON.stringify(next, null, 2)}\n`);
-    console.log(`wrote ${relative(root, baselineFile) || baselineFile}: ${result.report.legacyUntracked} legacy marker(s) in ${Object.keys(result.legacy).length} file(s), reviewBy ${reviewBy}`);
+    console.log(
+      `wrote ${relative(root, baselineFile) || baselineFile}: ${result.report.legacyUntracked} legacy marker(s) in ${Object.keys(result.legacy).length} file(s), reviewBy ${reviewBy}`,
+    );
     return 0;
   }
   const reportFile = val('--report');
-  if (reportFile) writeFileSync(resolve(reportFile), `${JSON.stringify({ ...result.report, violations: result.violations }, null, 2)}\n`);
+  if (reportFile)
+    writeFileSync(
+      resolve(reportFile),
+      `${JSON.stringify({ ...result.report, violations: result.violations }, null, 2)}\n`,
+    );
   console.log(JSON.stringify(result.report));
   if (result.violations.length > 0) {
     console.error('✖ skip/todo expiry check FAILED (G4):');
-    for (const v of result.violations) console.error(`  [${v.rule}] ${v.detail}`);
+    for (const v of result.violations)
+      console.error(`  [${v.rule}] ${v.detail}`);
     return 1;
   }
   return 0;
 }
 
-if ((() => { try { return realpathForEntry(process.argv[1]) === realpathForEntry(fileURLToPath(import.meta.url)); } catch { return process.argv[1] === fileURLToPath(import.meta.url); } })()) process.exit(main(process.argv.slice(2)));
+if (
+  (() => {
+    try {
+      return (
+        realpathForEntry(process.argv[1]) ===
+        realpathForEntry(fileURLToPath(import.meta.url))
+      );
+    } catch {
+      return process.argv[1] === fileURLToPath(import.meta.url);
+    }
+  })()
+)
+  process.exit(main(process.argv.slice(2)));

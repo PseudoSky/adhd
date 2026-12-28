@@ -23,12 +23,15 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { readRecords, STORE_FILE_NAME } from './store.mjs';
 
-const { scratchRootPath } = createRequire(import.meta.url)('../../lib/scratch-root.js');
+const { scratchRootPath } = createRequire(import.meta.url)(
+  '../../lib/scratch-root.js',
+);
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const VITEST = join(ROOT, 'node_modules/vitest/vitest.mjs');
 const PLUGIN = join(ROOT, 'tools/vite-plugins/source-resolution.mjs');
-const HEADER = (tier) => `/**\n * guards: fixture\n * tier: ${tier}\n * cites: fixture\n */\n`;
+const HEADER = (tier) =>
+  `/**\n * guards: fixture\n * tier: ${tier}\n * cites: fixture\n */\n`;
 
 let tmp;
 before(() => {
@@ -47,14 +50,23 @@ function project(name, specs, { reporters = "reporters: ['default'], " } = {}) {
     join(dir, 'vite.config.mjs'),
     `import { defineConfig } from 'vitest/config';\nimport { nxViteTsPathsPre } from ${JSON.stringify(PLUGIN)};\nexport default defineConfig({ plugins: [nxViteTsPathsPre()], test: { name: ${JSON.stringify(name)}, include: ['*.spec.mjs'], ${reporters}} });\n`,
   );
-  for (const [file, body] of Object.entries(specs)) writeFileSync(join(dir, file), body);
+  for (const [file, body] of Object.entries(specs))
+    writeFileSync(join(dir, file), body);
   return dir;
 }
 
 function runVitest(dir, env) {
-  const r = spawnSync(process.execPath, [VITEST, 'run'], { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '', VITEST_SKIP_INSTALL_CHECKS: '1', ...env } });
+  const r = spawnSync(process.execPath, [VITEST, 'run'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', VITEST_SKIP_INSTALL_CHECKS: '1', ...env },
+  });
   // vitest colours its summary on GitHub Actions even when piped; assert on the text.
-  return { ...r, stdout: stripVTControlCharacters(r.stdout), stderr: stripVTControlCharacters(r.stderr) };
+  return {
+    ...r,
+    stdout: stripVTControlCharacters(r.stdout),
+    stderr: stripVTControlCharacters(r.stderr),
+  };
 }
 
 // The skip and todo calls are assembled so this file carries no literal skip/todo marker for the G4 scan.
@@ -66,15 +78,28 @@ const TODO_NODE = 'it.' + 'todo';
 const GREEN = `${HEADER('S')}import { it, expect } from 'vitest';\nit('passes', () => { expect(1).toBe(1); });\n`;
 
 describe('the metrics reporter under real vitest', () => {
-  it('records all four outcomes with the header tier, and leaves vitest\'s exit status and summary untouched', () => {
+  it("records all four outcomes with the header tier, and leaves vitest's exit status and summary untouched", () => {
     const dir = project('mixed', { 'a.spec.mjs': MIXED });
     const store = join(tmp, 'mixed-store');
     const r = runVitest(dir, { ADHD_TEST_TIMINGS_DIR: store });
-    assert.equal(r.status, 1, `the failing fixture test fails the run: ${r.stderr.slice(-400)}`);
-    assert.match(r.stdout + r.stderr, /Test Files\s+1 failed/, 'the default reporter still prints its summary');
+    assert.equal(
+      r.status,
+      1,
+      `the failing fixture test fails the run: ${r.stderr.slice(-400)}`,
+    );
+    assert.match(
+      r.stdout + r.stderr,
+      /Test Files\s+1 failed/,
+      'the default reporter still prints its summary',
+    );
     const { records } = readRecords(join(store, STORE_FILE_NAME));
     const tests = records.filter((x) => x.kind === 'test');
-    assert.deepEqual(tests.map((t) => [t.name, t.outcome]).sort(), [['fails', 'fail'], ['is skipped', 'skip'], ['is todo', 'todo'], ['passes', 'pass']]);
+    assert.deepEqual(tests.map((t) => [t.name, t.outcome]).sort(), [
+      ['fails', 'fail'],
+      ['is skipped', 'skip'],
+      ['is todo', 'todo'],
+      ['passes', 'pass'],
+    ]);
     for (const t of tests) {
       assert.equal(t.tier, 'P');
       assert.equal(t.tierSource, 'header');
@@ -91,29 +116,54 @@ describe('the metrics reporter under real vitest', () => {
     assert.ok(run.wallMs > 0);
   });
 
-  it('a project that sets no reporters keeps vitest\'s default output and is recorded too', () => {
-    const dir = project('no-reporters', { 'a.spec.mjs': GREEN }, { reporters: '' });
+  it("a project that sets no reporters keeps vitest's default output and is recorded too", () => {
+    const dir = project(
+      'no-reporters',
+      { 'a.spec.mjs': GREEN },
+      { reporters: '' },
+    );
     const store = join(tmp, 'noreporters-store');
     const r = runVitest(dir, { ADHD_TEST_TIMINGS_DIR: store });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout + r.stderr, /Test Files\s+1 passed/, 'the default reporter is still on');
-    assert.equal(readRecords(join(store, STORE_FILE_NAME)).records.filter((x) => x.kind === 'test').length, 1);
+    assert.match(
+      r.stdout + r.stderr,
+      /Test Files\s+1 passed/,
+      'the default reporter is still on',
+    );
+    assert.equal(
+      readRecords(join(store, STORE_FILE_NAME)).records.filter(
+        (x) => x.kind === 'test',
+      ).length,
+      1,
+    );
   });
 
   it('a green run stays green, and the warning names the store, when the store cannot be written', () => {
     const dir = project('green-unwritable', { 'a.spec.mjs': GREEN });
     writeFileSync(join(tmp, 'a-regular-file'), 'x');
-    const r = runVitest(dir, { ADHD_TEST_TIMINGS_DIR: join(tmp, 'a-regular-file', 'sub') });
-    assert.equal(r.status, 0, `${r.stdout.slice(-500)}\n${r.stderr.slice(-500)}`);
+    const r = runVitest(dir, {
+      ADHD_TEST_TIMINGS_DIR: join(tmp, 'a-regular-file', 'sub'),
+    });
+    assert.equal(
+      r.status,
+      0,
+      `${r.stdout.slice(-500)}\n${r.stderr.slice(-500)}`,
+    );
     assert.match(r.stdout + r.stderr, /test-metrics: could not write/);
   });
 
   it('writes nothing when ADHD_TEST_METRICS=0', () => {
     const dir = project('opt-out', { 'a.spec.mjs': GREEN });
     const store = join(tmp, 'optout-store');
-    const r = runVitest(dir, { ADHD_TEST_TIMINGS_DIR: store, ADHD_TEST_METRICS: '0' });
+    const r = runVitest(dir, {
+      ADHD_TEST_TIMINGS_DIR: store,
+      ADHD_TEST_METRICS: '0',
+    });
     assert.equal(r.status, 0);
-    assert.deepEqual(readRecords(join(store, STORE_FILE_NAME)), { records: [], corrupt: 0 });
+    assert.deepEqual(readRecords(join(store, STORE_FILE_NAME)), {
+      records: [],
+      corrupt: 0,
+    });
   });
 });
 
@@ -130,13 +180,42 @@ describe('the node:test reporter under real node --test', () => {
     const store = join(tmp, 'node-store');
     const r = spawnSync(
       process.execPath,
-      ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'tools/nx-plugins/test/metrics/node-test-reporter.mjs')}`, '--test-reporter-destination=stdout', spec],
-      { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, ADHD_TEST_TIMINGS_DIR: store } }, // a nested `node --test` inherits NODE_TEST_CONTEXT and would report as a child, not run as a root
+      [
+        '--test',
+        '--test-reporter=spec',
+        '--test-reporter-destination=stdout',
+        `--test-reporter=${join(ROOT, 'tools/nx-plugins/test/metrics/node-test-reporter.mjs')}`,
+        '--test-reporter-destination=stdout',
+        spec,
+      ],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          NODE_TEST_CONTEXT: undefined,
+          ADHD_TEST_TIMINGS_DIR: store,
+        },
+      }, // a nested `node --test` inherits NODE_TEST_CONTEXT and would report as a child, not run as a root
     );
     assert.equal(r.status, 1, 'the failing fixture test fails the run');
     assert.match(r.stdout, /group/, 'the spec reporter still prints');
-    const tests = readRecords(join(store, STORE_FILE_NAME)).records.filter((x) => x.kind === 'test');
-    assert.deepEqual(tests.map((t) => [t.name, t.outcome]).sort(), [['group > fails', 'fail'], ['group > is skipped', 'skip'], ['group > is todo', 'todo'], ['group > passes', 'pass']]);
-    assert.ok(tests.every((t) => t.runner === 'node-test' && t.tier === 'P' && t.tierSource === 'header'));
+    const tests = readRecords(join(store, STORE_FILE_NAME)).records.filter(
+      (x) => x.kind === 'test',
+    );
+    assert.deepEqual(tests.map((t) => [t.name, t.outcome]).sort(), [
+      ['group > fails', 'fail'],
+      ['group > is skipped', 'skip'],
+      ['group > is todo', 'todo'],
+      ['group > passes', 'pass'],
+    ]);
+    assert.ok(
+      tests.every(
+        (t) =>
+          t.runner === 'node-test' &&
+          t.tier === 'P' &&
+          t.tierSource === 'header',
+      ),
+    );
   });
 });
