@@ -1,3 +1,9 @@
+/**
+ * guards: the scaffold loses its help or version output, or reports a successful validation without running tests.
+ * tier: S
+ * cites: PseudoSky/adhd#39, scaffold CLI help, version, and unsupported-command exit status.
+ * red run: changing the unsupported-command exit status to 0 in an isolated copy failed the validation assertion (expected 2, received 0).
+ */
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/index';
 
