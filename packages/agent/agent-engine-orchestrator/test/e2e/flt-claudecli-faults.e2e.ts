@@ -64,7 +64,9 @@ const alive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 async function until(cond: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 3000; i++) {
+  // Wall-clock bound, not a turn count: 3000 event-loop turns can elapse before a child node has started.
+  const deadline = Date.now() + 4_000;
+  while (Date.now() < deadline) {
     if (cond()) return;
     await new Promise<void>((r) => setImmediate(r));
   }
