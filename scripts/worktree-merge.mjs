@@ -10,8 +10,8 @@
  *                  tracked changes; none of main's dirty paths overlap the branch's changes.
  *   2. conflicts   `git merge-tree` (read-only). On conflict: print a JSON report on stdout,
  *                  merge main INTO THE WORKTREE so the conflicts sit there for repair, exit 10.
- *   3. gate        run the pre-push test gate inside the worktree. Failure leaves main
- *                  untouched. (The push hook runs the same gate again in the main checkout;
+ *   3. gate        run the format check, then the pre-push test gate, inside the worktree.
+ *                  Failure leaves main untouched. (The push hook runs the same gate again in the main checkout;
  *                  measured, nx does not carry the first run's cache over to it.)
  *   4. merge       `git merge --no-ff` in the main checkout with a structured message.
  *   5. push        `git push origin main` — BEFORE cleanup. If it fails, cleanup is skipped.
@@ -198,7 +198,8 @@ function main() {
 function runGate(cwd, base) {
   const override = process.env.WORKTREE_MERGE_GATE;
   if (override === '') return 0;
-  const cmd = override ?? `npx nx affected --base=${base} --head=HEAD $(node .githooks/lib/pre-push-flags.mjs)`;
+  // format:check is the same command CI runs (ci.yml); it goes first so an unformatted file fails fast.
+  const cmd = override ?? `npx nx format:check --base=${base} --head=HEAD && npx nx affected --base=${base} --head=HEAD $(node .githooks/lib/pre-push-flags.mjs)`;
   say(`gate: ${cmd}`);
   const t0 = Date.now();
   const r = spawnSync('sh', ['-c', cmd], { cwd, stdio: ['ignore', 2, 2] });
