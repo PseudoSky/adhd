@@ -2,6 +2,7 @@
 
 ### 🩹 Fixes
 
+- the stdio MCP client pipes its server's stderr and forwards it, instead of inheriting it
 - **nx-test:** pre-push runs tier S only; tier P/H/X specs live in the e2e lane ([71039a60](https://github.com/PseudoSky/adhd/commit/71039a60))
 
 ### ❤️ Thank You
@@ -169,7 +170,7 @@ This was a version bump only for agent-engine-orchestrator to align it with othe
 - **agent-engine-orchestrator,agent-mcp:** surface open sessions on agent_update ([492092a2](https://github.com/PseudoSky/adhd/commit/492092a2))
 - **agent-engine-orchestrator:** bound and filter task_list/result output ([d237241f](https://github.com/PseudoSky/adhd/commit/d237241f))
 - **agent-mcp:** load budget plugin by default with conservative cap (5339c2e5) ([3ccb0e86](https://github.com/PseudoSky/adhd/commit/3ccb0e86))
-- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([b2022986](https://github.com/PseudoSky/adhd/commit/b2022986))
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([b2022986](https://github.com/PseudoSky/adhd/commit/b2022986))
 - **agent-plugin-budget:** rename tokens cap to context with peak semantics + contextWindowFraction (Packet B, BUG-AGENTMCP-009) ([0ec6c3f2](https://github.com/PseudoSky/adhd/commit/0ec6c3f2))
 - **release:** nx release independent versioning + verify-dist-load publish gate (Agent 2) ([b777b50b](https://github.com/PseudoSky/adhd/commit/b777b50b))
 - session batch — dispatch tool-exec + provider routing, publish hygiene, agent/env/apigen fixes ([91621210](https://github.com/PseudoSky/adhd/commit/91621210))
@@ -179,7 +180,7 @@ This was a version bump only for agent-engine-orchestrator to align it with othe
 - **agent-engine-orchestrator:** bridged claudecli calls get events, coercion and a per-call timeout; fail redispatch on a missing cwd; skip home file in store-path warning (9ed453c1 BLIND F4 F6 F8 F9) ([7adb975e](https://github.com/PseudoSky/adhd/commit/7adb975e))
 - **agent-engine-orchestrator:** spill ownership markers, collision-free names, last-spill retention, cap-bounded stub (9ed453c1 BLIND F1/F2/F3/F5) ([a4fa25a3](https://github.com/PseudoSky/adhd/commit/a4fa25a3))
 - **agent-engine-orchestrator:** canonicalize server-rendered allow-lists so the tools block is byte-stable and the prompt cache hits (9ed453c1 CACHE) ([c8d1f08c](https://github.com/PseudoSky/adhd/commit/c8d1f08c))
-- **agent-engine-orchestrator:** do not bridge engine builtin__ pseudo-tools under claudecli (9ed453c1 BRIDGE) ([f25e369b](https://github.com/PseudoSky/adhd/commit/f25e369b))
+- **agent-engine-orchestrator:** do not bridge engine builtin\_\_ pseudo-tools under claudecli (9ed453c1 BRIDGE) ([f25e369b](https://github.com/PseudoSky/adhd/commit/f25e369b))
 - **agent-engine-orchestrator:** claudecli executes each MCP tool exactly once via a loopback MCP bridge (9ed453c1 BRIDGE) ([03243874](https://github.com/PseudoSky/adhd/commit/03243874))
 - **agent-engine-orchestrator:** spawn claudecli in the task dispatching cwd and persist it for redispatch (9ed453c1 CWD) ([d479f8c8](https://github.com/PseudoSky/adhd/commit/d479f8c8))
 - **agent-plugin-budget:** warn mode never alters a call; opt-in soft-block; windowed input/output caps sum their own direction (9ed453c1 BUDGET-B1) ([88c840ca](https://github.com/PseudoSky/adhd/commit/88c840ca))
@@ -193,7 +194,7 @@ This was a version bump only for agent-engine-orchestrator to align it with othe
 - **agent-core-provider:** price cache writes by TTL tier so 1h writes use the 1h rate (b726a987) ([684c60ca](https://github.com/PseudoSky/adhd/commit/684c60ca))
 - **agent-mcp:** host injects namespaced tempDir, claudecli drops os.tmpdir fallback, stop/shutdown pair, component on every ops record (c536ce29 S8B-AC1 F1-AC-A F1-AC-B F1-AC-C TRC-AC18, 03be90c3) ([ecfdf523](https://github.com/PseudoSky/adhd/commit/ecfdf523))
 - **agent-mcp:** route tail DB path, srt run-policy and claudecli scratch through the namespaced environment roots (c536ce29 S8B-AC1 S8B-AC2, 03be90c3) ([d671a613](https://github.com/PseudoSky/adhd/commit/d671a613))
-- **agent-engine-orchestrator:** exclude __tests__ from lib tsconfig so test fixtures stay out of dist (release-blocker orch-publish-hygiene) ([d0c78587](https://github.com/PseudoSky/adhd/commit/d0c78587))
+- **agent-engine-orchestrator:** exclude **tests** from lib tsconfig so test fixtures stay out of dist (release-blocker orch-publish-hygiene) ([d0c78587](https://github.com/PseudoSky/adhd/commit/d0c78587))
 - **agent-engine-orchestrator): sticky-NULL est_cost_usd once any turn is unpriced (37f6c511, 1f1c8598); refactor(agent-core-provider:** single perMillion conversion, correct alias JSDoc ([f2ab99fc](https://github.com/PseudoSky/adhd/commit/f2ab99fc))
 - **agent-plugin-budget:** policy denials are not errors (df7c3af9 AC1-AC3) ([293dce21](https://github.com/PseudoSky/adhd/commit/293dce21))
 - **agent-engine-orchestrator:** claudecli worker isolation - strict empty MCP config, --tools allowlist, no session persistence, no spurious built-in tool_result, lean CLAUDE.md/memory env ([3b782983](https://github.com/PseudoSky/adhd/commit/3b782983))
@@ -384,7 +385,7 @@ Additive (new optional hook field, new optional response fields, new `group_by` 
 
 ### 🚀 Features
 
-- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
 
 ### 🩹 Fixes
 
@@ -397,13 +398,11 @@ Additive (new optional hook field, new optional response fields, new `group_by` 
 
 ## 2.3.1 (2026-09-24)
 
-
 ### 🩹 Fixes
 
 - **nx:** drop self-referential scripts.build wrappers to restore build cache
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - parity-harness-self-test
 - pseudosky
@@ -411,11 +410,9 @@ Additive (new optional hook field, new optional response fields, new `group_by` 
 
 ## 2.3.0 (2026-08-11)
 
-
 ### 🚀 Features
 
 - **agent-plugin-budget:** rename tokens cap to context with peak semantics + contextWindowFraction (Packet B, BUG-AGENTMCP-009)
-
 
 ### 🩹 Fixes
 
@@ -427,8 +424,7 @@ Additive (new optional hook field, new optional response fields, new `group_by` 
 
 - **agent:** typecheck targets no longer fail TS6305 in fresh worktrees (additive typecheck configs + real type fixes)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - parity-harness-self-test
 - pseudosky

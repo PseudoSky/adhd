@@ -1,3 +1,14 @@
+## 2.3.22 (2026-12-28)
+
+### 🩹 Fixes
+
+- SIGHUP runs the shutdown and exits 0
+- stdio MCP clients pipe their server's stderr instead of inheriting it, which made agent-mcp's own stderr pipe blocking
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 2.3.21 (2026-12-27)
 
 ### 🩹 Fixes
@@ -173,7 +184,7 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 - **agent-mcp:** inbound raw api capture for MCP tools and HTTP routes (c536ce29 TRC-AC23 AC24 W3-AC-A) ([aa105b57](https://github.com/PseudoSky/adhd/commit/aa105b57))
 - **agent-mcp:** traced fetch/spawn/MCP-transport wire wrappers and EngineConfig.wire seams (c536ce29 TRC-AC2 AC3 AC4 AC5w AC6w AC9) ([5790a393](https://github.com/PseudoSky/adhd/commit/5790a393))
 - **agent-mcp:** api+ops log channels from environment roots, pino into ops channel, core-ops events (c536ce29 TRC-AC10 AC11 AC15) ([efaddc9e](https://github.com/PseudoSky/adhd/commit/efaddc9e))
-- **agent-mcp:** logs/temp dirs shared-global under ~/.adhd, logging.* config keys, tracing logDir defaults to <logs>/trace (c536ce29) ([0eaf255e](https://github.com/PseudoSky/adhd/commit/0eaf255e))
+- **agent-mcp:** logs/temp dirs shared-global under ~/.adhd, logging.\* config keys, tracing logDir defaults to <logs>/trace (c536ce29) ([0eaf255e](https://github.com/PseudoSky/adhd/commit/0eaf255e))
 - **agent-mcp:** daily OpenRouter price pull, scheduler, pricing_refresh and pricing_history tools (37f6c511, 1f1c8598) ([bcde95eb](https://github.com/PseudoSky/adhd/commit/bcde95eb))
 - **agent-store-runtime:** price history tables and cost provenance columns (1f1c8598 37f6c511) ([bc340a5b](https://github.com/PseudoSky/adhd/commit/bc340a5b))
 - **agent-mcp:** default srt denyRead of credential paths, unioned never clobbering (faa8064b S4, SHELL-AC7) ([fcf5bc51](https://github.com/PseudoSky/adhd/commit/fcf5bc51))
@@ -197,7 +208,7 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 - **agent-engine-orchestrator,agent-mcp:** surface open sessions on agent_update ([492092a2](https://github.com/PseudoSky/adhd/commit/492092a2))
 - **agent-mcp:** load budget plugin by default with conservative cap (5339c2e5) ([3ccb0e86](https://github.com/PseudoSky/adhd/commit/3ccb0e86))
 - **agent-mcp:** add SSE follow renderer + agent-mcp-follow bin ([8a8c8c85](https://github.com/PseudoSky/adhd/commit/8a8c8c85))
-- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([b2022986](https://github.com/PseudoSky/adhd/commit/b2022986))
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([b2022986](https://github.com/PseudoSky/adhd/commit/b2022986))
 - **agent-mcp:** add agent-mcp-install bin to register MCP server into host configs (BUG-AGENTMCP-006) ([7a0f93de](https://github.com/PseudoSky/adhd/commit/7a0f93de))
 - **agent-core-env:** shared registry-DB resolver + DI kills import-time DB-open side effect ([b701f12f](https://github.com/PseudoSky/adhd/commit/b701f12f))
 - **release:** nx release independent versioning + verify-dist-load publish gate (Agent 2) ([b777b50b](https://github.com/PseudoSky/adhd/commit/b777b50b))
@@ -409,7 +420,7 @@ All changes in this section are additive for `@adhd/agent-mcp` consumers (new to
 
 ### 🚀 Features
 
-- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
 
 ### 🩹 Fixes
 
@@ -432,7 +443,6 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 ## 2.3.0 (2026-08-11)
 
-
 ### 🩹 Fixes
 
 - **agent-mcp:** reject bare trailing --host instead of installing to all hosts (DEBT-AGENTMCP-INSTALL-HOST-DEFAULT-001)
@@ -445,13 +455,11 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 - **agent:** typecheck targets no longer fail TS6305 in fresh worktrees (additive typecheck configs + real type fixes)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
 ## Unreleased
-
 
 ### 🚀 Features
 
@@ -467,7 +475,6 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 ## 2.2.3 (2026-08-08)
 
-
 ### 🩹 Fixes
 
 - **agent-mcp:** assert a DELTA on REPO_ROOT/data, not an absolute — unblocks 2.2.2 publish
@@ -476,13 +483,11 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 - **agent-mcp:** pin operational data dir scope to global (DEBT-AGENTMCP-OPERATIONAL-DATA-SCOPE-001)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
 ## 2.2.2 (2026-08-07)
-
 
 ### 🩹 Fixes
 
@@ -490,8 +495,7 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 - **apigen-cli:** restore 2768 files mass-deleted by 0117eb22 (BUG-APIGEN-052)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - parity-harness-self-test
 - pseudosky
@@ -526,7 +530,6 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 ## 2.1.3 (2026-07-23)
 
-
 ### 🚀 Features
 
 - session batch — dispatch tool-exec + provider routing, publish hygiene, agent/env/apigen fixes
@@ -535,7 +538,6 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 
 - **agent-core-env:** shared registry-DB resolver + DI kills import-time DB-open side effect
 
-
 ### 🩹 Fixes
 
 - **agent-mcp:** publish from dist — add packageRoot config, narrow asset glob (drops stray dist project.json), add publishConfig
@@ -543,14 +545,14 @@ This was a version bump only for agent-mcp to align it with other projects, ther
 - **agent-mcp:** 2.1.1 — ship drizzle migrations + pin external deps (2.1.0 was broken)
 
 <!-- Historical entry (2.1.3, 2026-07-23): this agent-mcp-tail usage-accounting fix has no backlog graph ID — it was tracked pre-migration as BUG-AGENTMCP-006 in the old markdown BACKLOG.md (FIXED 2026-07-15, commit 2c42cf67), and that ID was later recycled for the opencode-install bug. Do not re-attach BUG-AGENTMCP-006 here (DEBT-AGENTMCP-CHANGELOG-ID-COLLISION-001). -->
+
 - **agent-mcp:** agent-mcp-tail no longer fans per-task usage across every event
 
 - **agent-mcp:** create + migrate registry DB on fresh machines instead of crashing SQLITE_CANTOPEN
 
 - **agent-mcp:** eliminate SSE-port contention across concurrent stdio instances
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
@@ -572,17 +574,20 @@ Fixes a critical regression where the context limiter destroyed provider prefix 
 **Problem:** When `ADHD_AGENT_CONTEXT_LIMIT > 0`, the `windowMessages` function dropped the oldest conversation messages to stay under the token limit. This mutated the message prefix, which all four major providers (Anthropic, OpenAI, DeepSeek, Gemini) use for efficient caching. Prefix caches provide up to 90% token cost reduction on stateless chat APIs; destroying the prefix on every trim forced full-price re-billing of the entire surviving history.
 
 Measured on wire (DeepSeek v4-flash, 24 model calls):
+
 - With prefix intact: 93-100% cache hit rate
 - Calls where prefix was trimmed: 5-6% cache hit rate
 - Full-price tokens wasted by 4 trim events: 154,224 tokens (81% of all full-price input in the run)
 - Net cost inflation: ~3.15x–3.3x
 
 **Fix:** Replaced with append-only message history. Context enforcement now:
+
 1. Monitors the provider's exact `prompt_tokens` from each response (no more local estimation)
 2. Only acts when approaching the model's real context ceiling (e.g., 90% of 1M for deepseek-v4-flash)
 3. When action is needed, collapses middle messages into a single synthetic summary exactly once, preserving the prefix
 
 **Breaking change:** `ADHD_AGENT_CONTEXT_LIMIT` now defaults to `0` (disabled). The previous hardcoded 30,000-token default is removed. Users should either:
+
 - Keep the limit disabled (0) and rely on provider ceilings
 - Implement input-capping at the source (limit individual tool-result sizes) instead of evicting from the conversation
 - Set a per-model override if an operator-enforced cost cap is needed
@@ -593,12 +598,14 @@ Measured on wire (DeepSeek v4-flash, 24 model calls):
 
 Fixes a critical gap where cache-hit/miss tokens were dropped for OpenAI-compatible providers, and peak-context-size was never tracked.
 
-**Problem:** 
+**Problem:**
+
 - `inputTokens` is computed differently per provider: Anthropic excludes cached tokens, but OpenAI, DeepSeek, and Gemini include them. This silently broke cross-provider cost aggregation.
 - No field tracked the peak prompt size in a single call; only cumulative sum existed. This made it impossible to distinguish "many small calls" (fix: fewer calls, preserve cache) from "one huge call" (fix: cap that input).
 - DeepSeek and Anthropic responses carry cache-hit/miss breakdown, but the shipped OpenAI provider dropped these fields entirely on the wire.
 
 **Fix:**
+
 - New normalized usage fields (per-call and in task summary):
   - `uncachedInputTokens` — tokens billed at full rate (cache-miss rate for DeepSeek; input minus cached for Anthropic)
   - `cacheReadTokens` — tokens billed at cache-hit rate (cache-hit for DeepSeek; cache_read for Anthropic)
@@ -610,10 +617,12 @@ Fixes a critical gap where cache-hit/miss tokens were dropped for OpenAI-compati
 - Provider mappings for OpenAI now capture `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` / `reasoning_tokens` from DeepSeek and reasoning-capable models
 
 **Database migration:** `0008` adds:
+
 - `task_usage.peak_context_tokens` (integer)
 - `task_usage.peak_context_at` (integer — the 1-based model-call number that hit the peak)
 
 **Breaking change:** Code reading `task_usage.inputTokens` must distinguish:
+
 - `cumulativeBilledInputTokens` (what `inputTokens` was; cumulative sum across all calls)
 - `peakContextTokens` (new; max single-call prompt size; the relevant metric for window limits)
 
@@ -654,6 +663,7 @@ Fixes a silent breaking change where existing global plugin configs stopped load
 **Problem:** The plugin-loader's `findConfigFile()` function was updated to check `~/.adhd/agent-mcp/config.json` (new preferred location) but silently dropped the fallback to `~/.agent-mcp/config.json` (legacy location). Users with existing configs at the old path would get zero plugins loaded, with no warning.
 
 **Fix:** Restored the fallback chain:
+
 1. `~/.adhd/agent-mcp/config.json` (new preferred)
 2. `./.adhd/agent-mcp/config.json` (project-local)
 3. `~/.agent-mcp/config.json` (legacy, now explicitly supported)

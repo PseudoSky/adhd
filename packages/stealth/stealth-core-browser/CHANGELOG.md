@@ -1,12 +1,22 @@
+## 0.1.2 (2026-12-28)
+
+### 🩹 Fixes
+
+- the exit hooks handle SIGHUP (exit 129)
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.1 (2026-12-11)
 
 ### 🩹 Fixes
 
-- ⚠️  **stealth-core-browser:** stop only what this process launched; refuse held ports without lsof ([0a2003b14](https://github.com/PseudoSky/adhd/commit/0a2003b14))
+- ⚠️ **stealth-core-browser:** stop only what this process launched; refuse held ports without lsof ([0a2003b14](https://github.com/PseudoSky/adhd/commit/0a2003b14))
 
-### ⚠️  Breaking Changes
+### ⚠️ Breaking Changes
 
-- **stealth-core-browser:** stop only what this process launched; refuse held ports without lsof  ([0a2003b14](https://github.com/PseudoSky/adhd/commit/0a2003b14))
+- **stealth-core-browser:** stop only what this process launched; refuse held ports without lsof ([0a2003b14](https://github.com/PseudoSky/adhd/commit/0a2003b14))
   ChromeManager.shutdown() no longer stops a Chrome this process
   did not launch. The reaper default scope is launched-only, so a reaper no
   longer closes an attached Chrome unless reaperScope is set to port-occupant.

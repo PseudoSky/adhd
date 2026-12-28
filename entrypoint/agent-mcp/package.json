@@ -1,6 +1,6 @@
 {
   "name": "@adhd/agent-mcp",
-  "version": "2.3.21",
+  "version": "2.3.22",
   "type": "module",
   "bin": {
     "agent-mcp": "./dist/bundle/index.js",

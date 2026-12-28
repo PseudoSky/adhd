@@ -470,7 +470,7 @@ importers:
         specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-engine-runtime
       '@adhd/apigen-plugin-api-express':
         specifier: ^0.2.11
@@ -497,10 +497,10 @@ importers:
         specifier: ^0.2.3
         version: link:../../packages/apigen/apigen-plugin-jsonschema
       '@adhd/apigen-plugin-logger':
-        specifier: ^0.2.3
+        specifier: ^0.2.5
         version: link:../../packages/apigen/apigen-plugin-logger
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-openapi':
         specifier: ^0.2.7
@@ -788,7 +788,7 @@ importers:
         specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-engine-runtime
       '@adhd/apigen-plugin-api-fastify':
         specifier: ^0.2.11
@@ -800,7 +800,7 @@ importers:
         specifier: ^0.1.6
         version: link:../../packages/apigen/apigen-plugin-ir-cache
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-policy':
         specifier: ^0.0.1
@@ -857,13 +857,13 @@ importers:
         specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.6
+        specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-engine-runtime
       '@adhd/apigen-plugin-cli-output':
-        specifier: ^0.2.11
+        specifier: ^0.2.12
         version: link:../../packages/apigen/apigen-plugin-cli-output
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.6
+        specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-tracing':
         specifier: ^0.2.0
@@ -875,7 +875,7 @@ importers:
         specifier: ^0.4.4
         version: 0.4.4
       '@adhd/stealth-core-browser':
-        specifier: ^0.1.0
+        specifier: ^0.1.2
         version: link:../../packages/stealth/stealth-core-browser
       '@modelcontextprotocol/sdk':
         specifier: ^1.29.0
@@ -1588,7 +1588,7 @@ importers:
         specifier: ^0.2.3
         version: link:../apigen-base-errors
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       pino:
         specifier: 10.3.1

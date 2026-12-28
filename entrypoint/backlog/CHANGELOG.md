@@ -1,3 +1,13 @@
+## 1.0.22 (2026-12-28)
+
+### 🩹 Fixes
+
+- `serve` closes and exits 0 on SIGHUP
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 1.0.21 (2026-12-27)
 
 ### 🩹 Fixes
@@ -136,7 +146,7 @@ This was a version bump only for backlog to align it with other projects, there 
 - **backlog:** SPEC-SET S02.T1 now states the SUPERSEDED `reason` is optional from the closed 5-member enum (unknown value is `invalid_argument`, reasonless succeeds with `superseded-without-reason`), matching the shipped additive ADR-0007 behaviour; mandatory `reason` would need an owner-approved breaking-list amendment (ADR-0006 D6) (7130d457)
 
 - **backlog:** test-assertion guards with teeth, install verifies what it wrote, report artifacts free of machine-local constants (55ba4178, 5fd61857, 4a979cef, 2cf61846 B-AC11..13) ([456eda3e](https://github.com/PseudoSky/adhd/commit/456eda3e))
-- **githooks:** scrub hook-exported GIT_* from spec git spawns and guard the real repo config (50e8c966) ([ee788e22](https://github.com/PseudoSky/adhd/commit/ee788e22))
+- **githooks:** scrub hook-exported GIT\_\* from spec git spawns and guard the real repo config (50e8c966) ([ee788e22](https://github.com/PseudoSky/adhd/commit/ee788e22))
 - **backlog:** assert sandbox path never loads embeddings instead of a stopwatch (633cbaf6) ([b5c550f0](https://github.com/PseudoSky/adhd/commit/b5c550f0))
 - **backlog:** pin deferred-downgrade stale-snapshot signature, correct misleading negative-control text (1687b889) ([dc55db4c](https://github.com/PseudoSky/adhd/commit/dc55db4c))
 - **backlog:** escape user text in dedupe FTS query (cfa0ec44) ([13ce74f2](https://github.com/PseudoSky/adhd/commit/13ce74f2))

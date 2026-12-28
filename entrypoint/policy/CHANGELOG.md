@@ -2,6 +2,7 @@
 
 ### 🩹 Fixes
 
+- the MCP and HTTP servers close on SIGHUP
 - **apigen-engine-runtime:** a closed or unread stderr no longer hangs the process (inlined logger) ([3e5d9a147](https://github.com/PseudoSky/adhd/commit/3e5d9a147))
 - **policy:** a stdio server now exits on SIGTERM while its client keeps stdin open ([aa34c2469](https://github.com/PseudoSky/adhd/commit/aa34c2469)) (inlined apigen-plugin-mcp)
 - **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3))
@@ -20,7 +21,6 @@
 - MCP tool names are the standard projection of the operation id (`<name>_<tool>`); string results are raw text; `tools/list` carries the upstream's `title` and `annotations`; every refusal or other `ApiError` is a tool result with `isError: true`, text `<code>: <message>` and `_meta['adhd/error']`.
 - A crashed upstream is restarted up to 5 times. When the upstream has exited and 5 consecutive restarts fail, or it exits more than 5 times within 60 seconds, `serve` stops and exits 1 with the reason on stderr instead of answering `unavailable` indefinitely.
 - A failed startup handshake exits non-zero before the host transport starts, and the gateway is stopped on every exit path.
-
 
 ## 0.0.3 (2026-10-21)
 
