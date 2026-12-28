@@ -242,6 +242,16 @@ const ALLOWLIST: readonly IEntry[] = [
     reason: 'sandbox deny/allow path lists, not writes',
   },
   {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return validateSrtSpillReadDir(spill.dir, homedir(), defaultSrtDenyRead(), {',
+    reason:
+      'sandbox allowRead validation input for the tool-result spill dir (BK9 3ad735bb), not a writer',
+  },
+  {
+    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: homedir(),',
+    reason:
+      'home passed into the sandbox allow-write validator (BK7 515a2b50), not a writer',
+  },
+  {
     key: 'entrypoint/agent-mcp/src/srt-policy.ts :: tmpdir(),',
     reason: 'sandbox allow-write list entry, not a writer',
   },
@@ -283,11 +293,6 @@ const ALLOWLIST: readonly IEntry[] = [
       'injectable home for extraAllowWrite / spill-read-dir validation (BK7 515a2b50, BK9 3ad735bb), not a writer',
   },
   {
-    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return validateSrtSpillReadDir(spill.dir, homedir(), defaultSrtDenyRead(), {',
-    reason:
-      'sandbox allowRead validation input for the tool-result spill dir (BK9 3ad735bb), not a writer',
-  },
-  {
     key: "entrypoint/agent-mcp/src/srt-policy.ts :: return foldPath(join(home, '.adhd'));",
     reason:
       'protected-root comparison (adhdHomeFold) shared by the sandbox extraAllowWrite validator (BK7 515a2b50) and the spill read-dir validator (9ed453c1 HARD-H3), not a writer',
@@ -300,10 +305,6 @@ const ALLOWLIST: readonly IEntry[] = [
   {
     key: 'entrypoint/agent-mcp/src/srt-policy.ts :: export function defaultSrtDenyWrite(home: string = homedir()): string[] {',
     reason: 'sandbox denyWrite path list, not a writer (BK7 515a2b50)',
-  },
-  {
-    key: 'entrypoint/agent-mcp/src/srt-policy.ts :: return validateSrtExtraAllowWrite(configured ?? DEFAULT_SRT_EXTRA_ALLOW_WRITE, homedir(), defaultSrtDenyRead(), {',
-    reason: 'sandbox allow-write validation input, not a writer (BK7 515a2b50)',
   },
   {
     key: 'entrypoint/agent-mcp/src/srt-policy.ts :: renameSync(tmp, path);',
