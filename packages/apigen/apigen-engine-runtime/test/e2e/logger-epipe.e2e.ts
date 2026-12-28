@@ -28,7 +28,7 @@ beforeAll(() => {
   scratch = fs.mkdtempSync(path.join(SCRATCH_PARENT, 'logger-epipe-'));
   const source = fs.readFileSync(
     path.resolve(__dirname, '../../src/lib/logger.ts'),
-    'utf8'
+    'utf8',
   );
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
@@ -55,7 +55,7 @@ process.stdin.once('data', () => {
   process.exit(0);
 });
 process.stdout.write('ready');
-`
+`,
   );
 });
 
@@ -71,7 +71,7 @@ type Stderr = 'closed-by-reader' | 'never-read' | 'read-only-fd' | 'read';
 function run(
   scenario: 'exit' | 'throw' | 'burst',
   stderr: Stderr,
-  format: 'json' | 'pretty' = 'json'
+  format: 'json' | 'pretty' = 'json',
 ): Promise<{ code: number | null; hung: boolean; lines: number }> {
   let readOnly: number | undefined;
   if (stderr === 'read-only-fd') {
@@ -82,7 +82,7 @@ function run(
   const child = spawn(
     process.execPath,
     [path.join(scratch, 'child.js'), scenario, format],
-    { stdio: ['pipe', 'pipe', readOnly ?? 'pipe'] }
+    { stdio: ['pipe', 'pipe', readOnly ?? 'pipe'] },
   );
   if (readOnly !== undefined) fs.closeSync(readOnly);
 
@@ -158,7 +158,7 @@ describe('createLogger pretty format on a stderr that cannot be written', () => 
         code: 0,
       });
     },
-    20_000
+    20_000,
   );
 
   it('delivers every line to a live reader when the process exits at once', async () => {

@@ -12,16 +12,28 @@ import { describe, expect, it } from 'vitest';
 
 const BIN = path.resolve(__dirname, '../../dist/bin');
 
-function exitCode(bin: string, stderr: 'read' | 'closed'): Promise<number | null> {
+function exitCode(
+  bin: string,
+  stderr: 'read' | 'closed',
+): Promise<number | null> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'stealth-stderr-'));
-  const child = spawn(process.execPath, [path.join(BIN, bin), '--no-such-flag'], {
-    cwd: home,
-    env: { ...process.env, HOME: home },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+  const child = spawn(
+    process.execPath,
+    [path.join(BIN, bin), '--no-such-flag'],
+    {
+      cwd: home,
+      env: { ...process.env, HOME: home },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   if (stderr === 'closed') child.stderr?.destroy();
   else child.stderr?.resume();
-  return new Promise((done) => child.once('exit', (code) => { fs.rmSync(home, { recursive: true, force: true }); done(code); }));
+  return new Promise((done) =>
+    child.once('exit', (code) => {
+      fs.rmSync(home, { recursive: true, force: true });
+      done(code);
+    }),
+  );
 }
 
 describe.each(['mcp.js', 'cli.js'])('%s with a closed stderr', (bin) => {

@@ -88,7 +88,11 @@ export function createLogger(opts: CreateLoggerOptions = {}): Logger {
       // writing fd 2 keeps the process alive when nobody reads stderr.
       return pino(
         options,
-        pretty({ ...prettyOptions, sync: true, destination: stderrDestination() })
+        pretty({
+          ...prettyOptions,
+          sync: true,
+          destination: stderrDestination(),
+        }),
       );
     }
     options.transport = {

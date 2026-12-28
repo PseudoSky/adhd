@@ -175,6 +175,6 @@ describe('pretty logger plugin on a stderr that cannot be written', () => {
         code: 0,
       });
     },
-    20_000
+    20_000,
   );
 });

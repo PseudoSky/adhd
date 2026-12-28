@@ -65,10 +65,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Scope } from '@adhd/environment-base-spec';
 import { initTelemetry } from '@adhd/sox-telemetry';
-import {
-  createBacklogServer,
-  type StartOpts,
-} from './server.js';
+import { createBacklogServer, type StartOpts } from './server.js';
 import type { IServiceReport } from './lifecycle.js';
 import { BacklogUsageError, failUsage } from './install-skill.js';
 
@@ -162,7 +159,7 @@ function parseArgs(argv: string[]): ParsedServe {
     else if (arg === '--probe') probe = true;
     else
       throw new BacklogUsageError(
-        `backlog serve: unknown argument "${arg}" (expected --transport/--port/--host/--ready-file/--probe)`
+        `backlog serve: unknown argument "${arg}" (expected --transport/--port/--host/--ready-file/--probe)`,
       );
   }
   if (
@@ -172,7 +169,7 @@ function parseArgs(argv: string[]): ParsedServe {
     transport !== 'both'
   ) {
     throw new BacklogUsageError(
-      `backlog serve: --transport must be mcp|http|both, got "${transport}"`
+      `backlog serve: --transport must be mcp|http|both, got "${transport}"`,
     );
   }
   const opts: ParsedServe = { probe };
@@ -196,7 +193,7 @@ function writeReadyFile(report: IServiceReport, path: string): void {
  *  a long-lived MCP/HTTP server), then resolves cleanly. */
 export async function runServeCommand(
   argv: string[],
-  opts: RunServeCommandOpts = {}
+  opts: RunServeCommandOpts = {},
 ): Promise<void> {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(SERVE_HELP_TEXT);
@@ -258,7 +255,7 @@ export async function runServeCommand(
               console.error(
                 `[backlog] WARNING: failed to write --ready-file ${readyFile}: ${
                   err instanceof Error ? err.message : String(err)
-                }`
+                }`,
               );
             }
           },
@@ -297,7 +294,7 @@ export async function runServeCommand(
     console.error(
       `[sox-telemetry] WARNING: initTelemetry failed for serve (${
         err instanceof Error ? err.message : String(err)
-      }); telemetry records will be silently dropped this process`
+      }); telemetry records will be silently dropped this process`,
     );
   }
   const handle = await serverPromise;
