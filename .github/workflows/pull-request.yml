@@ -113,6 +113,30 @@ jobs:
         with:
           main-branch-name: main
 
+      # The e2e lane runs the real `srt` sandbox (bubblewrap + socat + ripgrep on Linux), the real
+      # `uvx`-launched shell server and real `grpcurl` calls. Ubuntu restricts unprivileged user
+      # namespaces via AppArmor: the sysctl lifts the general restriction, and the `bwrap-userns-restrict`
+      # profile (loaded by default on 26.04) must be unloaded too, or srt's nested namespace fails with
+      # "nested userns is capability-restricted". The last command proves that, failing here rather than
+      # in the tests. This provisions the runner; it does not skip a test.
+      - name: Install sandbox prerequisites (srt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          bwrap --unshare-user --unshare-net --ro-bind / / --dev /dev unshare --user --map-root-user true
+      - name: Install grpcurl (py-grpc e2e)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/fullstorydev/grpcurl/releases/download/v1.9.3/grpcurl_1.9.3_linux_x86_64.tar.gz
+          echo "a926b62a85787ccf73ef8736b3ae554f1242e39d92bb8767a79d6dd23b11d1d5  grpcurl_1.9.3_linux_x86_64.tar.gz" | sha256sum -c -
+          sudo tar -xzf grpcurl_1.9.3_linux_x86_64.tar.gz -C /usr/local/bin grpcurl
+      - name: Install uv (uvx)
+        uses: astral-sh/setup-uv@v6
+
       - name: Install dependencies
         run: pnpm install
 

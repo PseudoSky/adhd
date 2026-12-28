@@ -15,6 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -51,7 +52,9 @@ function project(name, specs, { reporters = "reporters: ['default'], " } = {}) {
 }
 
 function runVitest(dir, env) {
-  return spawnSync(process.execPath, [VITEST, 'run'], { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '', VITEST_SKIP_INSTALL_CHECKS: '1', ...env } });
+  const r = spawnSync(process.execPath, [VITEST, 'run'], { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '', VITEST_SKIP_INSTALL_CHECKS: '1', ...env } });
+  // vitest colours its summary on GitHub Actions even when piped; assert on the text.
+  return { ...r, stdout: stripVTControlCharacters(r.stdout), stderr: stripVTControlCharacters(r.stderr) };
 }
 
 // The skip and todo calls are assembled so this file carries no literal skip/todo marker for the G4 scan.

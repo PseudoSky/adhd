@@ -27,6 +27,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { stripVTControlCharacters } from 'node:util';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -134,7 +135,7 @@ function nxTest(extra) {
   // This nested run is an independent top-level invocation, so it must be its own invocation root.
   for (const k of Object.keys(env)) if (k.startsWith('NX_TASK') || k === 'NX_WORKSPACE_ROOT_PATH' || k === 'NX_INVOCATION_ROOT_PID') delete env[k];
   const r = sh('npx', ['nx', 'run', 'agent-core-env:test', '--excludeTaskDependencies', ...extra], { cwd: REPO, env });
-  const m = /Test Files\s+(?:\d+ failed \| )?(\d+) passed \((\d+)\)/.exec(r.stdout + r.stderr);
+  const m = /Test Files\s+(?:\d+ failed \| )?(\d+) passed \((\d+)\)/.exec(stripVTControlCharacters(r.stdout + r.stderr)); // CI colours the summary
   return { status: r.status, files: m ? Number(m[2]) : null, out: (r.stdout + r.stderr).slice(-2500) };
 }
 function assertSingleFile(run) {

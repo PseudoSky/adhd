@@ -213,6 +213,8 @@ function gitHead(cwd) {
   try {
     return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, env: cleanGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (err) {
+    // A workspace that is not a repository (a fixture or scratch tree) has no HEAD: that is a null, not an error.
+    if (/not a git repository/.test(String(err.stderr ?? ''))) return null;
     console.error(`check-skip-expiry: cannot read HEAD in ${cwd}: ${err.message}`);
     return null;
   }
