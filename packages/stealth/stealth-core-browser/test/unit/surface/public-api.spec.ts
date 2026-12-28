@@ -121,6 +121,7 @@ const MEMBERS: Record<string, string[]> = {
   ],
   lifecycle: [
     'EXIT_CODE_FATAL',
+    'EXIT_CODE_SIGHUP',
     'EXIT_CODE_SIGINT',
     'EXIT_CODE_SIGTERM',
     'EXIT_CODE_STDIN_EOF',
