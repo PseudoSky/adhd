@@ -1,23 +1,20 @@
 /**
  * update.spec.ts — 19e60859 / 91f591cf: `IDagSerializer.update(mutator)` is a
  * write-locked read-modify-write, so concurrent writers of one dag.json cannot
- * lose each other's updates.
+ * lose each other's updates. The cases that need real OS processes are in
+ * test/e2e/update.e2e.ts.
  *
- * qa-variance:
- *   failure mode guarded: two writers each read the file, then each write back their own
- *   version, so one edit is lost; or a crashed/stuck writer wedges every later write;
- *   tier P for the cross-process case (real child processes running the real lock module,
- *   type-stripped, no build step; each child holds the lock across an awaited gap that
- *   would lose increments without mutual exclusion), tier S for the rest (real files; the
- *   lock's clock/sleep/liveness probe are injected so no case sleeps or races).
- *   red: recorded in the 19e60859 return (the update() surface and write-lock module do not
- *   exist before the fix; a no-op lock loses increments in the cross-process case).
+ * guards: update() loses an edit, writes an invalid or partial document, or a held lock wedges a later write
+ * tier: S
+ * cites: backlog 19e60859, 91f591cf AC2, AC5, AC6
+ *
+ * Real files; the lock's clock/sleep/liveness probe are injected so no case sleeps or races.
+ * red: recorded in the 19e60859 return (the update() surface and write-lock module do not
+ * exist before the fix).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import type { DagJson } from '@adhd/dispatch-base-spec';
 import { createJsonFileSerializer } from '../../src/index';
 import {
@@ -26,8 +23,10 @@ import {
   acquireWriteLock,
 } from '../../src/write-lock';
 
-const HERE = __dirname;
-const TMP_DIR = path.resolve(HERE, '../../../../../tmp/dispatch-serializer-json-update');
+const TMP_DIR = path.resolve(
+  __dirname,
+  '../../../../../tmp/dispatch-serializer-json-update',
+);
 
 function dag(description: string): DagJson {
   return {
@@ -64,7 +63,10 @@ let lockPath: string;
 
 beforeEach(() => {
   fs.mkdirSync(TMP_DIR, { recursive: true });
-  dagPath = path.join(TMP_DIR, `${Math.random().toString(36).slice(2)}.dag.json`);
+  dagPath = path.join(
+    TMP_DIR,
+    `${Math.random().toString(36).slice(2)}.dag.json`,
+  );
   lockPath = `${dagPath}.write.lock`;
 });
 
@@ -72,7 +74,8 @@ afterEach(() => {
   fs.rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
-const readOnDisk = (): DagJson => JSON.parse(fs.readFileSync(dagPath, 'utf-8')) as DagJson;
+const readOnDisk = (): DagJson =>
+  JSON.parse(fs.readFileSync(dagPath, 'utf-8')) as DagJson;
 
 describe('19e60859 / 91f591cf update(mutator): read-modify-write under a write lock', () => {
   it('19e60859: applies the mutator to the freshly re-read document, writes it, and returns it', async () => {
@@ -97,7 +100,9 @@ describe('19e60859 / 91f591cf update(mutator): read-modify-write under a write l
 
   it('19e60859: many interleaved update() calls from separate serializer instances all land', async () => {
     await createJsonFileSerializer(dagPath).writeDag(dag('start'));
-    const writers = Array.from({ length: 4 }, () => createJsonFileSerializer(dagPath));
+    const writers = Array.from({ length: 4 }, () =>
+      createJsonFileSerializer(dagPath),
+    );
     await Promise.all(
       writers.flatMap((w, wi) =>
         Array.from({ length: 10 }, (_, i) =>
@@ -117,9 +122,9 @@ describe('19e60859 / 91f591cf update(mutator): read-modify-write under a write l
               guard: null,
             };
             return d;
-          })
-        )
-      )
+          }),
+        ),
+      ),
     );
     expect(Object.keys(readOnDisk().milestones)).toHaveLength(40);
   });
@@ -144,7 +149,7 @@ describe('19e60859 / 91f591cf update(mutator): read-modify-write under a write l
       s.update((d) => {
         void s.update((x) => x);
         return d;
-      })
+      }),
     ).rejects.toBeInstanceOf(WriteLockReentrancyError);
     expect(readOnDisk().description).toBe('v1');
     expect(fs.existsSync(lockPath)).toBe(false);
@@ -156,18 +161,23 @@ describe('19e60859 / 91f591cf update(mutator): read-modify-write under a write l
     await expect(
       s.update(() => {
         throw new Error('mutator boom');
-      })
+      }),
     ).rejects.toThrow('mutator boom');
     expect(readOnDisk().description).toBe('v1');
     expect(fs.existsSync(lockPath)).toBe(false);
-    await expect(s.update((d) => ({ ...d, description: 'v2' }))).resolves.toBeDefined();
+    await expect(
+      s.update((d) => ({ ...d, description: 'v2' })),
+    ).resolves.toBeDefined();
   });
 
   it('19e60859: a mutator must be synchronous: a returned promise is rejected and nothing is written', async () => {
     const s = createJsonFileSerializer(dagPath);
     await s.writeDag(dag('v1'));
     await expect(
-      s.update((async (d: DagJson) => ({ ...d, description: 'async' })) as never)
+      s.update((async (d: DagJson) => ({
+        ...d,
+        description: 'async',
+      })) as never),
     ).rejects.toThrow(/synchronous/);
     expect(readOnDisk().description).toBe('v1');
     expect(fs.existsSync(lockPath)).toBe(false);
@@ -176,7 +186,9 @@ describe('19e60859 / 91f591cf update(mutator): read-modify-write under a write l
   it('19e60859: a mutator result that is not a dag document is rejected before anything is written', async () => {
     const s = createJsonFileSerializer(dagPath);
     await s.writeDag(dag('v1'));
-    await expect(s.update(() => ({}) as DagJson)).rejects.toThrow(/invalid dag/i);
+    await expect(s.update(() => ({}) as DagJson)).rejects.toThrow(
+      /invalid dag/i,
+    );
     expect(readOnDisk().description).toBe('v1');
   });
 });
@@ -198,7 +210,9 @@ describe('91f591cf write lock: bounded wait, dead-pid reclaim', () => {
       },
     });
     fs.writeFileSync(dagPath, JSON.stringify(dag('v1')));
-    await expect(s.update((d) => ({ ...d, description: 'after wait' }))).resolves.toBeDefined();
+    await expect(
+      s.update((d) => ({ ...d, description: 'after wait' })),
+    ).resolves.toBeDefined();
     expect(sleeps).toBe(2);
     expect(readOnDisk().description).toBe('after wait');
   });
@@ -218,26 +232,16 @@ describe('91f591cf write lock: bounded wait, dead-pid reclaim', () => {
       },
     });
     fs.writeFileSync(dagPath, JSON.stringify(dag('v1')));
-    const err = await s.update((d) => d).then(
-      () => null,
-      (e: unknown) => e
-    );
+    const err = await s
+      .update((d) => d)
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
     expect(err).toBeInstanceOf(WriteLockTimeoutError);
     expect((err as Error).message).toContain(lockPath);
     expect(readOnDisk().description).toBe('v1');
     expect(fs.existsSync(lockPath)).toBe(true); // a live holder's lock is never stolen
-  });
-
-  it('91f591cf AC7: a lock left by a dead pid is reclaimed and the write proceeds', async () => {
-    const dead = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
-    const deadPid = dead.pid as number;
-    await new Promise<void>((res) => dead.once('exit', () => res()));
-    heldBy(deadPid);
-    fs.writeFileSync(dagPath, JSON.stringify(dag('v1')));
-    const s = createJsonFileSerializer(dagPath, { writeLock: { timeoutMs: 2000 } });
-    await expect(s.update((d) => ({ ...d, description: 'reclaimed' }))).resolves.toBeDefined();
-    expect(readOnDisk().description).toBe('reclaimed');
-    expect(fs.existsSync(lockPath)).toBe(false);
   });
 
   it('91f591cf: release() never removes a lock another owner has since taken', async () => {
@@ -247,43 +251,4 @@ describe('91f591cf write lock: bounded wait, dead-pid reclaim', () => {
     mine.release();
     expect(fs.existsSync(lockPath)).toBe(true);
   });
-});
-
-describe('91f591cf AC1: two-process read-modify-write', () => {
-  it('91f591cf AC1: separate OS processes updating one file under the lock lose no update', async () => {
-    const counterPath = path.join(TMP_DIR, 'counter.txt');
-    const counterLock = path.join(TMP_DIR, 'counter.write.lock');
-    fs.writeFileSync(counterPath, '0');
-    const lockUrl = pathToFileURL(path.join(HERE, '../../src/write-lock.ts')).href;
-    const PROCS = 4;
-    const EACH = 12;
-    const script = `
-      import * as fs from 'node:fs';
-      const { acquireWriteLock } = await import(${JSON.stringify(lockUrl)});
-      for (let i = 0; i < ${EACH}; i++) {
-        const lock = await acquireWriteLock(${JSON.stringify(counterLock)}, { timeoutMs: 60000, pollMs: 2 });
-        try {
-          const v = Number(fs.readFileSync(${JSON.stringify(counterPath)}, 'utf-8'));
-          await new Promise((r) => setTimeout(r, 2)); // widen the read->write window
-          fs.writeFileSync(${JSON.stringify(counterPath)}, String(v + 1));
-        } finally {
-          lock.release();
-        }
-      }
-    `;
-    const codes = await Promise.all(
-      Array.from({ length: PROCS }, () =>
-        new Promise<number | null>((res) => {
-          const child = spawn(
-            process.execPath,
-            ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', script],
-            { stdio: 'inherit' }
-          );
-          child.once('exit', res);
-        })
-      )
-    );
-    expect(codes).toEqual(Array(PROCS).fill(0));
-    expect(Number(fs.readFileSync(counterPath, 'utf-8'))).toBe(PROCS * EACH);
-  }, 60_000);
 });

@@ -6,6 +6,11 @@
  * The child is a real spawned stdio MCP server (`fake-agent-mcp-server.mjs`)
  * reached through the production launch path (`ADHD_AGENT_MCP_COMMAND` /
  * `ADHD_AGENT_MCP_ARGS`); it records its pid, so the count is by pid.
+ *
+ * guards: a long-lived caller of runCycleCore leaks one agent-mcp child per live cycle
+ * tier: P
+ * gap: This cannot be observed at tier S because whether a child outlives the cycle is a property of a real spawned stdio server and its pid.
+ * cites: backlog 432c9933 AC2
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -15,12 +20,29 @@ import { runCycleCore } from '../../src/lib/core.js';
 import { makeFixtureDag } from '../helpers/fixtures.js';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
-const FAKE_SERVER = path.join(REPO_ROOT, 'entrypoint', 'dispatch-cli', 'test', 'fixtures', 'fake-agent-mcp-server.mjs');
-const TMP_ROOT = path.join(REPO_ROOT, 'tmp', 'dispatch-cli', 'run-cycle-no-leaked-children-e2e');
+const FAKE_SERVER = path.join(
+  REPO_ROOT,
+  'entrypoint',
+  'dispatch-cli',
+  'test',
+  'fixtures',
+  'fake-agent-mcp-server.mjs',
+);
+const TMP_ROOT = path.join(
+  REPO_ROOT,
+  'tmp',
+  'dispatch-cli',
+  'run-cycle-no-leaked-children-e2e',
+);
 const PID_FILE = path.join(TMP_ROOT, 'pids.txt');
 
-const ENV_KEYS = ['ADHD_AGENT_MCP_COMMAND', 'ADHD_AGENT_MCP_ARGS', 'FAKE_AGENT_MCP_PID_FILE'] as const;
-const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
+const ENV_KEYS = [
+  'ADHD_AGENT_MCP_COMMAND',
+  'ADHD_AGENT_MCP_ARGS',
+  'FAKE_AGENT_MCP_PID_FILE',
+] as const;
+const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> =
+  {};
 
 function readPids(): number[] {
   if (!fs.existsSync(PID_FILE)) return [];
@@ -52,7 +74,8 @@ async function goneWithin(pid: number, timeoutMs: number): Promise<boolean> {
 }
 
 beforeAll(() => {
-  if (!fs.existsSync(FAKE_SERVER)) throw new Error(`fake agent-mcp fixture missing: ${FAKE_SERVER}`);
+  if (!fs.existsSync(FAKE_SERVER))
+    throw new Error(`fake agent-mcp fixture missing: ${FAKE_SERVER}`);
   fs.rmSync(TMP_ROOT, { recursive: true, force: true });
   fs.mkdirSync(TMP_ROOT, { recursive: true });
   for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
@@ -79,14 +102,23 @@ describe('432c9933 AC2 live cycles leave no agent-mcp child behind', () => {
       const dir = path.join(TMP_ROOT, `cycle-${i}`);
       fs.mkdirSync(dir, { recursive: true });
       const dagPath = path.join(dir, 'dag.json');
-      fs.writeFileSync(dagPath, JSON.stringify(makeFixtureDag(), null, 2), 'utf8');
+      fs.writeFileSync(
+        dagPath,
+        JSON.stringify(makeFixtureDag(), null, 2),
+        'utf8',
+      );
 
       await runCycleCore(dagPath, false);
 
       const pids = readPids();
-      expect(pids, `cycle ${i}: one child spawned per live cycle`).toHaveLength(i + 1);
+      expect(pids, `cycle ${i}: one child spawned per live cycle`).toHaveLength(
+        i + 1,
+      );
       const mine = pids[i] as number;
-      expect(await goneWithin(mine, 5000), `cycle ${i}: child pid ${mine} still alive after the cycle returned`).toBe(true);
+      expect(
+        await goneWithin(mine, 5000),
+        `cycle ${i}: child pid ${mine} still alive after the cycle returned`,
+      ).toBe(true);
     }
     expect(new Set(readPids()).size).toBe(3);
     expect(readPids().filter(isAlive)).toEqual([]);

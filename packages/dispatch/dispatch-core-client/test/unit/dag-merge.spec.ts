@@ -8,6 +8,10 @@
  *   failure mode guarded: the merge drops a peer's change, duplicates the writer's own entry,
  *   or mutates its inputs; tier S (pure function over plain JSON, no I/O, no clock).
  *   red: recorded in the 19e60859 return (the module does not exist before the fix).
+ *
+ * guards: the three-way merge drops a peer's change, duplicates the writer's own entry, or mutates its inputs
+ * tier: S
+ * cites: backlog 19e60859 (merge helper of AC2)
  */
 import { describe, expect, it } from 'vitest';
 import type {
@@ -38,7 +42,11 @@ function ms(overrides: Partial<MilestoneDag> = {}): MilestoneDag {
   };
 }
 
-function op(id: string, milestone: string, overrides: Partial<OperationDag> = {}): OperationDag {
+function op(
+  id: string,
+  milestone: string,
+  overrides: Partial<OperationDag> = {},
+): OperationDag {
   return {
     id,
     milestone,
@@ -112,9 +120,8 @@ function logEntry(id: string): DispatchLogEntry {
   };
 }
 
-
 describe('19e60859 mergeDagChanges: three-way merge of a working copy onto a fresh document', () => {
-  it('19e60859: applies only the working copy\'s own changes on top of the fresh document', () => {
+  it("19e60859: applies only the working copy's own changes on top of the fresh document", () => {
     const base = makeDag();
     const working = clone(base);
     const fresh = clone(base);
@@ -133,7 +140,7 @@ describe('19e60859 mergeDagChanges: three-way merge of a working copy onto a fre
 
     expect(merged.description).toBe('theirs');
     expect(Object.keys(merged.milestones).sort()).toEqual(
-      ['alpha', 'beta', 'injected', 'theirs-added'].sort()
+      ['alpha', 'beta', 'injected', 'theirs-added'].sort(),
     );
     expect(merged.milestones['alpha'].pending).toBeNull();
     expect(merged.dispatch_log.map((e) => e.id)).toEqual(['theirs', 'mine']);

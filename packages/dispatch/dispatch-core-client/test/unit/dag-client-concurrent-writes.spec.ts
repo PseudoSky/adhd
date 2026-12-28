@@ -14,6 +14,10 @@
  *   serves `update()` the way the real file serializer does: re-read, mutate, store);
  *   no network, no clock, no randomness.
  *   red: recorded in the 19e60859 return (the AC2 cases fail on the pre-fix code).
+ *
+ * guards: a DagClient write method overwrites a change another writer landed after load()
+ * tier: S
+ * cites: backlog 19e60859 AC2
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import type {
@@ -75,7 +79,11 @@ function ms(overrides: Partial<MilestoneDag> = {}): MilestoneDag {
   };
 }
 
-function op(id: string, milestone: string, overrides: Partial<OperationDag> = {}): OperationDag {
+function op(
+  id: string,
+  milestone: string,
+  overrides: Partial<OperationDag> = {},
+): OperationDag {
   return {
     id,
     milestone,
@@ -162,13 +170,15 @@ describe('19e60859 AC2: DagClient writes apply a delta to a freshly read documen
 
   it('19e60859 AC2: appendDispatchLog keeps a milestone another writer added after load()', async () => {
     serializer.concurrentlyEdit((d) => {
-      d.milestones['added-elsewhere'] = ms({ description: 'from another writer' });
+      d.milestones['added-elsewhere'] = ms({
+        description: 'from another writer',
+      });
     });
 
     await client.appendDispatchLog(logEntry('log-1'));
 
     expect(serializer.stored?.milestones['added-elsewhere']?.description).toBe(
-      'from another writer'
+      'from another writer',
     );
     expect(serializer.stored?.dispatch_log.map((e) => e.id)).toEqual(['log-1']);
   });
@@ -210,7 +220,10 @@ describe('19e60859 AC2: DagClient writes apply a delta to a freshly read documen
     serializer.concurrentlyEdit((d) => {
       d.description = 'edited elsewhere';
     });
-    const written = await client.update((d) => ({ ...d, approach: 'changed by update' }));
+    const written = await client.update((d) => ({
+      ...d,
+      approach: 'changed by update',
+    }));
     expect(written.description).toBe('edited elsewhere');
     expect(serializer.stored?.approach).toBe('changed by update');
     expect(serializer.stored?.description).toBe('edited elsewhere');

@@ -11,15 +11,32 @@
  * boundary), replaced by a counting stand-in; every other export of
  * `@adhd/dispatch-orchestrator` (`orchestrateCycle`, the lock, the mock runner)
  * is the real one.
+ *
+ * guards: runCycleCore leaves the runner it built open on return or throw, or closes a runner it was given
+ * tier: S
+ * cites: backlog 432c9933 AC1
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-const counters = vi.hoisted(() => ({ built: 0, closed: 0, closeError: null as Error | null }));
+const counters = vi.hoisted(() => ({
+  built: 0,
+  closed: 0,
+  closeError: null as Error | null,
+}));
 
 vi.mock('@adhd/dispatch-orchestrator', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@adhd/dispatch-orchestrator')>();
+  const actual =
+    await importOriginal<typeof import('@adhd/dispatch-orchestrator')>();
   class CountingAgentMcpRunner {
     constructor() {
       counters.built++;
@@ -32,12 +49,24 @@ vi.mock('@adhd/dispatch-orchestrator', async (importOriginal) => {
   return { ...actual, AgentMcpRunner: CountingAgentMcpRunner };
 });
 
-import { DuplicateDispatchError, MockAgentRunner } from '@adhd/dispatch-orchestrator';
+import {
+  DuplicateDispatchError,
+  MockAgentRunner,
+} from '@adhd/dispatch-orchestrator';
 
-import { calibrateCore, runCycleCore, withDagLock } from '../../src/lib/core.js';
+import {
+  calibrateCore,
+  runCycleCore,
+  withDagLock,
+} from '../../src/lib/core.js';
 import { makeCompletionLogEntry, makeFixtureDag } from '../helpers/fixtures.js';
 
-const TMP_ROOT = path.join(process.cwd(), 'tmp', 'dispatch-cli', 'run-cycle-closes-runner-spec');
+const TMP_ROOT = path.join(
+  process.cwd(),
+  'tmp',
+  'dispatch-cli',
+  'run-cycle-closes-runner-spec',
+);
 
 beforeAll(() => {
   fs.rmSync(TMP_ROOT, { recursive: true, force: true });
@@ -61,7 +90,7 @@ function writeAllCompleteDag(): string {
   dag.dispatch_log.push(
     makeCompletionLogEntry('a', ['a.1']),
     makeCompletionLogEntry('b', ['b.1']),
-    makeCompletionLogEntry('c', ['c.1'])
+    makeCompletionLogEntry('c', ['c.1']),
   );
   const dagPath = path.join(dir, 'dag.json');
   fs.writeFileSync(dagPath, JSON.stringify(dag, null, 2), 'utf8');
@@ -81,7 +110,9 @@ describe('432c9933 AC1 runCycleCore closes the runner it built', () => {
     // Another holder of the dag lock makes the cycle throw DuplicateDispatchError
     // AFTER the runner was built.
     await withDagLock(dagPath, async () => {
-      await expect(runCycleCore(dagPath, false)).rejects.toBeInstanceOf(DuplicateDispatchError);
+      await expect(runCycleCore(dagPath, false)).rejects.toBeInstanceOf(
+        DuplicateDispatchError,
+      );
     });
     expect(counters.built).toBe(1);
     expect(counters.closed).toBe(1);
@@ -90,7 +121,9 @@ describe('432c9933 AC1 runCycleCore closes the runner it built', () => {
   it('432c9933 AC1: a close() that fails is logged and neither masks the cycle result nor throws', async () => {
     const dagPath = writeAllCompleteDag();
     counters.closeError = new Error('child already gone');
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
     try {
       await expect(runCycleCore(dagPath, false)).resolves.toBeDefined();
       expect(counters.closed).toBe(1);
@@ -104,10 +137,14 @@ describe('432c9933 AC1 runCycleCore closes the runner it built', () => {
   it('432c9933 AC1: a close() that fails does not replace the error the cycle threw', async () => {
     const dagPath = writeAllCompleteDag();
     counters.closeError = new Error('child already gone');
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
     try {
       await withDagLock(dagPath, async () => {
-        await expect(runCycleCore(dagPath, false)).rejects.toBeInstanceOf(DuplicateDispatchError);
+        await expect(runCycleCore(dagPath, false)).rejects.toBeInstanceOf(
+          DuplicateDispatchError,
+        );
       });
       expect(counters.closed).toBe(1);
     } finally {
@@ -117,7 +154,9 @@ describe('432c9933 AC1 runCycleCore closes the runner it built', () => {
 
   it('432c9933 AC1: a runnerOverride is left open — the caller owns its lifetime', async () => {
     const dagPath = writeAllCompleteDag();
-    const override = new MockAgentRunner({ debugDir: path.join(TMP_ROOT, 'mock-debug') });
+    const override = new MockAgentRunner({
+      debugDir: path.join(TMP_ROOT, 'mock-debug'),
+    });
     const close = vi.fn(async () => undefined);
     (override as unknown as { close: () => Promise<void> }).close = close;
     await runCycleCore(dagPath, false, override);
@@ -167,7 +206,9 @@ describe('432c9933 AC1 calibrateCore closes a runner it built from a factory', (
 
   it('432c9933 AC1: a factory-built runner is closed once when the calibration throws', async () => {
     const { runner, state } = makeFakeRunner({ failFire: true });
-    await expect(calibrateCore('Haiku', () => runner as never, out(), poll)).rejects.toThrow('fire failed');
+    await expect(
+      calibrateCore('Haiku', () => runner as never, out(), poll),
+    ).rejects.toThrow('fire failed');
     expect(state.closed).toBe(1);
   });
 
