@@ -13,8 +13,8 @@
  *
  * ## Lane and command
  *
- * Run locally with `vitest.embedding.config.ts` after building backlog and
- * preparing the local model cache.
+ * Run locally after building backlog and preparing the model cache:
+ * `npx vitest run --config entrypoint/backlog/vitest.embedding.config.ts`.
  *
  * red: pending (user hold) — no run is recorded. Expected
  * failing assertions against a base where embedding is disabled or the drain loses the vector:
