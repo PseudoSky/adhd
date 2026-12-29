@@ -1,0 +1,15 @@
+{
+  "name": "@adhd/affected",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Plan and verify affected test runs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "affected": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {}
+}

@@ -30,16 +30,24 @@ import {
 } from '@adhd/agent-engine-orchestrator';
 import type { AgentDefinition } from '@adhd/agent-base-types';
 
-import { buildHarness, type Harness } from '../../helpers/integration/harness.js';
+import {
+  buildHarness,
+  type Harness,
+} from '../../helpers/integration/harness.js';
 import { createServer, type ServerDeps } from '../../../src/server.js';
-import { defaultPermissionGate, resolveAgentMcpServers } from '../../../src/defaults.js';
+import {
+  defaultPermissionGate,
+  resolveAgentMcpServers,
+} from '../../../src/defaults.js';
 
 /** Extra `createServer` deps a test may inject (e.g. a cwd/orchestrator stub). */
-type ServerOverrides = Partial<Pick<ServerDeps, 'resolveCwd' | 'dispatchSelf' | 'orchestrator'>>;
+type ServerOverrides = Partial<
+  Pick<ServerDeps, 'resolveCwd' | 'dispatchSelf' | 'orchestrator'>
+>;
 
 async function connectMcp(
   harness: Harness,
-  overrides: ServerOverrides = {}
+  overrides: ServerOverrides = {},
 ): Promise<{
   client: Client;
   close: () => Promise<void>;
@@ -62,7 +70,7 @@ async function connectMcp(
   await server.connect(serverTransport);
   const client = new Client(
     { name: 'native-tooling-host-e2e', version: '0.0.1' },
-    { capabilities: {} }
+    { capabilities: {} },
   );
   await client.connect(clientTransport);
   return {
@@ -117,7 +125,7 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
       await conn.client.callTool({
         name: 'agent_verify_mcp',
         arguments: { name: 'native-verify-agent' },
-      })
+      }),
     );
 
     // Without host-side resolution this would be [] (no stored mcpServers).
@@ -140,25 +148,37 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
       },
     });
 
-    const read = parse<{ mcpServers: Record<string, McpServerConfig>; nativeTooling: unknown }>(
+    const read = parse<{
+      mcpServers: Record<string, McpServerConfig>;
+      nativeTooling: unknown;
+    }>(
       await conn.client.callTool({
         name: 'agent_read',
         arguments: { name: 'portable-agent' },
-      })
+      }),
     );
 
     // No definition-time server baking (the old `withDefaultMcpServers` bug).
     expect(read.mcpServers).toEqual({});
-    expect(read.nativeTooling).toEqual({ fs: true, shell: true, dispatch: true });
+    expect(read.nativeTooling).toEqual({
+      fs: true,
+      shell: true,
+      dispatch: true,
+    });
 
     // The SAME stored definition resolves to each dispatching root, byte-identically.
     const storedSnapshot = JSON.stringify(read);
-    const dispatchSelf: McpServerConfig = { transport: 'stdio', command: 'npx', args: ['-y', '@adhd/agent-mcp'] };
+    const dispatchSelf: McpServerConfig = {
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@adhd/agent-mcp'],
+    };
     const atP = resolveAgentMcpServers(read, { cwd: '/P', dispatchSelf });
     const atQ = resolveAgentMcpServers(read, { cwd: '/Q', dispatchSelf });
     const fsRoot = (s: Record<string, McpServerConfig>): string => {
       const fs = s['fs'];
-      if (!fs || fs.transport !== 'stdio') throw new Error('no stdio fs server');
+      if (!fs || fs.transport !== 'stdio')
+        throw new Error('no stdio fs server');
       const args = fs.args ?? [];
       const root = args[args.length - 1];
       if (!root) throw new Error('fs server resolved without a root arg');
@@ -190,11 +210,13 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
       },
     });
 
-    const verified = parse<{ servers: Array<{ name: string; status: string }> }>(
+    const verified = parse<{
+      servers: Array<{ name: string; status: string }>;
+    }>(
       await conn.client.callTool({
         name: 'agent_verify_mcp',
         arguments: { name: 'explicit-agent' },
-      })
+      }),
     );
     expect(verified.servers.map((s) => s.name)).toEqual(['mine']);
     // `true` is not an MCP server, so the probe errors — but it WAS probed,
@@ -217,7 +239,11 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
     // each `task` — the consumer-visible outcome of task-time resolution.
     const resolvedPerFire: Array<Record<string, McpServerConfig>> = [];
     const stubOrchestrator = {
-      run: async (input: { executionContext: { agentDefinition: { mcpServers: Record<string, McpServerConfig> } } }) => {
+      run: async (input: {
+        executionContext: {
+          agentDefinition: { mcpServers: Record<string, McpServerConfig> };
+        };
+      }) => {
         resolvedPerFire.push(input.executionContext.agentDefinition.mcpServers);
         return { result: 'stub' };
       },
@@ -234,7 +260,9 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
       name: 'agent_create',
       arguments: {
         name: 'two-cwd-agent',
-        provider: OPENAI,
+        // The host constructs a provider before the stub runs. Use a local URL
+        // so the fixture needs no developer credentials and never calls a model.
+        provider: { ...OPENAI, baseURL: 'http://127.0.0.1:1/v1' },
         systemPrompt: 'hi',
         nativeTooling: { fs: true, shell: false, dispatch: false },
       },
@@ -244,28 +272,36 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
         await conn.client.callTool({
           name: 'agent_read',
           arguments: { name: 'two-cwd-agent' },
-        })
-      )
+        }),
+      ),
     );
 
     const { session_id } = parse<{ session_id: string }>(
-      await conn.client.callTool({ name: 'agent', arguments: { name: 'two-cwd-agent' } })
+      await conn.client.callTool({
+        name: 'agent',
+        arguments: { name: 'two-cwd-agent' },
+      }),
     );
 
     cwd = '/P';
-    await conn.client.callTool({
-      name: 'task',
-      arguments: { session_id, prompt: 'one' },
-    });
+    parse(
+      await conn.client.callTool({
+        name: 'task',
+        arguments: { session_id, prompt: 'one' },
+      }),
+    );
     cwd = '/Q';
-    await conn.client.callTool({
-      name: 'task',
-      arguments: { session_id, prompt: 'two' },
-    });
+    parse(
+      await conn.client.callTool({
+        name: 'task',
+        arguments: { session_id, prompt: 'two' },
+      }),
+    );
 
     const fsRoot = (map: Record<string, McpServerConfig>): string => {
       const fs = map['fs'];
-      if (!fs || fs.transport !== 'stdio') throw new Error('no stdio fs server resolved');
+      if (!fs || fs.transport !== 'stdio')
+        throw new Error('no stdio fs server resolved');
       const args = fs.args ?? [];
       const root = args[args.length - 1];
       if (!root) throw new Error('fs server resolved without a root arg');
@@ -281,8 +317,8 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
         await conn.client.callTool({
           name: 'agent_read',
           arguments: { name: 'two-cwd-agent' },
-        })
-      )
+        }),
+      ),
     );
     expect(storedAfter).toBe(storedAfterCreate);
   });
@@ -296,13 +332,21 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
     };
     const map = resolveAgentMcpServers(
       { nativeTooling: { fs: true, shell: true, dispatch: true } },
-      { cwd: '/P', dispatchSelf }
+      { cwd: '/P', dispatchSelf },
     );
 
     // Consumer-visible resolution: fs/shell are `srt`-wrapped stdio servers rooted
     // at the task cwd; `dispatch` references the REAL agent-mcp server.
-    expect(map['fs']).toMatchObject({ transport: 'stdio', command: 'srt', cwd: '/P' });
-    expect(map['shell']).toMatchObject({ transport: 'stdio', command: 'srt', cwd: '/P' });
+    expect(map['fs']).toMatchObject({
+      transport: 'stdio',
+      command: 'srt',
+      cwd: '/P',
+    });
+    expect(map['shell']).toMatchObject({
+      transport: 'stdio',
+      command: 'srt',
+      cwd: '/P',
+    });
     const fsArgs = (map['fs'] as { args?: string[] }).args ?? [];
     expect(fsArgs).toContain('/P');
     expect(map['agent-mcp']).toMatchObject({ transport: 'stdio' });
@@ -324,19 +368,26 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
     const registry = new McpClientRegistry(
       map,
       undefined,
-      [{ name: 'echo', description: 'echo', inputSchema: { type: 'object', properties: {} } }],
+      [
+        {
+          name: 'echo',
+          description: 'echo',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
       async (toolName: string) => {
         executed.push(toolName);
         return { echoed: toolName };
       },
-      ctx
+      ctx,
     );
     try {
       const client = await registry.getClient('agent-mcp');
       const out = await client.callTool('echo', {});
-      expect(executed, 'the resolved dispatch member must route to the real in-process surface').toEqual([
-        'echo',
-      ]);
+      expect(
+        executed,
+        'the resolved dispatch member must route to the real in-process surface',
+      ).toEqual(['echo']);
       expect(JSON.stringify(out)).toContain('echo');
     } finally {
       await registry.closeAll();
@@ -348,14 +399,22 @@ describe('native-tooling resolution at the real host (NAT-TOOL-4)', () => {
       nativeTooling: { dispatch: { permissions: { 'agent-mcp.*': 'deny' } } },
     } as unknown as AgentDefinition;
     expect(
-      defaultPermissionGate({ server: 'agent-mcp', tool: 'agent', agentDefinition: denied })
+      defaultPermissionGate({
+        server: 'agent-mcp',
+        tool: 'agent',
+        agentDefinition: denied,
+      }),
     ).toBe('deny');
 
     // TEETH (D11 #5/#6): without the deny rule the SAME call is allowed — the
     // rule, not some other path, is what refuses it.
     const allowed = { nativeTooling: {} } as unknown as AgentDefinition;
     expect(
-      defaultPermissionGate({ server: 'agent-mcp', tool: 'agent', agentDefinition: allowed })
+      defaultPermissionGate({
+        server: 'agent-mcp',
+        tool: 'agent',
+        agentDefinition: allowed,
+      }),
     ).toBe('allow');
   });
 });

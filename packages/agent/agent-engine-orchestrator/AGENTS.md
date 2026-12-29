@@ -6,13 +6,16 @@ LLM/agent-facing, factual notes for `@adhd/agent-engine-orchestrator`. Behaviour
 ## Live tests (env-gated, paid third-party model)
 
 Root `AGENTS.md` section 7 allows exactly one reason to gate a test behind an env flag: it calls a paid or external
-third-party service. This package has one such test.
+third-party service. This package has the following live tests.
 
-| Test file | Gate | Calls | Owner / approver |
-| --- | --- | --- | --- |
-| `test/e2e/anthropic-echo-live.e2e.ts` | `ADHD_AGENT_LIVE_ECHO=1` (plus `ANTHROPIC_API_KEY`) | a real paid model, Anthropic `claude-haiku-5-5` at effort `high`; at most 6 requests per run (hard counter), `max_tokens` 4096, no retries | **nix (repo owner)** |
+| Test file                                                          | Gate                                                       | Calls                                                                                                                                      | Owner / approver     |
+| ------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
+| `test/e2e/anthropic-echo-live.e2e.ts`                              | `ADHD_AGENT_LIVE_ECHO=1` (plus `ANTHROPIC_API_KEY`)        | a real paid model, Anthropic `claude-haiku-5-5` at effort `high`; at most 6 requests per run (hard counter), `max_tokens` 4096, no retries | **nix (repo owner)** |
+| Claude CLI concurrency, parallel dispatch, and prompt cache probes | `ADHD_CLAUDECLI_LIVE=1` with an authenticated `claude` CLI | real Anthropic `claude-haiku-4-5` requests                                                                                                 | **nix (repo owner)** |
 
-Rules for agents:
+The Claude CLI probes use `vitest.live.config.ts`. Run that configuration directly after explicit owner authorization. Keep `ADHD_CLAUDECLI_LIVE` unset in CI and in Nx targets. The ordinary `e2e` configuration still runs the offline bridge and subprocess tests.
+
+Rules for the Anthropic echo test:
 
 - **Never run it** unless the owner (nix (repo owner)) has given an explicit go in the current task. Do not set
   `ADHD_AGENT_LIVE_ECHO` in a shell, a script, an nx target, an `.env` file or CI configuration.
