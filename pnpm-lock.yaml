@@ -396,8 +396,8 @@ importers:
   entrypoint/agent-mcp:
     dependencies:
       '@anthropic-ai/sandbox-runtime':
-        specifier: ^0.0.78
-        version: 0.0.78
+        specifier: ^0.0.83
+        version: 0.0.83
       '@modelcontextprotocol/server-filesystem':
         specifier: 2026.7.10
         version: 2026.7.10(zod@4.4.3)
@@ -944,8 +944,8 @@ importers:
         specifier: ^2.3.13
         version: link:../agent-base-types
       '@anthropic-ai/sandbox-runtime':
-        specifier: ^0.0.78
-        version: 0.0.78
+        specifier: ^0.0.83
+        version: 0.0.83
       '@modelcontextprotocol/server-filesystem':
         specifier: 2026.7.10
         version: 2026.7.10(zod@4.4.3)
@@ -2027,10 +2027,15 @@ packages:
     resolution: {integrity: sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==}
     dev: true
 
-  /@anthropic-ai/sandbox-runtime@0.0.78:
-    resolution: {integrity: sha512-YAIcybXTp7MZkBjasnkR1E3yxnf7u6kUkyW0vZrtsAZ9tyJGMaugWETmquPZs0YvW0sR0VnZeMfS0gsN/wQiVQ==}
-    engines: {node: '>=20.11.0'}
+  /@anthropic-ai/sandbox-runtime@0.0.83:
+    resolution: {integrity: sha512-yEusORnVJrNseF/9fvjVYyk6tr79/aFbIB3T/X8p2puLZdaaiGNeYN50v0CE+1DT70v7XuzKOAnTivh1f5cksA==}
+    engines: {node: '>=22.12.0'}
     hasBin: true
+    peerDependencies:
+      '@microsoft/mxc-sdk': ^1.0.1
+    peerDependenciesMeta:
+      '@microsoft/mxc-sdk':
+        optional: true
     dependencies:
       '@pondwader/socks5-server': 1.0.10
       commander: 12.1.0

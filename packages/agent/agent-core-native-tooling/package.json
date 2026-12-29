@@ -13,7 +13,7 @@
   ],
   "dependencies": {
     "@adhd/agent-base-types": "^2.3.13",
-    "@anthropic-ai/sandbox-runtime": "^0.0.78",
+    "@anthropic-ai/sandbox-runtime": "^0.0.83",
     "@modelcontextprotocol/server-filesystem": "2026.7.10",
     "tslib": "^2.6.0"
   },

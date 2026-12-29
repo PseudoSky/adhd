@@ -145,7 +145,9 @@ beforeAll(async () => {
   home = join(workdir, 'home');
   production = join(home, '.adhd', 'backlog', 'production');
   dataDir = join(production, 'data');
-  // Pre-create the sibling dirs so a denial is EPERM (policy), never ENOENT (missing dir).
+  // Install the empty data root on the host, as required for a Linux bind mount.
+  // Keep the siblings present so the controls exercise access rather than lookup.
+  await mkdir(dataDir, { recursive: true });
   for (const d of [
     '.adhd/agent-mcp',
     '.adhd/other',
@@ -174,10 +176,10 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
   it('AC7.4 NEGATIVE CONTROL: with the backlog allow entry removed, the real adhd-backlog call is denied', () => {
     const r = runInSandbox(policyFor('no-backlog', []), BACKLOG_QUERY);
     expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).not.toBe(0);
-    // The failure is the F2 symptom itself (EPERM creating the store dir), not an unrelated crash.
-    expect(`${r.stdout}${r.stderr}`).toMatch(
-      /EPERM: operation not permitted, mkdir '[^']*\.adhd\/backlog/,
-    );
+    // macOS and Linux report different errors for the same denied store write.
+    const output = `${r.stdout}${r.stderr}`;
+    expect(output).toMatch(/EPERM|EACCES|EROFS|access is denied|read-only/i);
+    expect(output).toMatch(/\.adhd\/backlog\/production\/data/);
     expect(listFiles(dataDir)).toEqual([]);
   });
 
