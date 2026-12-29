@@ -23,6 +23,15 @@
  *     project changelog entries `version` generated)
  *   - `published-state.json` at the workspace root, IF present and modified
  *     (the cache write-through from `reconcile`/`publish`)
+ *   - `pnpm-lock.yaml` at the workspace root, IF modified (a release
+ *     re-resolves workspace ranges, so the lockfile changes with it; a release
+ *     that leaves it dirty is not a completed release — backlog a4d346ae).
+ *     The lockfile is REGENERATED here first (e98bb455 AC1): `pnpm release`
+ *     bumps versions/ranges but never relocks, so when any package.json is dirty
+ *     and a non-mutating `pnpm install --frozen-lockfile --lockfile-only` probe
+ *     reports drift, `pnpm install --lockfile-only --no-frozen-lockfile
+ *     --prefer-offline` rewrites it (lib/lockfile-sync.js). `--dry-run` never
+ *     writes: it runs only the probe and lists `pnpm-lock.yaml` as "would regenerate".
  *
  * Anything else dirty in the tree (unrelated in-flight work from another
  * agent/human) is left completely untouched — never staged, never touched.
@@ -38,6 +47,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { createRequire } from 'node:module';
+
+const { syncLockfileForRelease } = createRequire(import.meta.url)('../../lib/lockfile-sync.js');
 
 /**
  * Locate the workspace root by walking up from the CALLER's cwd to find
@@ -100,16 +112,64 @@ function isReleaseArtifact(relPath) {
   return isPkgJson || isChangelog;
 }
 
-function collectReleasePaths() {
+function collectReleasePaths({ dryRun = false } = {}) {
+  // e98bb455 AC1: relock BEFORE reading the dirty set so the regenerated
+  // pnpm-lock.yaml shows up in it (a dry run only probes and adds it below).
+  const sync = syncLockfileForRelease({ cwd: workspaceRoot, dirtyPaths: dirtyPaths(), dryRun });
+  if (sync.action === 'failed') throw new Error(`release-commit: lockfile sync FAILED — ${sync.message}`);
+  if (sync.action === 'regenerated') console.error('release-commit: regenerated pnpm-lock.yaml (pnpm install --lockfile-only)');
   const dirty = dirtyPaths();
   const paths = dirty.filter(isReleaseArtifact);
   if (dirty.includes('published-state.json')) paths.push('published-state.json');
+  // a4d346ae: a release re-resolves workspace dependency ranges, so
+  // `pnpm install` / `nx release` rewrite `pnpm-lock.yaml`. It is part of the
+  // release output; leaving it out left the tree dirty after a "completed"
+  // release (and the next agent's commit swept it in).
+  if (dirty.includes('pnpm-lock.yaml') || sync.action === 'would-regenerate') paths.push('pnpm-lock.yaml');
   return paths;
+}
+
+/**
+ * Paths currently STAGED in the index that are NOT part of this release's
+ * intended path set — i.e. another agent's/human's in-flight work.
+ *
+ * DEFECT 9de522a4-b5ce-464e-9d03-67d47f3b1fc1 (HIGH): the commit below used
+ * to be `git commit -m <msg>` with NO pathspec, which commits the ENTIRE
+ * index. `git add -- <paths>` had staged our release files, but any file
+ * ALREADY staged by a concurrent process rode along into the release commit.
+ * This was not hypothetical: `tools/nx-plugins/build/executors/smoke-test/
+ * task-report.mjs` was staged in the repo for a whole session.
+ *
+ * The primary fix is a PATHSPEC-SCOPED commit (`git commit -m <msg> -- <paths>`),
+ * which commits only these paths' staged content and LEAVES every other staged
+ * entry in the index untouched (empirically verified: a pre-staged foreign file
+ * stays staged after such a commit). This helper is DEFENSE-IN-DEPTH: a
+ * non-blocking, visible NOTE so a human can see foreign staged work is present
+ * and being deliberately left behind. It is a NOTE rather than a refusal on
+ * purpose — a concurrent multi-agent repo routinely has unrelated staged work,
+ * so refusing would make the tool fire on normal WIP; the pathspec commit is
+ * what actually guarantees correctness, not the refusal.
+ */
+function stagedOutside(intended) {
+  const res = git(['diff', '--cached', '--name-only']);
+  if (res.status !== 0) return [];
+  const want = new Set(intended);
+  return res.stdout
+    .split('\n')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .filter((p) => !want.has(p));
 }
 
 function main() {
   const dryRun = process.argv.includes('--dry-run');
-  const paths = collectReleasePaths();
+  let paths;
+  try {
+    paths = collectReleasePaths({ dryRun });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
 
   if (paths.length === 0) {
     console.error('release-commit: nothing to commit — no bumped package.json/CHANGELOG.md or published-state.json changes found.');
@@ -128,13 +188,27 @@ function main() {
   }
 
   // Explicit pathspecs only — never `-A`/`.` — so unrelated concurrent work
-  // (another agent's in-flight edits) is never swept into this commit.
+  // (another agent's in-flight edits) is never staged.
   const addRes = git(['add', '--', ...paths]);
   if (addRes.status !== 0) {
     console.error(`release-commit: git add FAILED:\n${addRes.stderr || addRes.stdout}`);
     return addRes.status ?? 1;
   }
-  const commitRes = git(['commit', '-m', message]);
+  // Defense-in-depth: surface (but do not block on) any OTHER staged path. The
+  // pathspec-scoped commit below is what actually excludes it — see
+  // stagedOutside() for why this is a NOTE, not a refusal.
+  const foreign = stagedOutside(paths);
+  if (foreign.length > 0) {
+    console.error(
+      `release-commit: NOTE — ${foreign.length} unrelated staged path(s) present; the pathspec-scoped commit leaves them untouched in the index:`
+    );
+    for (const p of foreign) console.error(`  - ${p}`);
+  }
+  // PATHSPEC-SCOPED (defect 9de522a4): the trailing `-- <paths>` means git
+  // commits only THESE paths' staged content; an already-staged foreign file
+  // is NOT swept in and remains staged. Without the pathspec this commits the
+  // whole index.
+  const commitRes = git(['commit', '-m', message, '--', ...paths]);
   if (commitRes.status !== 0) {
     console.error(`release-commit: git commit FAILED:\n${commitRes.stderr || commitRes.stdout}`);
     return commitRes.status ?? 1;

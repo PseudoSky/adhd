@@ -2,17 +2,27 @@
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "useDaemonProcess": false,
   "defaultBase": "main",
-  "cacheDirectory": ".nx/cache",
   "sync": {
-    "disabledTaskSyncGenerators": [
-      "@nx/js:typescript-sync"
-    ]
+    "disabledTaskSyncGenerators": ["@nx/js:typescript-sync"]
+  },
+  "tui": {
+    "enabled": false
   },
   "namedInputs": {
     "default": [
       "{projectRoot}/**/*",
       "!{projectRoot}/dist/**",
+      "!{projectRoot}/package.json",
+      "!{projectRoot}/CHANGELOG.md",
+      "manifest",
       "sharedGlobals"
+    ],
+    "pkgManifest": ["{projectRoot}/package.json"],
+    "manifest": [
+      {
+        "json": "{projectRoot}/package.json",
+        "excludeFields": ["version"]
+      }
     ],
     "production": [
       "default",
@@ -22,6 +32,7 @@
       "!{projectRoot}/eslint.config.mjs",
       "!{projectRoot}/eslint.config.js",
       "!{projectRoot}/**/?(*.)+(spec|test).[jt]s?(x)?(.snap)",
+      "!{projectRoot}/test/**/*",
       "!{projectRoot}/tsconfig.spec.json",
       "!{projectRoot}/jest.config.[jt]s",
       "!{projectRoot}/src/test-setup.[jt]s",
@@ -35,6 +46,8 @@
       "{workspaceRoot}/tools/vite-plugins/source-resolution.mjs",
       "{workspaceRoot}/tools/vite-plugins/vitest-pool-defaults.mjs",
       "{workspaceRoot}/tools/vite-plugins/copy-readme.mjs",
+      "{workspaceRoot}/packages/workspace/workspace-base-vite-paths/src/**/*",
+      "!{workspaceRoot}/packages/workspace/workspace-base-vite-paths/src/**/?(*.)+(spec|test).[jt]s?(x)",
       "{workspaceRoot}/tools/nx-plugins/build/**/*",
       "{workspaceRoot}/tools/nx-plugins/lint/**/*",
       "{workspaceRoot}/eslint.config.mjs",
@@ -112,9 +125,7 @@
         "testTargetName": "test",
         "testMode": "run"
       },
-      "exclude": [
-        "vitest.config.ts"
-      ]
+      "exclude": ["vitest.config.ts"]
     },
     {
       "plugin": "@nx/js/typescript",
@@ -133,7 +144,9 @@
         "packages/agent/agent-store-tools/tsconfig.lib.json",
         "packages/apigen/apigen-generator-nx/tsconfig.lib.json",
         "packages/workspace/workspace-base-tools/tsconfig.lib.json",
-        "packages/workspace/workspace-codegen-nx/tsconfig.lib.json"
+        "packages/workspace/workspace-codegen-nx/tsconfig.lib.json",
+        "packages/agent/agent-core-native-tooling/tsconfig.lib.json",
+        "packages/agent/agent-plugin-tracing/tsconfig.lib.json"
       ],
       "options": {
         "build": {
@@ -145,15 +158,24 @@
     {
       "plugin": "@nx/js/typescript",
       "//": "Second scoped registration: dispatch-cli's bespoke second-pass compile (`build-bin`) is a distinct tsc pass over `tsconfig.build-bin.json`, so it is inferred under its own target name rather than shadowing the vite `build`. Scoped to that single config file.",
-      "include": [
-        "entrypoint/dispatch-cli/tsconfig.build-bin.json"
-      ],
+      "include": ["entrypoint/dispatch-cli/tsconfig.build-bin.json"],
       "options": {
         "build": {
           "targetName": "build-bin",
           "configName": "tsconfig.build-bin.json"
         }
       }
+    },
+    {
+      "plugin": "@nx/eslint/plugin",
+      "options": {
+        "targetName": "lint"
+      },
+      "include": [
+        "packages/agent/agent-plugin-tracing/**/*",
+        "packages/apigen/apigen-plugin-policy/**/*",
+        "packages/policy/policy-core-client/**/*"
+      ]
     }
   ],
   "generators": {
@@ -188,31 +210,33 @@
     }
   },
   "targetDefaults": {
-    "@nx/vite:build": {
-      "cache": true,
-      "dependsOn": [
-        "^build"
-      ],
-      "inputs": [
-        "production",
-        "^production"
-      ]
-    },
+    "@nx/vite:build": [
+      {
+        "cache": true,
+        "dependsOn": ["^build"],
+        "inputs": ["production", "^production"]
+      },
+      {
+        "//": "Publishable projects (tagged `inputs:runtime-closure` by tools/nx-plugins/build/plugin.js) hash only the RUNTIME closure of their dependencies — `depsProduction`, a per-project named input of literal globs — instead of `^production`, which widens over devDependency/test-only edges (0b9505ff). `test` keeps `^production` on purpose: tests execute dev-dependency source.",
+        "filter": {
+          "projects": ["tag:inputs:runtime-closure"]
+        },
+        "inputs": ["production", "depsProduction"]
+      }
+    ],
     "test": {
+      "//": "`dependentTasksOutputFiles` closes backlog 62535ce7: a `test` target may `dependsOn` a task of a project OUTSIDE its Nx project graph — e.g. dispatch-cli spawns agent-mcp's BUILT entry as an external MCP boundary and names `agent-mcp:dist-manifest` in test.dependsOn, but imports nothing from agent-mcp, so `^production` never sees agent-mcp's source or dist. The task-dependsOn REBUILDS agent-mcp/dist, yet the consumer test's hash did not change and Nx served a STALE cached PASS across a real rebuild (reproduced in bucket-h). `transitive: true` is REQUIRED, not stylistic: the direct dependency `agent-mcp:dist-manifest` resolves NO outputs (its @adhd/nx-build:manifest executor declares none), so a non-transitive glob matches nothing — the artifact is materialized by the transitive `agent-mcp:build`, which declares `{projectRoot}/dist`. The glob is the CODE-bearing extensions only (cache-dag AC9): `dist/package.json`/README/CHANGELOG are rewritten in place by `assets`/`dist-manifest` concurrently with downstream hashing, so a `**/*` glob hashed a racy intermediate state and made `test` miss on a second identical run (29 of 67 `test` tasks measured); those files are pure functions of source inputs already in the hash (own `default`, deps' `^production`). The hasher restricts the match to files inside a declared output of an upstream task in the task graph.",
       "cache": true,
-      "dependsOn": [
-        "lint",
-        "^build"
-      ],
+      "dependsOn": ["lint", "^build"],
       "inputs": [
         "default",
         "^production",
         {
-          "externalDependencies": [
-            "vitest",
-            "better-sqlite3",
-            "drizzle-orm"
-          ]
+          "externalDependencies": ["vitest", "better-sqlite3", "drizzle-orm"]
+        },
+        {
+          "dependentTasksOutputFiles": "**/*.{js,mjs,cjs,d.ts,d.mts,d.cts}",
+          "transitive": true
         }
       ],
       "options": {
@@ -220,23 +244,31 @@
         "command": "vitest run --config {projectRoot}/vite.config.ts"
       }
     },
-    "build": {
-      "dependsOn": [
-        "^build",
-        "typecheck"
-      ],
-      "inputs": [
-        "production",
-        "^production"
-      ]
-    },
-    "typecheck": {
-      "cache": true,
-      "inputs": [
-        "production",
-        "^production"
-      ]
-    },
+    "build": [
+      {
+        "cache": true,
+        "dependsOn": ["^build", "typecheck"],
+        "inputs": ["production", "^production"]
+      },
+      {
+        "filter": {
+          "projects": ["tag:inputs:runtime-closure"]
+        },
+        "inputs": ["production", "depsProduction"]
+      }
+    ],
+    "typecheck": [
+      {
+        "cache": true,
+        "inputs": ["production", "^production"]
+      },
+      {
+        "filter": {
+          "projects": ["tag:inputs:runtime-closure"]
+        },
+        "inputs": ["production", "depsProduction"]
+      }
+    ],
     "nx-release-publish": {
       "dependsOn": [
         "build",
@@ -248,18 +280,8 @@
       ]
     },
     "lint": {
-      "dependsOn": [
-        "sync-deps-check"
-      ]
+      "cache": true
     }
-  },
-  "targetDependencies": {
-    "build": [
-      {
-        "target": "build",
-        "projects": "dependencies"
-      }
-    ]
   },
   "release": {
     "projectsRelationship": "independent",
@@ -290,5 +312,6 @@
     "releaseTag": {
       "pattern": "{projectName}@{version}"
     }
-  }
+  },
+  "analytics": false
 }

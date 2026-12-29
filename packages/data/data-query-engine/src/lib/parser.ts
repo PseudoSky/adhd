@@ -1,7 +1,37 @@
 import { Transform as _ } from '@adhd/data-base-transforms';
 import { BooleanExpression, OrderByExpression } from './expressions';
+import { QueryValidationError } from './errors';
 import { operators } from './filters';
 import { OrderByOperation } from './operators';
+import { compileAccessor, PathGetter } from './path';
+
+/**
+ * Compile-time operator sugar: `_between` / `_nbetween` are the single-range
+ * spellings of `_in_datetimerange` / `_nin_datetimerange`. Desugaring happens at
+ * the ONE point before operator dispatch (here), so the operator table keeps
+ * exactly one entry per real predicate and the sugar can never drift into a
+ * second code path. `[a, b]` becomes `[[a, b]]`.
+ */
+const OPERATOR_SUGAR: Record<string, string> = {
+  _between: '_in_datetimerange',
+  _nbetween: '_nin_datetimerange',
+};
+
+function desugarOperators(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(desugarOperators);
+  if (node === null || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    const mapped = OPERATOR_SUGAR[key];
+    if (mapped !== undefined) {
+      // A single `[from, to]` becomes a one-range list for the general operator.
+      out[mapped] = Array.isArray(value) ? [value] : value;
+      continue;
+    }
+    out[key] = desugarOperators(value);
+  }
+  return out;
+}
 
 function findLogicalParent(path: string[]): string {
   const stack = [...path].slice(0, -1);
@@ -17,6 +47,9 @@ function findLogicalParent(path: string[]): string {
 export function compileWhere(
   query: BooleanExpression
 ): (obj: Record<string, unknown>) => boolean {
+  // Normalize sugar (`_between`/`_nbetween`) BEFORE anything reads the tree, so
+  // every downstream step sees only real operators. `query` is a local param.
+  query = desugarOperators(query) as BooleanExpression;
   // Compile phase: analyze query tree once
   const logical = _.allPaths(query, (key) =>
     ['_and', '_or', '_not'].includes(key.toString())
@@ -41,6 +74,7 @@ export function compileWhere(
   const fieldDeps = {} as Record<string, string[]>;
   type CompiledFilter = {
     field: string;
+    get: PathGetter;
     op: (typeof operators)[string] | undefined;
     key: string;
     value: unknown;
@@ -56,13 +90,29 @@ export function compileWhere(
       fieldDeps[depKey] = [...(fieldDeps[depKey] || []), key];
       const op = operators[opName];
       if (!op) {
-        console.error(
-          `@adhd/query where operation ${opName} does not exist. Try one of ${Object.keys(
-            operators
-          )}`
+        // Fail LOUD, never silently. An unknown `_`-prefixed key is either a
+        // typo'd operator or an aggregate node that does not belong in `where`
+        // (e.g. `_having`). The rejected `_having`-as-sugar design (d2d72095)
+        // logged and skipped here, so the aggregate silently no-op'd and the
+        // query returned wrong rows — SPEC AC-6 / AC-15 forbid that.
+        throw new QueryValidationError(
+          `@adhd/query: unknown operator "${opName}" in a where expression. ` +
+            `Aggregates are not representable under \`where\` — use the top-level ` +
+            `\`having\` field (over \`aggregate\` output fields). Known operators: ${Object.keys(
+              operators
+            ).join(', ')}`
         );
       }
-      return [...res, { field: fieldKey, key, op, value: _.get(query, item) }];
+      return [
+        ...res,
+        {
+          field: fieldKey,
+          get: compileAccessor(fieldKey),
+          key,
+          op,
+          value: _.get(query, item),
+        },
+      ];
     },
     [] as CompiledFilter[]
   );
@@ -106,7 +156,9 @@ export function compileWhere(
 
     for (const item of compiledFilters) {
       if (!item.op) continue;
-      const input = _.get(obj, item.field);
+      // Unified resolver: exact-name-first (so a grouped key stored FLAT under
+      // its raw dotted path is found) then path-walk.
+      const input = item.get(obj);
       results[item.key as string] = item.op(input)(item.value);
     }
 

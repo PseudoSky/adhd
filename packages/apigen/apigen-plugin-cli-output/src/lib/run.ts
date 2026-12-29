@@ -260,14 +260,83 @@ function paramsText(params: ParamInfo[] | undefined): string {
     .join(', ');
 }
 
-/** Human-readable command listing, derived from the live OpPlan-keyed route table (never hardcoded). */
-function formatUsage(routes: Map<string, CliRoute>): string {
-  const lines = ['Available commands:', ''];
+/**
+ * The `--flag` spellings a route actually ACCEPTS, kebab-case only — the same
+ * non-alias projection {@link parseArgs}'s unknown-option error already lists
+ * (BUG-BACKLOG-CLI-FLAG-CASE-MISMATCH-001: camelCase aliases are accepted on
+ * input but never advertised). Sorted so the rendered order is deterministic.
+ *
+ * This is the per-route FACT the usage listing is built from. The help must
+ * describe only what a route declares: the previous unconditional footer
+ * claimed "per-field flags are also accepted" for EVERY route, which is false
+ * for a one-token verb whose schema decomposes to a single `--input '<json>'`
+ * envelope (the whole `backlog`/`batch action` surface — `get --uid X` is
+ * rejected as `Unknown option: --uid. Available: --input`). Reading the fact
+ * off `plan.cliFlags` is the structural fix: no route is special-cased, and a
+ * host whose schema DOES decompose into per-field flags (e.g. an extracted
+ * `getItem(id, includeArchived)` → `--id`, `--include-archived`) still
+ * advertises them.
+ */
+function advertisedFlags(plan: OpPlan): string[] {
+  return [...plan.cliFlags.entries()]
+    .filter(([, flag]) => flag.aliasOf === undefined)
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
+ * Human-readable command listing, derived from the live OpPlan-keyed route
+ * table (never hardcoded) — rendered as TWO labelled sections so the help text
+ * reflects the SAME dispatch distinction `matchCommand` already makes:
+ *
+ *  - **Namespaced verbs** (`namespace + verb`) — a `--use` MOUNT plugin's
+ *    synthetic operations (`plan.isMount`), e.g. `batch action`. Additive:
+ *    every apigen host that mounts a plugin gains this section.
+ *  - **Verbs** (one-token) — the host package's own source operations.
+ *
+ * Each command line ADVERTISES EXACTLY the flags that command accepts, read
+ * from its `plan.cliFlags`; a command that declares none renders `(no flags)`.
+ * The heading and footer therefore make no capability claim about a route that
+ * the route does not itself declare — fixing the false, unconditional
+ * "(per-field flags are also accepted; run `<verb> --help` for a verb's own
+ * flags)" footer and the "per-field flags" section heading, neither of which
+ * held for the `--input '<json>'`-only verbs the footer was printed beside.
+ *
+ * The classification is `plan.isMount`, not `cli.path.length`: a host's own
+ * verbs also carry their package namespace as the first path segment
+ * (`backlog get`), so a length test cannot distinguish them from a mount's
+ * `namespace verb` — `isMount` is the structural fact.
+ */
+export function formatUsage(routes: Map<string, CliRoute>): string {
   const sorted = [...routes.entries()].sort(([a], [b]) => a.localeCompare(b));
-  for (const [key, { plan }] of sorted) {
-    const text = paramsText(plan.params);
-    lines.push(`  ${key}${text ? `  { ${text} }` : ''}`);
+  const namespaced: Array<[string, CliRoute]> = [];
+  const verbs: Array<[string, CliRoute]> = [];
+  for (const entry of sorted) {
+    (entry[1].plan.isMount ? namespaced : verbs).push(entry);
   }
+
+  const render = ([key, { plan }]: [string, CliRoute]): string => {
+    const text = paramsText(plan.params);
+    const flags = advertisedFlags(plan);
+    const flagNote = flags.length
+      ? `  [${flags.map((f) => `--${f}`).join(', ')}]`
+      : '  (no flags)';
+    return `  ${key}${text ? `  { ${text} }` : ''}${flagNote}`;
+  };
+
+  const lines = [
+    'Available commands:',
+    '',
+    'Namespaced verbs (namespace + verb):',
+  ];
+  if (namespaced.length === 0) lines.push('  (none)');
+  else for (const entry of namespaced) lines.push(render(entry));
+  lines.push('');
+  lines.push('Verbs (one-token):');
+  if (verbs.length === 0) lines.push('  (none)');
+  else for (const entry of verbs) lines.push(render(entry));
+  lines.push('');
+  lines.push('Each command lists the flags it accepts in [brackets].');
   return lines.join('\n');
 }
 
@@ -421,9 +490,9 @@ export interface CliRawCall {
 }
 
 /** One registered command: its `OpPlan` plus the dispatch closure bound to it (`(call) => dispatchForPlan(plan, invoke, call, opts)`). */
-interface CliRoute {
+export interface CliRoute {
   plan: OpPlan;
-  dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx'>) => Promise<LayerResult>;
+  dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx' | 'transport'>) => Promise<LayerResult>;
 }
 
 /**
@@ -450,7 +519,7 @@ class CliTransportAdapter implements TransportAdapter<CliRawCall> {
 
   registerRoute(
     plan: OpPlan,
-    dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx'>) => Promise<LayerResult>
+    dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx' | 'transport'>) => Promise<LayerResult>
   ): void {
     this.routes.set(plan.cli.path.join(' '), { plan, dispatch });
   }
@@ -460,7 +529,7 @@ class CliTransportAdapter implements TransportAdapter<CliRawCall> {
     return this.routes;
   }
 
-  readCall(raw: CliRawCall, plan: OpPlan): Omit<RuntimeCall, 'operation' | 'ctx'> {
+  readCall(raw: CliRawCall, plan: OpPlan): Omit<RuntimeCall, 'operation' | 'ctx' | 'transport'> {
     const { domainArgs, envelope } = parseArgs(raw.rest, plan.cliFlags);
     return { domainArgs, envelope, signal: this.signal };
   }
@@ -627,6 +696,7 @@ export async function run(input: RunInput): Promise<void> {
           domainArgs: call.domainArgs,
           envelope: call.envelope,
           signal: call.signal,
+          transport: 'cli',
         },
         opts as InvokeOptions
       ),

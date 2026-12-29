@@ -79,30 +79,30 @@
  * also require for OTHER verbs).
  */
 
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import type { ISessionStamp } from './session-stamp.js';
 import type { AdapterTransaction } from '@adhd/sox-store-adapter';
+import { assertGitContextWithinCap } from './create-issue.js';
+import { type ICitation } from '../citation.js';
 import {
-  assertGitContextWithinCap,
-  type ICitationInput,
-} from './create-issue.js';
+  appendCitationTx,
+  resolveCitationShas,
+  type ICitationVerification,
+} from './citation.js';
+import { reconcileMembershipTx } from './membership.js';
 import {
   type IResolvedProjectRow,
-  mintOrResolveCatalogTx,
-  projectHasKnownPath,
+  mintOrResolveStatusTx,
   resolveEdgeKindTx,
   resolveProjectPolicy,
 } from './catalog.js';
 import { writeAudit } from './audit.js';
-import { isMissingPathError, resolveCitationTarget } from './citation-path.js';
+import { resolveSiblingProjectRootsTx } from './citation-path.js';
 import {
   CitationRequiredError,
-  CitationUnverifiableError,
-  ClaimHeldError,
+  ActorMismatchError,
   InvalidArgumentError,
-  IssueNotFoundError,
   NoteRequiredError,
-  citationReadError,
+  ObligationUnsatisfiedError,
   assertNotBareRoleLiteral,
 } from './errors.js';
 import {
@@ -110,28 +110,52 @@ import {
   canonicalJSONStringify,
   executeWriteTransaction,
   getNodeByRowidTx,
-  getNodeByUidTx,
   invalidateEdgeTx,
   nowISO,
   sha256Hex,
   writeEdgeTx,
   writeNodeTx,
   resolveLiveIssueTx,
+  resolveUidPrefixTx,
 } from './tx.js';
+import { nextRevision } from './revision.js';
 import { extractClaimMeta, isClaimStale } from './claim-lease.js';
 import { resolveIssueStatusTx } from './issue-status.js';
+import { evaluateTransitionGateTx, type IGateEvaluation } from './gate.js';
 
-export interface ITransitionInput {
+/**
+ * The closed reason enum for a SUPERSEDED transition (ADR-0007 additive form,
+ * S02.T1). OPTIONAL on the wire: a reasonless SUPERSEDED still succeeds and
+ * returns `warnings:["superseded-without-reason"]`.
+ */
+export const SUPERSEDE_REASONS = [
+  'prior-model-premise-deletion',
+  'imported-never-transitioned',
+  'deliberate-plan-retirement',
+  'status-token-correction',
+  'obsolete-by-obsolescence',
+] as const;
+export type SupersedeReason = (typeof SUPERSEDE_REASONS)[number];
+
+/** The warning a SUPERSEDED transition carries when it names no reason. */
+export const SUPERSEDED_WITHOUT_REASON_WARNING = 'superseded-without-reason';
+
+/** `toStatus` names the SUPERSEDED status (case-insensitive on the resolved name). */
+function isSupersededStatusName(name: string | undefined): boolean {
+  return typeof name === 'string' && name.trim().toUpperCase() === 'SUPERSEDED';
+}
+
+export interface ITransitionInput extends ISessionStamp {
   /** The `issue` uid to transition (§6.3, an "Issue verb"). */
   uid: string;
   /** The identity of the acting agent or person (§6.3's opening rule). REQUIRED. */
   by: string;
-  /** catalog name or uid. An unresolved NAME mints a new status row with `terminal:false` (exactly like `create`'s own `status` field, §6.3.2/§6.1); a uid-shaped ref that does not resolve throws `CatalogNotFoundError('status', ref)`. */
+  /** catalog name or uid. An unresolved NAME is minted via `mintOrResolveStatusTx` (exactly like `create`'s own `status` field, §6.3.2/§6.1): a name in the frozen reserved terminal table (`RESERVED_TERMINAL_STATUS_NAMES`, `catalog.ts`) seeds `terminal:true`, every other name seeds `terminal:false`; a uid-shaped ref that does not resolve throws `CatalogNotFoundError('status', ref)`. */
   toStatus: string;
   /** REQUIRED unless `project_policy.transition_requires_note` is `false` (default `true`) — optional in the type; enforced at runtime (`NoteRequiredError`), never at the TS level. */
   note?: string;
   /** REQUIRED (≥1) when `project_policy.citation_required` is `true` AND `toStatus` resolves to a terminal status. Written as `citation` nodes + `has_citation` edges exactly like `create`'s own citations. */
-  citations?: ICitationInput[];
+  citations?: ICitation[];
   /**
    * The item-level disclosure-contract git context — the SAME plain metadata
    * scalar `create`'s own `gitContext` field writes (repo `AGENTS.md`'s "Cite
@@ -142,6 +166,24 @@ export interface ITransitionInput {
    * per-citation `ref` — it rides the issue, never a `citation` node.
    */
   gitContext?: string;
+  /**
+   * A recorded override of a refusing obligation (C5, DESIGN §2 Primitive 3).
+   * Honoured ONLY when the caller is in the refusing obligation's
+   * `override.actors`; a reason is ALWAYS required (never a configurable
+   * boolean) and is recorded on the audit row. A claimed override by a
+   * non-listed actor, or one with a blank reason, throws
+   * `OverrideNotPermittedError`.
+   */
+  override?: { reason: string };
+  /**
+   * Only valid when `toStatus` resolves to SUPERSEDED. The uid (or unique
+   * prefix) of the successor issue. A `supersedes` edge FROM this (retired)
+   * issue TO the successor is written in the SAME transaction as the status
+   * change, so an unresolvable successor leaves the status unchanged.
+   */
+  supersededBy?: string;
+  /** Only valid when `toStatus` resolves to SUPERSEDED. Closed enum {@link SUPERSEDE_REASONS}; an out-of-enum value is `invalid_argument`. */
+  reason?: SupersedeReason;
 }
 
 export interface ITransitionOutcome {
@@ -152,6 +194,8 @@ export interface ITransitionOutcome {
   closedAt?: string;
   /** The minted `transition` node's own uid, for audit-trail addressing. */
   transitionUid: string;
+  /** Non-fatal advisories (e.g. `superseded-without-reason`); absent when none. */
+  warnings?: string[];
 }
 
 function assertNonBlank(
@@ -227,45 +271,6 @@ async function resolveIssueProjectTx(
   };
 }
 
-/**
- * §8.5's two-branch citation-sha rule, identical to `create-issue.ts`'s own
- * (private, unexported) `computeCitationSha` — duplicated here per this
- * package's established per-file convention (see this file's own doc comment
- * on {@link resolveIssueProjectTx}).
- *
- * `allowedExternalRoots` is the project policy's typed carve-out (BUG
- * c6d35272): in-project resolution stays the DEFAULT, and a target outside the
- * root is accepted only under an allowlisted external root, decided by
- * canonical (symlink-resolved) containment in `citation-path.ts`'s
- * {@link resolveCitationTarget}. The read itself happens only after
- * acceptance; ENOENT/ENOTDIR degrades to `'unverified'`, EISDIR is a
- * `CitationTargetIsDirectoryError`, and any other errno is a real
- * `WriteIOError` (same §4c taxonomy as `create-issue.ts`, via `errors.ts`'s
- * `citationReadError`, 56a2133e).
- */
-async function computeCitationSha(
-  project: IResolvedProjectRow,
-  file: string,
-  allowedExternalRoots: readonly string[]
-): Promise<string> {
-  if (!projectHasKnownPath(project)) return 'unverified';
-
-  try {
-    const { accepted, candidate } = await resolveCitationTarget(
-      project.metadata.path,
-      file,
-      allowedExternalRoots
-    );
-    if (!accepted) return 'unverified';
-
-    const content = await readFile(candidate);
-    return createHash('sha256').update(content).digest('hex');
-  } catch (err) {
-    if (isMissingPathError(err)) return 'unverified';
-    throw citationReadError(err, file);
-  }
-}
-
 function enforceAllowedStatus(allowed: readonly string[], value: string): void {
   if (allowed.length > 0 && !allowed.includes(value)) {
     throw new InvalidArgumentError(
@@ -311,8 +316,9 @@ function enforceRequiredFields(
  * `update` — this file's own doc comment on `update.ts` explains why that
  * reuses this error class rather than a new one), `CatalogNotFoundError('status',
  * toStatus)` (uid-shaped `toStatus` only — an unresolved NAME instead
- * auto-mints with `terminal:false`, exactly as `create`'s own `status` field,
- * §6.1), a project-declared `requiredFields` entry (§2 — here, always just
+ * auto-mints via `mintOrResolveStatusTx`, seeding `terminal` from the frozen
+ * reserved table exactly as `create`'s own `status` field does (§6.1), a
+ * project-declared `requiredFields` entry (§2 — here, always just
  * `status`, see this file's own doc comment) left blank,
  * `NoteRequiredError` (policy-gated), `CitationRequiredError`
  * (policy-gated, terminal-only), `CitationUnverifiableError(target,
@@ -324,7 +330,7 @@ function enforceRequiredFields(
  * rejects a target whose canonical path lies outside the project root AND
  * every `citationAllowedExternalRoots` entry — BUG c6d35272 — and the error
  * names those roots),
- * `ClaimHeldError(heldBy, heldSince)` (§6.3.5 — a
+ * `ActorMismatchError('transition', by, heldBy, heldSince)` (§6.3.5 — a
  * live, non-stale claim held by someone other than `input.by` blocks the
  * status change; see claim-lease.ts), `WriteContentionError`/`WriteIOError`
  * (§4c — an exhausted driver-level retry on the underlying `immediate`
@@ -338,6 +344,18 @@ export async function transition(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
   assertNonBlank('toStatus', input.toStatus);
+  if (input.reason !== undefined) {
+    if (
+      typeof input.reason !== 'string' ||
+      !(SUPERSEDE_REASONS as readonly string[]).includes(input.reason)
+    ) {
+      throw new InvalidArgumentError(
+        'reason',
+        `must be one of ${SUPERSEDE_REASONS.map((r) => `"${r}"`).join(', ')} (got ${JSON.stringify(input.reason)})`
+      );
+    }
+  }
+  if (input.supersededBy !== undefined) assertNonBlank('supersededBy', input.supersededBy);
 
   // Same write-time cap `createIssue` enforces — a shared helper so the two
   // gates never drift (see `create-issue.ts`'s `MAX_GIT_CONTEXT_LENGTH`).
@@ -348,53 +366,38 @@ export async function transition(
 
   // Pre-transaction citation-sha computation, skipped entirely when there are
   // no citations (the common case never pays for a project/policy resolve it
-  // doesn't need) — mirrors `create-issue.ts`'s own "never hold the write
-  // lock across `fs.readFile`" discipline (§4c/§4b).
-  const citationShas: string[] = [];
+  // doesn't need) — the SAME shared rule `createIssue`/`addCitation` run, never
+  // a second copy, and never holding the write lock across a filesystem read
+  // (§4c/§4b).
+  let citationShas: ICitationVerification[] = [];
   if (citations.length > 0) {
-    const preIssueRow = await getNodeByUidTx(handle.adapter, input.uid);
-    if (
-      preIssueRow?.kind !== 'issue' ||
-      preIssueRow.tInvalid !== null
-    ) {
-      throw new IssueNotFoundError(input.uid);
-    }
+    // Accepts an exact uid or a UNIQUE uid prefix — the same reference shape
+    // `resolveLiveIssueTx` accepts inside the transaction below, so a caller
+    // does not have to widen a short reference merely to pass citations.
+    const preIssueRow = await resolveUidPrefixTx(handle.adapter, input.uid, {
+      expectedKind: 'issue',
+    });
     const preProject = await resolveIssueProjectTx(
       handle.adapter,
       preIssueRow.rowid
     );
     const prePolicy = resolveProjectPolicy(preProject);
-    for (const citation of citations) {
-      const sha = await computeCitationSha(
-        preProject,
-        citation.file,
-        prePolicy.citationAllowedExternalRoots
-      );
-      // Same contract as `create-issue.ts`'s identical gate: enforce
-      // `citationRequiresSha` only where verification is POSSIBLE (a project
-      // with a known `path`). A path-less project records `sha:"unverified"`
-      // verbatim; a path-present project citing a missing file — or a target
-      // outside the project root and every `citationAllowedExternalRoots`
-      // entry (BUG c6d35272) — still hard-fails, and the error names the roots.
-      if (sha === 'unverified' && prePolicy.citationRequiresSha) {
-        if (projectHasKnownPath(preProject)) {
-          throw new CitationUnverifiableError(
-            citation.file,
-            prePolicy.citationAllowedExternalRoots
-          );
-        }
-        // Observability for the deliberate path-less waiver (DEBT a934e089) —
-        // same rationale as `create-issue.ts`'s identical log; never a second
-        // audit row (SPEC §4a's one-audit-node-per-state-change contract).
-        console.error(
-          `transition: citation_requires_sha waived for path-less project uid="${preProject.uid}" — cannot verify citation "${citation.file}", persisting sha:"unverified" (set the project's metadata.path to make citation_requires_sha enforceable).`
-        );
-      }
-      citationShas.push(sha);
-    }
+    // Sibling registered projects contribute their own roots (AC4): a
+    // cross-repo citation verifies against the project that owns the file.
+    const preSiblingRoots = await resolveSiblingProjectRootsTx(
+      handle.adapter,
+      preProject.uid
+    );
+    citationShas = await resolveCitationShas(
+      preProject,
+      prePolicy,
+      citations,
+      preSiblingRoots,
+      'transition'
+    );
   }
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'transition' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
 
     const issueRow = await resolveLiveIssueTx(tx, input.uid);
@@ -417,7 +420,7 @@ export async function transition(
       claimedBy !== input.by &&
       !isClaimStale(claimedAt, now, policy.claimStaleAfterMin)
     ) {
-      throw new ClaimHeldError(claimedBy, claimedAt ?? now);
+      throw new ActorMismatchError('transition', input.by, claimedBy, claimedAt ?? now);
     }
 
     const currentStatusRow = await resolveIssueStatusTx(
@@ -427,17 +430,22 @@ export async function transition(
     );
     const fromStatusName = currentStatusRow.name ?? '';
 
-    const toStatusRow = await mintOrResolveCatalogTx(tx, {
-      catalogKind: 'status',
+    const toStatusRow = await mintOrResolveStatusTx(tx, {
       ref: input.toStatus,
       at: now,
-      mintMetadata: async () => ({ terminal: false }),
     });
     enforceAllowedStatus(policy.allowedStatuses, toStatusRow.name);
     enforceRequiredFields(policy.requiredFields, {
       status: toStatusRow.name,
       note: input.note,
     });
+    const toSuperseded = isSupersededStatusName(toStatusRow.name);
+    if (!toSuperseded && (input.reason !== undefined || input.supersededBy !== undefined)) {
+      throw new InvalidArgumentError(
+        input.reason !== undefined ? 'reason' : 'supersededBy',
+        `is only valid when toStatus is "SUPERSEDED" (got "${toStatusRow.name}")`
+      );
+    }
     const toStatusFullRow = await getNodeByRowidTx(tx, toStatusRow.rowid);
     const toTerminal = toStatusFullRow?.metadata?.['terminal'] === true;
 
@@ -448,6 +456,29 @@ export async function transition(
     }
     if (toTerminal && policy.citationRequired && citations.length === 0) {
       throw new CitationRequiredError(issueRow.uid);
+    }
+
+    // C5 closure gate — fail-closed evaluation of the item's transition-scoped
+    // obligations, INSIDE this same BEGIN IMMEDIATE transaction (adhd ADR-0001
+    // + ADR-0012): the read-modify-write is atomic with the writes below, so
+    // two concurrent terminal transitions serialize through the RESERVED lock
+    // and neither observes a stale obligation state. The gate NEVER writes; on
+    // success the `satisfies` edges + `satisfied_by` stamp are written below.
+    // On refusal the throw rolls this transaction back, so a re-read shows the
+    // status UNCHANGED (AC1).
+    let gate: IGateEvaluation | undefined;
+    if (toTerminal) {
+      gate = await evaluateTransitionGateTx(tx, {
+        issueRowid: issueRow.rowid,
+        fromStatus: fromStatusName,
+        toStatus: toStatusRow.name,
+        effectiveActor: input.by,
+        at: now,
+        ...(input.override !== undefined ? { override: input.override } : {}),
+      });
+      if (!gate.satisfied) {
+        throw new ObligationUnsatisfiedError(gate.refusals[0]!);
+      }
     }
 
     // §4a's audit/transition sha convention, mirroring `audit.ts`'s own
@@ -477,6 +508,12 @@ export async function transition(
         note: input.note ?? null,
         sha: transitionSha,
         at: now,
+        ...(toSuperseded && input.reason !== undefined
+          ? { supersede_reason: input.reason }
+          : {}),
+        ...(gate !== undefined && gate.satisfiedBy.length > 0
+          ? { satisfied_by: gate.satisfiedBy }
+          : {}),
       },
       at: now,
     });
@@ -523,36 +560,77 @@ export async function transition(
       typePolicy: handle.typePolicy,
     });
 
+    // S02.T2 — the successor edge rides THIS transaction: an unresolvable or
+    // conflicting successor throws here and rolls the status change back.
+    let successorUid: string | undefined;
+    if (toSuperseded && input.supersededBy !== undefined) {
+      const successor = await resolveLiveIssueTx(tx, input.supersededBy);
+      if (successor.rowid === issueRow.rowid) {
+        throw new InvalidArgumentError(
+          'supersededBy',
+          'an issue cannot be superseded by itself'
+        );
+      }
+      const supersedesRule = await resolveEdgeKindTx(tx, 'supersedes');
+      await writeEdgeTx(tx, {
+        at: now,
+        srcRowid: issueRow.rowid,
+        srcUid: issueRow.uid,
+        srcKind: 'issue',
+        dstRowid: successor.rowid,
+        dstUid: successor.uid,
+        dstKind: 'issue',
+        rel: 'supersedes',
+        rule: supersedesRule,
+        typePolicy: handle.typePolicy,
+      });
+      successorUid = successor.uid;
+    }
+
+    // Each citation is the SAME node+edge write `addCitation` performs, via
+    // the SAME helper. The sha was computed and policy-gated before this
+    // transaction opened.
+    for (let i = 0; i < citations.length; i += 1) {
+      await appendCitationTx(tx, handle, {
+        issueRowid: issueRow.rowid,
+        issueUid: issueRow.uid,
+        citation: citations[i],
+        verification: citationShas[i]!,
+        at: now,
+        deferMembershipReconcile: true,
+      });
+    }
     if (citations.length > 0) {
-      const hasCitationRule = await resolveEdgeKindTx(tx, 'has_citation');
-      for (let i = 0; i < citations.length; i += 1) {
-        const citation = citations[i];
-        const sha = citationShas[i];
-        const citationNode = await writeNodeTx(tx, {
-          at: now,
-          kind: 'citation',
-          name: citation.file,
-          content: citation.context ?? citation.file,
-          metadata: {
-            target: citation.file,
-            target_type: 'path',
-            sha,
-            line: citation.lines ?? null,
-            at: now,
-            symbol: citation.symbol ?? null,
-            blastRadius: citation.blastRadius ?? null,
-          },
+      await reconcileMembershipTx(tx, handle, {
+        issueRowid: issueRow.rowid,
+        issueUid: issueRow.uid,
+        at: now,
+      });
+    }
+
+    // C5: record which attestation satisfied which obligation — one live
+    // `satisfies` edge (obligation → attestation) per pair the gate returned,
+    // in the SAME transaction that closed the item. Without this the closure
+    // names no evidence (AC2).
+    if (gate !== undefined && gate.satisfiedBy.length > 0) {
+      const satisfiesRule = await resolveEdgeKindTx(tx, 'satisfies');
+      for (const { obligationUid, attestationUid } of gate.satisfiedBy) {
+        const obligationNode = await resolveUidPrefixTx(tx, obligationUid, {
+          expectedKind: 'obligation',
+        });
+        const attestationNode = await resolveUidPrefixTx(tx, attestationUid, {
+          expectedKind: 'attestation',
         });
         await writeEdgeTx(tx, {
           at: now,
-          srcRowid: issueRow.rowid,
-          srcUid: issueRow.uid,
-          srcKind: 'issue',
-          dstRowid: citationNode.rowid,
-          dstUid: citationNode.uid,
-          dstKind: 'citation',
-          rel: 'has_citation',
-          rule: hasCitationRule,
+          srcRowid: obligationNode.rowid,
+          srcUid: obligationNode.uid,
+          srcKind: 'obligation',
+          dstRowid: attestationNode.rowid,
+          dstUid: attestationNode.uid,
+          dstKind: 'attestation',
+          rel: 'satisfies',
+          rule: satisfiesRule,
           typePolicy: handle.typePolicy,
         });
       }
@@ -562,6 +640,8 @@ export async function transition(
     const newIssueMetadata: Record<string, unknown> = {
       ...(issueRow.metadata ?? {}),
     };
+    // C6 — every mutating write bumps the monotonic content revision.
+    newIssueMetadata.revision = nextRevision(issueRow.metadata);
     if (toTerminal) {
       newIssueMetadata.closedAt = now;
     } else {
@@ -577,6 +657,11 @@ export async function transition(
     ) {
       newIssueMetadata.gitContext = input.gitContext;
     }
+    // C5: stamp the closure's satisfied-by pairs onto the issue so `get` can
+    // name which attestation closed it without a second traversal.
+    if (gate !== undefined && gate.satisfiedBy.length > 0) {
+      newIssueMetadata.satisfied_by = gate.satisfiedBy;
+    }
     const touchResult = await tx.executeRun(
       'UPDATE node SET meta = ?, t_updated = ? WHERE rowid = ?',
       [JSON.stringify(newIssueMetadata), now, issueRow.rowid]
@@ -586,6 +671,21 @@ export async function transition(
         `transition: closedAt touch UPDATE affected ${touchResult.rowsAffected} rows for rowid=${issueRow.rowid}, expected exactly 1.`
       );
     }
+
+    // C5: a recorded override reason rides the audit note (`override: <reason>`)
+    // so the closure's bypass is auditable, never a silent pass.
+    const overrideReason =
+      input.override !== undefined &&
+      typeof input.override.reason === 'string' &&
+      input.override.reason.trim().length > 0
+        ? `override: ${input.override.reason}`
+        : undefined;
+    const supersedeNote = toSuperseded
+      ? `superseded: ${input.reason ?? 'none'}${successorUid !== undefined ? `; successor: ${successorUid}` : ''}`
+      : undefined;
+    const auditNote = [input.note, overrideReason, supersedeNote]
+      .filter((p): p is string => typeof p === 'string' && p.length > 0)
+      .join(' — ');
 
     await writeAudit({
       tx,
@@ -597,16 +697,21 @@ export async function transition(
       action: 'transitioned',
       from: fromStatusName,
       to: toStatusRow.name,
-      note: input.note,
+      note: auditNote.length > 0 ? auditNote : input.note,
       at: now,
     });
 
+    const warnings =
+      toSuperseded && input.reason === undefined
+        ? [SUPERSEDED_WITHOUT_REASON_WARNING]
+        : undefined;
     return {
       uid: issueRow.uid,
       fromStatus: fromStatusName,
       toStatus: toStatusRow.name,
       closedAt: toTerminal ? now : undefined,
       transitionUid: transitionNode.uid,
+      ...(warnings !== undefined ? { warnings } : {}),
     };
   });
 }

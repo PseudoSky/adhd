@@ -38,15 +38,22 @@ export const BACKLOG_ERROR_CODES = [
    * must be able to tell those three apart by `code` alone. Exit 1.
    */
   'item_not_found',
+  /**
+   * A uid reference matched more than one live node by prefix —
+   * `AmbiguousReferenceError`. Distinct from `item_not_found` so a caller can
+   * branch: a short reference is actionable (re-run with a longer prefix or
+   * the full uid), whereas a genuinely absent uid is not. Exit 1.
+   */
+  'ambiguous_reference',
   /** Malformed flag or parameter shape — `InvalidArgumentError`. Exit 2. */
   'invalid_argument',
-  /** Schema rejection: unknown filter key, unknown projection field, over-limit — `BacklogValidationError`. Exit 2. */
+  /** Schema rejection: unknown filter key, unknown projection field, over-limit — `BacklogValidationError`; also a write verb whose actor does not match the live claim holder (`transition`/`renew` by a non-holder) — `ActorMismatchError`, `details.reason: 'actor_mismatch'`. Exit 2. */
   'validation',
   /** Store contention (busy/lease). `details.retryable === true` + `retryAfterMs` — `WriteContentionError`. Exit 1. */
   'store_busy',
   /** A semantic/anchor/similarity read with no embedding backend, or an empty vector space — `RagNotConfiguredError`. Exit 1. */
   'rag_not_configured',
-  /** Someone else holds the claim, a single-valued relation is taken, or a supersede raced — `ClaimHeldError`, `SingleValuedRelationConflictError`, `StaleSupersedeError`. Exit 1. */
+  /** A `claim` lease race (someone else holds the claim), a single-valued relation is taken, or a supersede raced — `ClaimHeldError`, `SingleValuedRelationConflictError`, `StaleSupersedeError`. Exit 1. */
   'conflict',
   /** A gate refused the write: a terminal transition missing its citation or note, or an unverifiable citation — `CitationRequiredError`, `NoteRequiredError`, `CitationUnverifiableError`. Exit 1. */
   'precondition_failed',
@@ -85,6 +92,7 @@ export function isBacklogErrorCode(value: unknown): value is BacklogErrorCode {
 export const BACKLOG_EXIT_CODE: Readonly<Record<BacklogErrorCode, number>> = {
   not_found: 4,
   item_not_found: 1,
+  ambiguous_reference: 1,
   invalid_argument: 2,
   validation: 2,
   store_busy: 1,
@@ -121,13 +129,35 @@ export interface IOutcomeError {
 }
 
 /**
+ * How exact a labelled count is. `eq` — the value is the true count; `gte` —
+ * the value is a LOWER BOUND (the Elasticsearch `hits.total.relation`
+ * pattern): more rows exist than could be counted at the cost the caller's
+ * request allowed. A count whose exactness is unstated is the defect this
+ * names (DESIGN §2 Invariant 5).
+ */
+export type CountRelation = 'eq' | 'gte';
+
+/**
+ * A count labelled for what it counts, carrying its own exactness — the
+ * DESIGN §2 Invariant 5 primitive ("a count named for what it counts (with an
+ * exactness relation, or omitted)"). Kept as its own shape rather than
+ * flattened into {@link IQueryEnvelopeMeta} as a bare number so a consumer can
+ * always tell a lower bound from an exact total.
+ */
+export interface ILabelledCount {
+  value: number;
+  /** How exact `value` is: `eq` exact, `gte` a lower bound. */
+  relation: CountRelation;
+}
+
+/**
  * Pagination truth carried beside the data. `total` is the count BEFORE
  * `limit`/`offset`; `returned` is `data.length`. A silently-truncated list is
  * indistinguishable from a complete one unless the envelope says how many
  * there really were.
  */
 export interface IQueryEnvelopeMeta {
-  /** Matching rows before limit/offset — the TRUE count. */
+  /** Matching rows before limit/offset. Exact unless `total_relation` says otherwise (`gte` ⇒ a lower bound). */
   total: number;
   /** Rows actually in `data`. */
   returned: number;
@@ -138,6 +168,20 @@ export interface IQueryEnvelopeMeta {
    * own `limit`. A silent cap is forbidden — if it happens, it is stated here.
    */
   truncated?: boolean;
+  /**
+   * Exactness of `total`: `eq` (or absent) — exact; `gte` — a lower bound
+   * (a capped scan, or a page whose true total is unknowable at list cost).
+   */
+  total_relation?: CountRelation;
+  /**
+   * True iff more rows exist beyond this page. The preferred spelling for the
+   * item-list views (`ready`/`stale`/`similar`) where a true pre-limit `total`
+   * is unknowable at bounded cost — derived by fetching `limit + 1`, never
+   * fabricated.
+   */
+  has_more?: boolean;
+  /** Opaque continuation token for cursor-paged views that are not keyset-paged today. */
+  next_cursor?: string;
 }
 
 /** The success arm. `data` is always present (never `null` as a stand-in for "missing"). */

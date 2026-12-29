@@ -1,4 +1,5 @@
 import { Transform as _ } from '@adhd/data-base-transforms';
+import { resolveIsoPeriod } from './period';
 // export const partialApply = (fn: ((...args: unknown[]) => any), ...cache: undefined[]) => (...args: unknown[][]) => {
 //   const all = cache.concat(args);
 //   return all.length >= fn.length ? fn(...all) : partialApply(fn, ...all);
@@ -94,6 +95,102 @@ const matchesIRegex = (a: string, b: string) =>
 const matchesNRegex = (a: string, b: string) => !matchesRegex(a, b);
 const matchesNIRegex = (a: string, b: string) => !matchesIRegex(a, b);
 const isNull = (a: unknown, b: boolean) => _.isDefined(a) !== b;
+
+/** Coerce a row's timestamp (epoch ms, Date, or parseable string) to epoch ms. */
+const toEpochMs = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === 'string') {
+    const t = Date.parse(v);
+    return Number.isNaN(t) ? null : t;
+  }
+  return null;
+};
+
+/**
+ * ISO-8601 duration period predicate. `a` is the row's timestamp; `b` is either
+ * an ISO-8601 duration string (anchored at `Date.now()`) or a
+ * `[duration, anchorMs]` tuple pinning the anchor. True when `a` falls in the
+ * inclusive window `[anchor - duration, anchor]` — with calendar components
+ * resolved against the calendar via `resolveIsoPeriod` (so `P1M` is a calendar
+ * month, not 30 fixed days).
+ */
+const isPeriod = (a: unknown, b: unknown): boolean => {
+  let duration: string;
+  let anchor: number;
+  if (typeof b === 'string') {
+    duration = b;
+    anchor = Date.now();
+  } else if (
+    Array.isArray(b) &&
+    b.length === 2 &&
+    typeof b[0] === 'string' &&
+    typeof b[1] === 'number'
+  ) {
+    duration = b[0];
+    anchor = b[1];
+  } else {
+    return false;
+  }
+  const t = toEpochMs(a);
+  if (t === null) return false;
+  try {
+    const bounds = resolveIsoPeriod(duration, anchor);
+    return t >= bounds.from && t <= bounds.to;
+  } catch {
+    // A malformed duration matches nothing rather than aborting the whole query.
+    return false;
+  }
+};
+/**
+ * Normalize one `[from, to]` bound. Returns `null` for a malformed bound (wrong
+ * shape, or a side `toEpochMs` cannot coerce) so it contributes NOTHING to the
+ * result rather than throwing — mirroring `_period`'s catch above.
+ */
+const normalizeRange = (r: unknown): [number, number] | null => {
+  if (!Array.isArray(r) || r.length < 2) return null;
+  const from = toEpochMs(r[0]);
+  const to = toEpochMs(r[1]);
+  return from === null || to === null ? null : [from, to];
+};
+
+/**
+ * `_in_datetimerange` — test a POINT against a list of inclusive ranges. A
+ * null / non-coercible row value is FALSE; an empty / non-array list is FALSE;
+ * a malformed bound contributes nothing (no throw); a reversed range matches
+ * nothing (no auto-swap).
+ */
+const inDatetimeRange = (a: unknown, b: unknown): boolean => {
+  if (!Array.isArray(b)) return false;
+  const t = toEpochMs(a);
+  if (t === null) return false;
+  return b.some((r) => {
+    const range = normalizeRange(r);
+    return range !== null && t >= range[0] && t <= range[1];
+  });
+};
+
+/** Exact negation of `inDatetimeRange`: null / empty / reversed → TRUE. */
+const ninDatetimeRange = (a: unknown, b: unknown): boolean =>
+  !inDatetimeRange(a, b);
+
+/**
+ * `_overlaps` — the row's own value is an INTERVAL `[from, to]`; TRUE when it
+ * intersects any query range. Distinct from `_in_datetimerange`, which tests a
+ * POINT: an interval that CONTAINS a range midpoint but starts before it is
+ * caught here and missed there. A non-interval row value is FALSE.
+ */
+const overlapsDatetimeRange = (a: unknown, b: unknown): boolean => {
+  if (!Array.isArray(a) || a.length < 2 || !Array.isArray(b)) return false;
+  const rowFrom = toEpochMs(a[0]);
+  const rowTo = toEpochMs(a[1]);
+  if (rowFrom === null || rowTo === null) return false;
+  return b.some((r) => {
+    const range = normalizeRange(r);
+    return range !== null && rowFrom <= range[1] && range[0] <= rowTo;
+  });
+};
+
 export type Filter = (...args: unknown[]) => boolean;
 export type FilterPartial = (...args: unknown[]) => Filter;
 
@@ -122,6 +219,13 @@ export const operators: Record<string, FilterPartial> = {
   _lt: asFilterPartial(isLt),
   _gte: asFilterPartial(isGte),
   _lte: asFilterPartial(isLte),
+  _period: asFilterPartial(isPeriod),
+  // Absolute date-time range operators. `_between` / `_nbetween` are NOT listed:
+  // they are compile-time sugar desugared into these two by `parser.ts`, so the
+  // table holds exactly one entry per real predicate.
+  _in_datetimerange: asFilterPartial(inDatetimeRange),
+  _nin_datetimerange: asFilterPartial(ninDatetimeRange),
+  _overlaps: asFilterPartial(overlapsDatetimeRange),
   _like: asFilterPartial(isLike),
   _nlike: asFilterPartial(isNlike),
   _ilike: asFilterPartial(isIlike),

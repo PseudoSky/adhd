@@ -18,7 +18,7 @@
  * All named classes here are `E_VALIDATION`- or `E_CONSTRAINT`-class
  * members of the same union (SPEC.md §4c, "Two failure-signaling shapes,
  * reconciled into one contract") — `IssueNotFoundError`, `InvalidArgumentError`,
- * `CatalogNotFoundError`, `ClaimHeldError`, `SingleValuedRelationConflictError`,
+ * `CatalogNotFoundError`, `CaseVariantNameError`, `ClaimHeldError`, `SingleValuedRelationConflictError`,
  * `NoteRequiredError`, `CitationRequiredError`, `CitationUnverifiableError` are
  * `E_VALIDATION` (never retryable — thrown before any driver call runs);
  * `StaleSupersedeError` is the one deliberate `E_CONSTRAINT` this spec's own
@@ -35,7 +35,6 @@ import {
   isUniqueConstraintError,
 } from '@adhd/sox-store-adapter';
 import { log } from '@adhd/sox-telemetry';
-import { displayExternalRoot } from './citation-path.js';
 
 /** The closed code union every {@link IWriteError} carries (SPEC.md §4c). */
 export type WriteErrorCode =
@@ -257,6 +256,80 @@ export class CatalogNotFoundError extends BacklogWriteError {
   }
 }
 
+/**
+ * A uid reference matched MORE THAN ONE live node by prefix. Carries the
+ * candidate set (`uid` + `kind` + `name`) as structured data so a caller can
+ * disambiguate and re-run, and renders every candidate into the message.
+ *
+ * The resolver NEVER auto-selects among the candidates — silently returning
+ * the wrong item is strictly worse than refusing. Distinct from
+ * `IssueNotFoundError` (an exact uid that is genuinely absent) so a caller can
+ * branch structurally: an ambiguous reference is actionable (re-run with a
+ * longer prefix or the full uid), a missing one is not.
+ *
+ * `E_VALIDATION`, never retryable — retrying the identical short reference
+ * resolves to the identical candidate set.
+ */
+export class AmbiguousReferenceError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly ref: string,
+    public readonly candidates: ReadonlyArray<{
+      uid: string;
+      kind: string;
+      name: string;
+    }>
+  ) {
+    super(
+      `uid prefix "${ref}" is ambiguous — ${candidates.length} items match: ` +
+        candidates
+          .map((c) => `${c.uid} (${c.kind} "${c.name}")`)
+          .join(', ') +
+        '. Re-run with a longer prefix or the full uid.'
+    );
+  }
+}
+
+/**
+ * A flat-catalog write named a token that differs from an EXISTING LIVE row of
+ * the SAME kind only by letter case (`IN_PROGRESS` vs `in_progress`, `high` vs
+ * `HIGH`). Catalog identity is EXACT-case (`DATA_MODEL.md:70-78`; the
+ * `(kind, name)` resolve in `write/catalog.ts` is `WHERE name = ?`), so the
+ * write path REFUSES the variant rather than fold-resolving it onto the
+ * existing row or minting a twin. Accepting it would grow a second live row
+ * that case-folds to the first — the case-fragment defect the uniqueness guard
+ * (`store/catalog-invariant-guard.ts`) exists to catch, which is exactly how
+ * the store wedged (BUG: a mixed-case write minted a twin, then the guard
+ * refused every read).
+ *
+ * The message names BOTH spellings and tells the caller which one to use: the
+ * one already live. The ambiguity is stopped here, at the single write call
+ * site, instead of aborting every read.
+ *
+ * `E_VALIDATION`, never retryable — this is a before-any-mint decision, so
+ * retrying the identical payload fails identically.
+ */
+export class CaseVariantNameError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    /** The flat-catalog kind (`status`, `priority`, `kind`, `agent`). */
+    public readonly catalogKind: string,
+    /** The name of the row ALREADY LIVE for this kind — the spelling to use. */
+    public readonly canonicalName: string,
+    /** The differing name the caller supplied — the spelling that was refused. */
+    public readonly offendingName: string
+  ) {
+    super(
+      `${catalogKind} "${offendingName}" differs only by letter case from the existing live ${catalogKind} "${canonicalName}"; ` +
+        `catalog identity is exact-case, so accepting it would mint a duplicate row. Use the existing spelling "${canonicalName}".`
+    );
+  }
+}
+
 /** A caller-supplied argument is missing, blank, or fails a project-declared invariant. */
 export class InvalidArgumentError extends BacklogWriteError {
   readonly code = 'E_VALIDATION' as const;
@@ -276,8 +349,21 @@ export class IssueNotFoundError extends BacklogWriteError {
   readonly code = 'E_VALIDATION' as const;
   readonly retryable = false;
 
-  constructor(public readonly uid: string) {
-    super(`No live issue found for uid "${uid}"`);
+  /**
+   * @param uid The uid (or uid prefix) the caller passed in.
+   * @param asPrefix Set by the prefix resolver when `uid` was a short prefix
+   *   rather than a full uid, so the message says "no item matches" instead of
+   *   implying the caller passed a complete uid that is simply absent.
+   */
+  constructor(
+    public readonly uid: string,
+    public readonly asPrefix = false
+  ) {
+    super(
+      asPrefix
+        ? `No live issue found — no item matches the uid prefix "${uid}"`
+        : `No live issue found for uid "${uid}"`
+    );
   }
 }
 
@@ -294,6 +380,35 @@ export class ClaimHeldError extends BacklogWriteError {
     public readonly heldSince: string
   ) {
     super(`Claim already held by "${heldBy}" since ${heldSince}`);
+  }
+}
+
+/**
+ * (A-AC11 / `65029970`, S02 AC15) A write verb whose ACTOR does not match the
+ * live claim holder: `transition` by someone other than the holder of a
+ * non-stale claim, or `renew` by a non-holder (or on an unclaimed item). A
+ * caller-identity error, distinct from {@link ClaimHeldError} — the `claim`
+ * verb's own lease race, which keeps `conflict` and its `force` remedy.
+ *
+ * `E_VALIDATION` → `validation` (envelope), carrying
+ * `details.reason === 'actor_mismatch'` plus `verb`, `actor`, `heldBy`,
+ * `heldSince`. Nothing is written.
+ */
+export class ActorMismatchError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly verb: string,
+    public readonly actor: string,
+    public readonly heldBy: string | undefined,
+    public readonly heldSince?: string
+  ) {
+    super(
+      `"${verb}" by "${actor}" refused: the item's live claim is held by ${
+        heldBy ? `"${heldBy}"` : 'nobody'
+      }${heldSince ? ` since ${heldSince}` : ''}`
+    );
   }
 }
 
@@ -372,46 +487,47 @@ export class SingleValuedRelationConflictError extends BacklogWriteError {
   }
 }
 
+/** Why a citation has no real sha and `citationRequiresSha` refuses it. */
+export type CitationUnverifiableReason = 'target-missing' | 'revision-unresolved';
+
+const UNVERIFIABLE_REASON_TEXT: Record<CitationUnverifiableReason, string> = {
+  'target-missing': 'the target does not exist',
+  'revision-unresolved': 'the pinned revision does not contain it',
+};
+
 /**
- * A citation's `sha` resolved to the `"unverified"` sentinel (§8.5's
- * two-branch rule) and `project_policy.citation_requires_sha` (default
- * `true`) rejects that. The gate applies only where verification is POSSIBLE:
- * the owning project has a non-empty filesystem `path`, and the cited file is
- * either missing OR resolves (canonically) outside the project root AND every
- * root in `project_policy.citationAllowedExternalRoots` (the carve-out, BUG
- * c6d35272). A PATH-LESS project cannot hash its citations at all, so the
- * gate is waived and `sha:"unverified"` is persisted verbatim —
- * `CitationUnverifiableError` is never thrown for it.
- *
- * The message NAMES the allowed external roots (`~`-anchored via
- * {@link displayExternalRoot}) and the policy field that controls them, so a
- * rejected filer can tell WHY the target was refused and what to add, rather
- * than only that "a real sha" was required.
+ * A citation target does NOT EXIST (or its pinned revision does not contain it)
+ * and `project_policy.citation_requires_sha` (default `true`) rejects
+ * non-existent evidence. EXISTENCE is the gate (ADR-0007 breaking #8): an
+ * existing file anywhere on the machine, an existing directory, a worktree-only
+ * path, an abstract `url:`/`registry:`/`query:` anchor and a target over the
+ * size cap are all PERSISTED `unverified-with-reason`, never refused. A PATH-LESS
+ * project cannot hash its citations at all, so the gate is waived and `sha:"unverified"` is
+ * persisted verbatim — `CitationUnverifiableError` is never thrown for it.
  */
 export class CitationUnverifiableError extends BacklogWriteError {
   readonly code = 'E_VALIDATION' as const;
   readonly retryable = false;
 
+  /**
+   * @param target The cited target as given.
+   * @param reason Why no real sha exists: `'target-missing'` (nothing at that
+   *   path) or `'revision-unresolved'` (the pinned revision does not contain
+   *   it). Existence — never project membership — is what the gate checks
+   *   (breaking #8), so no "allowed roots" advice applies any more.
+   */
   constructor(
     public readonly target: string,
-    public readonly allowedExternalRoots: readonly string[]
+    public readonly reason: CitationUnverifiableReason = 'target-missing',
+    /** For `revision-unresolved`: every repository root the revision was tried in. */
+    public readonly triedRepos: readonly string[] = []
   ) {
-    // An EMPTY allowlist is a distinct, common case (an explicit
-    // `citationAllowedExternalRoots: []` disables the carve-out): rendering it
-    // as the bare `.join(', ')` of nothing left a dangling double space
-    // ("accepted only under:  (project_policy…)"). Say what IS accepted (the
-    // project root) and why there is nothing else.
-    const roots =
-      allowedExternalRoots.length === 0
-        ? 'the project root'
-        : allowedExternalRoots.map(displayExternalRoot).join(', ');
-    const policyNote =
-      allowedExternalRoots.length === 0
-        ? 'project_policy.citationAllowedExternalRoots is empty'
-        : 'project_policy.citationAllowedExternalRoots';
     super(
       `Citation target "${target}" could not be verified and this project requires a real sha — ` +
-        `accepted only under: ${roots} (${policyNote})`
+        UNVERIFIABLE_REASON_TEXT[reason] +
+        (triedRepos.length > 0 ? ` (repos tried: ${triedRepos.join(', ')})` : '') +
+        '. Cite a path that exists (anywhere on this machine — project membership is not required), ' +
+        'or set project_policy.citationRequiresSha to false.'
     );
   }
 }
@@ -497,6 +613,104 @@ export class BacklogValidationError extends BacklogWriteError {
 
   constructor(public readonly field: string, detail?: string) {
     super(detail ? `Invalid "${field}": ${detail}` : `Invalid "${field}"`);
+  }
+}
+
+/**
+ * A supplied anchor locator is outside the closed grammar (`path:<file>[:<line>]`
+ * | `url:<url>` | `query:<cql>` | `registry:<ref>`), or is a bare `path:line`
+ * with no `digest`. A caller-input mistake, so `E_VALIDATION`, never retryable —
+ * nothing is written and retrying the identical locator fails identically.
+ */
+export class AnchorLocatorInvalidError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly locator: string, detail?: string) {
+    super(
+      detail
+        ? `Invalid anchor locator "${locator}": ${detail}`
+        : `Invalid anchor locator "${locator}"`
+    );
+  }
+}
+
+/**
+ * `recheck` named an `attestation` uid that is not a live `attestation` node.
+ * Distinct from {@link IssueNotFoundError} (an `issue` uid) and
+ * {@link CatalogNotFoundError} so a caller can branch on the missing record
+ * kind; `E_VALIDATION`, never retryable.
+ */
+export class AttestationNotFoundError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(`No live attestation found for uid "${uid}"`);
+  }
+}
+
+/**
+ * `obligate` (C4, DESIGN §2 Primitive 3) was handed a `requirement` outside the
+ * CLOSED predicate core — an unknown `op`, a missing/ill-typed leaf
+ * (`evidence.kind`, `relation.type`/`direction`, a non-array `all_of`/`any_of`
+ * `of`, a `not` whose `of` is not a predicate), an unexpected extra key, or an
+ * `evidence.min < 1`. Raised by `assertValidPredicate` BEFORE any transaction
+ * opens, so an invalid predicate never holds a write lock.
+ *
+ * `E_VALIDATION`, never retryable — nothing is written, and retrying the
+ * identical predicate fails identically. Distinct from `InvalidArgumentError`
+ * so a caller can tell "the argument envelope was malformed" from "the
+ * predicate grammar was violated".
+ */
+export class InvalidPredicateError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly detail: string) {
+    super(`Invalid predicate: ${detail}`);
+  }
+}
+
+/**
+ * `unobligate` named a uid that is not a live `obligation` node. Distinct from
+ * {@link IssueNotFoundError} (an `issue` uid) and {@link CatalogNotFoundError}
+ * so a caller can branch on the missing record kind; `E_VALIDATION`, never
+ * retryable.
+ */
+export class ObligationNotFoundError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(`No live obligation found for uid "${uid}"`);
+  }
+}
+
+/**
+ * `appendSpecRevision`'s `base_revision` no longer matches the ticket's current
+ * spec pointer — a concurrent spec edit won the CAS. `E_VALIDATION`,
+ * `retryable: false`, and mapped EXPLICITLY to the envelope code
+ * `precondition_failed` in `api.ts`'s `ERROR_CLASS_TO_ENVELOPE_CODE` (C10 AC6):
+ * the `E_VALIDATION` fallthrough would otherwise return `validation`.
+ *
+ * A stale `base_revision` is NOT resource contention — no other actor holds the
+ * node; the *caller's own* read is out of date and must be re-read before
+ * retrying — so it belongs with the existing refusing-write preconditions
+ * (`IssueTerminalError`, `CitationUnverifiableError`), not with `conflict`
+ * (reserved for a resource another actor holds). No write runs.
+ */
+export class SpecRevisionConflictError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly expected: string,
+    public readonly actual: string
+  ) {
+    super(
+      `spec revision conflict: base_revision "${expected}" does not match the current revision "${actual}" — re-read the ticket's spec_revision and retry`
+    );
   }
 }
 
@@ -597,6 +811,233 @@ export function assertNotBareRoleLiteral(field: string, value: string): void {
       field,
       `"${value}" is a bare role literal, not a real identity — use ` +
         '"${agentName}:${instanceId}" (e.g. "claude:1"), never a bare role word'
+    );
+  }
+}
+
+/**
+ * (C5) A terminal transition was refused because a `block`-severity obligation
+ * is unsatisfied (DESIGN §2 Primitive 3). `E_VALIDATION` → the envelope maps
+ * it to `precondition_failed`, with the structured `IGateRefusal` in
+ * `error.details.refusal` (adhd ADR-0004 — object-shaped, never a `{result}`
+ * envelope). Thrown from INSIDE `transition`'s open `BEGIN IMMEDIATE`
+ * transaction and BEFORE any write, so the throw rolls the transaction back and
+ * a re-read shows the status unchanged.
+ *
+ * `E_VALIDATION`, never retryable — retrying the identical payload against
+ * unchanged obligations fails identically (the caller must satisfy or override
+ * the obligation first).
+ *
+ * Deliberately declared ATTACHED to `errors.ts`'s end (after every existing
+ * export) and importing `IGateRefusal` via an inline `import(...)` type, so
+ * this additive change shifts NO existing line and leaves `CONTRACT.md`'s
+ * `(errors.ts:NNN)` anchors (enforced by `contract-anchors.spec.ts`) true.
+ */
+export class ObligationUnsatisfiedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly refusal: import('./gate.js').IGateRefusal) {
+    const required =
+      refusal.required_kind !== undefined ? ` (requires "${refusal.required_kind}")` : '';
+    super(`Transition refused: ${refusal.code}${required} — ${refusal.message}`);
+  }
+}
+
+/**
+ * (C5) A claimed override of a refusing obligation is not permitted: the caller
+ * is not in the obligation's `override.actors`, or the override carries a blank
+ * reason. An override ALWAYS requires a recorded reason (DESIGN §2 Primitive 3
+ * — "not a configurable boolean"), so a blank one is refused, never treated as
+ * a silent pass.
+ *
+ * `E_VALIDATION` → `precondition_failed`, never retryable.
+ */
+export class OverrideNotPermittedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly obligationUid: string,
+    public readonly actor: string
+  ) {
+    super(
+      `Override not permitted: actor "${actor}" may not override obligation "${obligationUid}" ` +
+        '(the actor is not listed in override.actors, or no override reason was recorded — an override always requires a reason)'
+    );
+  }
+}
+
+/**
+ * (C6) A verb's entry precondition was refused by a live block-severity verdict
+ * condition — today only `claim` (DESIGN §2 Primitive 3/4: taking blocked work
+ * is the observed failure). `E_VALIDATION` → the envelope maps it to
+ * `precondition_failed`, with the structured `ICondition` in
+ * `error.details.refusal` (adhd ADR-0004 — object-shaped, never a `{result}`
+ * envelope). Thrown from INSIDE `claim`'s open `BEGIN IMMEDIATE` transaction
+ * and BEFORE any write, so the throw rolls the transaction back and the item
+ * is left unclaimed.
+ *
+ * `E_VALIDATION`, never retryable — retrying the identical payload against an
+ * unchanged blocker fails identically (the caller must clear the blocker, or
+ * `force` and record it first).
+ *
+ * Declared ATTACHED to `errors.ts`'s end (after every existing export) and
+ * importing `ICondition` via an inline `import(...)` type, so this additive
+ * change shifts NO existing line and leaves `CONTRACT.md`'s `(errors.ts:NNN)`
+ * anchors (enforced by `contract-anchors.spec.ts`) true.
+ */
+export class PreconditionRefusedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly refusal: import('../query/types.js').ICondition) {
+    const named =
+      refusal.subject !== undefined ? ` ${refusal.subject}` : '';
+    super(
+      `Claim refused: ${refusal.code}${named} — ${
+        refusal.message ?? 'a block-severity condition is live'
+      }`
+    );
+  }
+}
+
+/**
+ * `removeCitation` named a uid that is not a LIVE `citation` node — absent,
+ * already removed, or a uid naming a node of a DIFFERENT kind (the "foreign
+ * citation" refusal). Distinct from `IssueNotFoundError` (an `issue` uid) and
+ * `CatalogNotFoundError` (a registry/`catalog` ref) so a caller can branch on
+ * the missing record kind; `E_VALIDATION`, never retryable.
+ *
+ * Declared ATTACHED to `errors.ts`'s end (after every existing export, like
+ * `ObligationUnsatisfiedError`/`OverrideNotPermittedError`/
+ * `PreconditionRefusedError` before it), so this additive change shifts NO
+ * existing line and leaves `CONTRACT.md`'s `(errors.ts:NNN)` anchors
+ * (enforced by `contract-anchors.spec.ts`) true.
+ */
+export class CitationNotFoundError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(`No live citation found for uid "${uid}"`);
+  }
+}
+
+/**
+ * (S02 AC14) `restore` was handed a uid that does not name a RESTORABLE
+ * (soft-deleted) issue. `delete` is the only reversible retire; a uid that is
+ * live, missing, superseded, or permanently removed by `remove` cannot be
+ * restored. `E_VALIDATION` → the envelope maps it to `precondition_failed`
+ * (nothing is written; a re-read shows the same state).
+ *
+ * Declared ATTACHED to `errors.ts`'s end so this additive change shifts NO
+ * existing line and leaves `CONTRACT.md`'s `(errors.ts:NNN)` anchors true.
+ */
+export class IssueNotRestorableError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly uid: string,
+    public readonly reason:
+      | 'live'
+      | 'absent'
+      | 'superseded'
+      | 'permanently-removed'
+  ) {
+    super(
+      `Issue "${uid}" is not restorable (${reason}) — only a soft-"delete"d issue can be restored` +
+        (reason === 'permanently-removed'
+          ? '; this item was permanently removed and cannot be un-retired'
+          : '')
+    );
+  }
+}
+
+/**
+ * (S02 AC14) `remove` permanently retires an item and therefore requires the
+ * caller's explicit `confirm: true`; a missing/false `confirm` is refused
+ * before any write runs. `E_VALIDATION` → `precondition_failed`.
+ *
+ * Declared ATTACHED to `errors.ts`'s end (anchors preserved, as above).
+ */
+export class RemoveConfirmationRequiredError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(
+      `Refused: "remove" of "${uid}" permanently retires the item and requires confirm: true`
+    );
+  }
+}
+
+/**
+ * (S02 AC14 / cluster `backlog-lifecycle-model` 0b0df8f3) The production-write
+ * gate: a write against the LIVE production store with no explicit typed
+ * opt-in is refused loudly, so a probe/sandbox or automated caller can never
+ * silently contaminate the store of record. The gate is opened only by an
+ * explicit typed flag/config (`allow_production_write: true` /
+ * `--allow-production-write`) — never an ambient env toggle (ADR-0013), which
+ * is why the refusal message names the explicit input rather than an env var.
+ *
+ * `E_VALIDATION` → `precondition_failed`; nothing is written. Declared
+ * ATTACHED to `errors.ts`'s end (anchors preserved, as above).
+ */
+export class ProductionWriteRefusedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly verb: string) {
+    super(
+      `Refused: "${verb}" would write to the live PRODUCTION store and no explicit ` +
+        'production-write opt-in was passed. Re-run with the typed opt-in — ' +
+        '`--allow-production-write` on the CLI (and in the `serve` server args, ' +
+        'e.g. `.mcp.json`) — or point the command at an isolated store ' +
+        '(--namespace sandbox).'
+    );
+  }
+}
+
+/**
+ * `removeNote` named a uid that is not a LIVE `note` node — absent, already
+ * removed, or a uid naming a node of a DIFFERENT kind. Distinct from
+ * `CitationNotFoundError` so a caller can branch on the missing record kind.
+ * `E_VALIDATION` → `item_not_found` in the envelope, never retryable.
+ *
+ * Declared ATTACHED to `errors.ts`'s end so this additive change shifts NO
+ * existing line and leaves `CONTRACT.md`'s `(errors.ts:NNN)` anchors true.
+ */
+export class NoteNotFoundError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(`No live note found for uid "${uid}"`);
+  }
+}
+
+/**
+ * `removeNote` was called by an actor who is neither the note's author nor
+ * listed in the owning project's `policy.noteRemovers`. Refused before any
+ * write, so the note and its audit trail are untouched. `E_VALIDATION` →
+ * `precondition_failed` in the envelope (a re-read shows the same state),
+ * never retryable.
+ *
+ * Declared ATTACHED to `errors.ts`'s end (anchors preserved, as above).
+ */
+export class NoteRemovalNotPermittedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly noteUid: string,
+    public readonly actor: string
+  ) {
+    super(
+      `Note removal not permitted: actor "${actor}" is neither the author of note "${noteUid}" ` +
+        'nor listed in the project policy noteRemovers'
     );
   }
 }

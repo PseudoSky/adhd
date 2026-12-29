@@ -4,6 +4,8 @@ export * from './domain.js';
 export * from './hooks.js';
 export * from './errors.js';
 export * from './model-context.js';
+export * from './provider-failure.js';
+export * from './failure-events.js';
 export { HookRegistry } from './registry.js';
 
 // Explicit re-export to ensure TaskStatus literals ("waiting", "awaiting_input") appear
@@ -30,3 +32,24 @@ export type TokenUsageExtShape = {
 // Provider adapter contract — additive, defined in domain.ts.
 // Re-exported here so downstream consumers import from the single barrel.
 export type { StreamChunk, ProviderAdapter } from './domain.js';
+
+// Native tooling (ADR-0008) — explicit re-exports so the identifiers appear
+// literally in the compiled barrel declaration for tooling/audit greps.
+export type {
+  PermissionAction,
+  PermissionRule,
+  PermissionRuleMap,
+  FsBuiltinOverrides,
+  ShellBuiltinOverrides,
+  DispatchBuiltinOverrides,
+  FsToolConfig,
+  ShellToolConfig,
+  DispatchToolConfig,
+  NativeToolingConfig,
+  AskPolicy,
+  AskResolution,
+} from './domain.js';
+export { effectiveHitl } from './domain.js';
+
+// Provider-failure binding additions (provider-failure SPEC §2, §9.2).
+export type { BindingRetryConfig } from './provider-binding.js';

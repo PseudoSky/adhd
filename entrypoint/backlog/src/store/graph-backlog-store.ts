@@ -20,6 +20,7 @@ import {
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { OPEN_TYPE_POLICY } from './type-policy.js';
+import { quarantineUnsafeSidecars } from './sidecar-hardening.js';
 import { withImmediateRetry } from './immediate-retry.js';
 import { assertRecognizedStoreVocabulary } from './vocabulary-guard.js';
 import {
@@ -93,6 +94,11 @@ export async function openGraphBacklogStore(
       `openGraphBacklogStore: busyTimeoutMs must be a non-negative integer, got ${busyTimeoutMs}`
     );
   }
+  // BK7 515a2b50 SEC-F2: drop planted symlink/hardlink sidecars (a sandboxed shell may write this
+  // directory) BEFORE the unsandboxed adapter opens/truncates through them.
+  for (const q of quarantineUnsafeSidecars(dbPath)) {
+    console.error(`[backlog] removed planted ${q.reason} sidecar ${q.path}`);
+  }
   const adapter = await createStoreAdapter({ dbPath });
   // BUG-SOXGRAPH-002: the write-contention contract is adapter-owned —
   // graph-store's applySchema() no longer sets busy_timeout, so applying the
@@ -118,6 +124,16 @@ export async function openGraphBacklogStore(
   // exists, and is a pure read. The `catch` closes the adapter the guard's
   // throw would otherwise leak — an open store that failed its own open must
   // not leave a live connection behind.
+  //
+  // The CATALOG invariant guard is deliberately NOT run here. A store with a
+  // drifted status/priority catalog (an unflagged reserved terminal status, or
+  // a same-kind case-fragment duplicate) is a bounded data problem, not a
+  // reason to make every read or unrelated write fail — so it must not stand
+  // between a bad write and the data. It is PREVENTED at the write by
+  // `mintOrResolveCatalogTx`'s case-variant refusal and DETECTED loudly by the
+  // NAMED, non-zero `store-check` CLI verb (`store/catalog-invariant-guard.ts`),
+  // never as a read or write abort. Reads AND ordinary writes of a drifted
+  // store succeed; the drift is reported loudly by the check.
   try {
     await assertRecognizedStoreVocabulary(adapter);
   } catch (err) {

@@ -24,8 +24,11 @@
  * zero-dependency choice.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { CLI_VERSION } from './cli-version.js';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+
+import { DISPATCH_SELF_DEFAULT_ARGS } from '@adhd/agent-core-native-tooling';
 
 export type McpHost = 'claude' | 'codex' | 'opencode';
 export type McpScope = 'user' | 'project';
@@ -42,7 +45,10 @@ export const ALL_HOSTS: readonly McpHost[] = ['claude', 'codex', 'opencode'];
  * consumer). Same design as `backlog install`'s
  * `BACKLOG_MCP_NPX_ARGS` (`backlog/src/install.ts:54`).
  */
-export const AGENT_MCP_NPX_ARGS: readonly string[] = ['-y', '@adhd/agent-mcp@latest'];
+// Single-sourced from the native-tooling package's canonical dispatch-self argv
+// (A2): the install command, the `dispatch` self member, and dispatch-cli's
+// spawned child all launch the SAME argv. Never re-author the literal here.
+export const AGENT_MCP_NPX_ARGS: readonly string[] = DISPATCH_SELF_DEFAULT_ARGS;
 
 export type McpInstallStatus = 'written' | 'manual';
 
@@ -68,22 +74,59 @@ function readJsonFile(path: string): Record<string, unknown> {
 }
 
 /**
- * Deep-merges ONE entry (`entryKey` -> `entryValue`) into the object living
- * at `containerKey` inside the JSON file at `path`, preserving every other
- * top-level key in the file AND every other entry already inside the
- * container object. Creates the file (and the container object) if either
- * is absent. Re-serializes with a stable 2-space indent (matching every
- * hand-authored config this repo already ships — `.mcp.json`,
- * `opencode.json`, `~/.claude.json`) and a trailing newline. Mirrors
- * `backlog/src/install.ts:86-97`.
+ * The command signature of an MCP entry, used to recognize a second
+ * registration of the SAME server under a different key. `command` is either
+ * an array (the `npx` command followed by {@link AGENT_MCP_NPX_ARGS}) or a
+ * string `command` (`"npx"`) paired with that same `args` array.
+ * In BOTH shapes the full argv is identity-bearing: a bare `npx` command says
+ * nothing about WHICH server it launches, so `args` must be folded into the
+ * string-command signature too — otherwise two unrelated `npx` servers collide
+ * and the dedupe would over-delete one (backlog 1034c8a8).
  */
-function upsertJsonMcpEntry(path: string, containerKey: string, entryKey: string, entryValue: unknown): void {
+function mcpEntryCommandSignature(entry: unknown): string | undefined {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return undefined;
+  }
+  const { command, args } = entry as { command?: unknown; args?: unknown };
+  if (Array.isArray(command)) return command.join('\u0000');
+  if (typeof command === 'string') {
+    const argList = Array.isArray(args) ? args.join('\u0000') : '';
+    return `${command}\u0000${argList}`;
+  }
+  return undefined;
+}
+
+/**
+ * Upserts ONE MCP entry and removes any OTHER entry in the same container that
+ * registers the same command — i.e. the same server under a stale key. Without
+ * this, a previous install's differently-keyed entry survives alongside the
+ * canonical one (backlog 099b8f48: `agent` with an env block next to
+ * `agent-mcp` with none, the same `npx -y @adhd/agent-mcp@latest` command),
+ * producing duplicate registrations of one server. Keeps `entryKey`.
+ */
+function upsertJsonMcpEntryDeduped(
+  path: string,
+  containerKey: string,
+  entryKey: string,
+  entryValue: Record<string, unknown>,
+): void {
   const doc = readJsonFile(path);
   const containerRaw = doc[containerKey];
   const container: Record<string, unknown> =
     typeof containerRaw === 'object' && containerRaw !== null && !Array.isArray(containerRaw)
       ? (containerRaw as Record<string, unknown>)
       : {};
+
+  const targetSig = mcpEntryCommandSignature(entryValue);
+  if (targetSig !== undefined) {
+    for (const key of Object.keys(container)) {
+      if (key === entryKey) continue;
+      if (mcpEntryCommandSignature(container[key]) === targetSig) {
+        delete container[key];
+      }
+    }
+  }
+
   container[entryKey] = entryValue;
   doc[containerKey] = container;
   mkdirSync(dirname(path), { recursive: true });
@@ -163,7 +206,7 @@ function tomlStringArray(values: readonly string[]): string {
 
 function registerMcpClaude(scope: McpScope, cwd: string, homeOverride?: string): McpInstallResult {
   const configPath = claudeConfigPath(scope, cwd, homeOverride);
-  upsertJsonMcpEntry(configPath, 'mcpServers', 'agent-mcp', {
+  upsertJsonMcpEntryDeduped(configPath, 'mcpServers', 'agent-mcp', {
     type: 'stdio',
     command: 'npx',
     args: [...AGENT_MCP_NPX_ARGS],
@@ -173,7 +216,7 @@ function registerMcpClaude(scope: McpScope, cwd: string, homeOverride?: string):
 
 function registerMcpOpencode(scope: McpScope, cwd: string, homeOverride?: string): McpInstallResult {
   const configPath = opencodeConfigPath(scope, cwd, homeOverride);
-  upsertJsonMcpEntry(configPath, 'mcp', 'agent-mcp', {
+  upsertJsonMcpEntryDeduped(configPath, 'mcp', 'agent-mcp', {
     type: 'local',
     command: ['npx', ...AGENT_MCP_NPX_ARGS],
   });
@@ -291,6 +334,10 @@ export function install(argv: string[], cwd: string = process.cwd(), homeOverrid
 export async function runInstallCommand(argv: string[]): Promise<void> {
   if (argv[0] === '--help' || argv[0] === '-h') {
     console.log(INSTALL_HELP_TEXT);
+    return;
+  }
+  if (argv[0] === '--version' || argv[0] === '-v') {
+    console.log(CLI_VERSION);
     return;
   }
   const result = install(argv);

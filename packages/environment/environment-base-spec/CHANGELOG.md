@@ -1,3 +1,32 @@
+## 0.1.4 (2026-10-06)
+
+### 🚀 Features
+
+- **environment-base-spec:** add native-tooling config field-spec fragment (NAT-TOOL-7) ([4e61a981](https://github.com/PseudoSky/adhd/commit/4e61a981))
+
+### 🩹 Fixes
+
+- **agent,environment:** static-review bucket B — declarative session snapshot, drop denyCommands, cache+freeze permission map ([1749a443](https://github.com/PseudoSky/adhd/commit/1749a443))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.1.2 (2026-09-26)
+
+### 🚀 Features
+
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+
+### 🩹 Fixes
+
+- **vite:** restore import.meta.url in CJS output under vite 8 ([7916e639](https://github.com/PseudoSky/adhd/commit/7916e639))
+- **nx:** finish the ESLint v9 flat-config migration and unblock the gate ([53f4ff3e](https://github.com/PseudoSky/adhd/commit/53f4ff3e))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.1 (2026-09-24)
 
 

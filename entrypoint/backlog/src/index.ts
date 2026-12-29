@@ -18,22 +18,32 @@ import { initTelemetry } from '@adhd/sox-telemetry';
 import { runBacklogCli, stripNamespaceFlag } from './cli.js';
 
 // The mounted surface: nine issue verbs (SPEC 6.3), `lookup` (3a), the four
-// registry CRUD verbs (3a), the three §5 stats/rollup reads
-// (`priorityMatrix`/`partOfRollup`/`openCurve`), and the `embedding_status`
-// health read. `server.ts` extracts `dist/api.d.ts`, so THIS list and the
-// mounted tool set are the same list by construction -- a verb cannot be
-// exported here and missing from a transport, or vice versa.
+// registry CRUD verbs (3a), the four §5 stats/rollup reads
+// (`priorityMatrix`/`partOfRollup`/`openCurve`/`report`), and the
+// `embedding_status` health read. `server.ts` extracts `dist/api.d.ts`, so
+// THIS list and the mounted tool set are the same list by construction -- a
+// verb cannot be exported here and missing from a transport, or vice versa.
 export {
   get,
   query,
   priorityMatrix,
   partOfRollup,
   openCurve,
+  report,
   embeddingStatus,
   lookup,
   create,
   update,
+  addCitation,
+  removeCitation,
+  removeNote,
   transition,
+  attest,
+  recheck,
+  obligate,
+  unobligate,
+  specAppend,
+  specCheck,
   claim,
   relate,
   move,
@@ -41,20 +51,137 @@ export {
   upsertComponent,
   upsertLocation,
   rmLocation,
+  mergeProject,
+  rmProject,
   delete,
 } from './api.js';
 export type { BacklogCtx, IEmbeddingStatusResult } from './api.js';
+export type {
+  IAddCitationInput,
+  IAddCitationOutcome,
+  IRemoveCitationInput,
+  IRemoveCitationOutcome,
+} from './write/citation.js';
+export type { IRemoveNoteInput, IRemoveNoteOutcome } from './write/note.js';
+export type { ICitation, ICitationRecord } from './citation.js';
+export type {
+  IMergeProjectInput,
+  IMergeProjectOutcome,
+  IRmProjectInput,
+} from './write/merge-project.js';
+export type {
+  IAttestInput,
+  IAttestOutcome,
+  IAttestClaim,
+  IAttestCheck,
+  IAttestationAnchor,
+  AttestRevisionRef,
+  AttestationCheckState,
+  IRecheckInput,
+  IRecheckOutcome,
+} from './write/attestation.js';
+export {
+  assertValidPredicate,
+  evaluatePredicate,
+} from './write/obligation.js';
+export type { IObligationView } from './query/types.js';
+export type {
+  IObligationSeverity,
+  IRelationDirection,
+  IPredicate,
+  IObligationAppliesTo,
+  IObligationOverride,
+  IObligateInput,
+  IObligateOutcome,
+  IUnobligateInput,
+  IUnobligateOutcome,
+  IPredicateResolver,
+} from './write/obligation.js';
+export type {
+  ISpecAnchor,
+  ISpecRevisionMeta,
+  ISpecAppendInput,
+  ISpecAppendOutcome,
+  ISpecPointer,
+} from './write/spec-revision.js';
+export type {
+  SpecFreshness,
+  ISpecCheckInput,
+  ISpecCheckOutcome,
+} from './query/spec-staleness.js';
+// Library-only surface (NEVER mounted): the one-shot, idempotent,
+// `--dry-run`-first reconciliation of the legacy `SPEC` corpus (C10). Exported
+// here, not in `api.ts`, so the tool surface an agent holds in its head is
+// unchanged (`api.ts`'s own header states the rule).
+export {
+  planSpecRevisionReconcile,
+  applySpecRevisionReconcile,
+} from './write/spec-revision.reconcile.js';
+export type {
+  ISpecReconcileStore,
+  ISpecReconcileStamp,
+  ISpecReconcileHead,
+  ISpecReconcileReport,
+} from './write/spec-revision.reconcile.js';
 
 // The response envelope every verb returns, plus its closed error-code union
 // and the exit codes a CLI host keys off.
 export * from './envelope.js';
 
 export {
+  createBacklogServer,
   startBacklogServer,
   buildBacklogApigenPackage,
   resolveExpectedMcpToolNames,
+  describeBacklogSurface,
+  assertSurfaceIsReal,
 } from './server.js';
-export type { StartOpts } from './server.js';
+export type { StartOpts, IBacklogServerHandle } from './server.js';
+
+// D-A: the process-lifecycle / readiness / resilience / service-config seams.
+export { createLifecycle } from './lifecycle.js';
+export type {
+  IServiceFailure,
+  IServiceLifecycle,
+  IServiceReport,
+  IServiceState,
+} from './lifecycle.js';
+export { probeReadiness } from './readiness.js';
+export type {
+  IReadinessHandle,
+  IReadinessResult,
+  IReadinessTimer,
+} from './readiness.js';
+export {
+  fullJitterDelay,
+  CircuitBreaker,
+  withResilience,
+} from './retry-policy.js';
+export type {
+  IResiliencePolicy,
+  IResilienceDeps,
+  IBreakerState,
+} from './retry-policy.js';
+export {
+  resolveServiceConfig,
+  assertMcpEntryValid,
+  assertServerArtifact,
+  isPathResolvableBin,
+  SERVICE_CONFIG_KEYS,
+} from './service-config.js';
+export type {
+  IServiceConfig,
+  IServiceTransport,
+  IArtifactIdentity,
+  IMcpServerEntry,
+} from './service-config.js';
+export {
+  UnknownConfigKeyError,
+  NonAbsolutePathError,
+  UnknownMcpConfigKeyError,
+  ArtifactDriftError,
+  ServiceNotReadyError,
+} from './service-errors.js';
 
 export {
   runBacklogCli,
@@ -100,6 +227,36 @@ export {
 export type { GraphBacklogStore } from './store/graph-backlog-store.js';
 
 export { readBacklogVersionInfo } from './version-info.js';
+
+// Library-only surface (NEVER mounted): the one-shot, reversible repair of the
+// `status` catalog's `terminal` flag. Exported here, not in `api.ts`, so the
+// CLI/MCP/HTTP/OpenAPI surface an agent holds in its head stays unchanged
+// (`api.ts`'s own header states the rule).
+export {
+  RESERVED_TERMINAL_STATUS_NAMES,
+  catalogNameFold,
+  planTerminalBackfill,
+  applyTerminalBackfill,
+  reverseTerminalBackfill,
+} from './write/catalog-repair.js';
+export type {
+  ITerminalBackfillPlan,
+  ITerminalBackfillJournal,
+} from './write/catalog-repair.js';
+
+// Library-only surface (NEVER mounted), same rule as D1 above: the one-shot,
+// reversible collapse of the status/priority catalog's case-fragment
+// duplicates (the same token living as two rows that differ only in case).
+export {
+  planCaseFragmentMerge,
+  applyCaseFragmentMerge,
+  reverseCaseFragmentMerge,
+} from './write/catalog-merge.js';
+export type {
+  IMergePlan,
+  IMergeJournal,
+  IMergeJournalEntry,
+} from './write/catalog-merge.js';
 
 // ---------------------------------------------------------------------------
 // `bin` entry-guard — replicates `entrypoint/apigen-cli/src/index.ts`'s

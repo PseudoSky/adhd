@@ -47,6 +47,7 @@
  * trace on any of the four mounts.
  */
 import type { Environment } from '@adhd/environment';
+import type { GraphBackend } from '@adhd/sox-graph-store';
 import type { BacklogConfig } from './env.js';
 import type { GraphBacklogStore } from './store/graph-backlog-store.js';
 import type { IWriteStoreHandle } from './write/tx.js';
@@ -67,15 +68,31 @@ import {
 } from './envelope.js';
 import {
   BacklogWriteError,
+  AmbiguousReferenceError,
+  AnchorLocatorInvalidError,
+  AttestationNotFoundError,
   CatalogNotFoundError,
+  CitationNotFoundError,
   CitationRequiredError,
   CitationUnverifiableError,
+  ActorMismatchError,
   ClaimHeldError,
   InvalidArgumentError,
+  InvalidPredicateError,
   IssueNotFoundError,
+  IssueNotRestorableError,
   IssueTerminalError,
+  NoteNotFoundError,
+  NoteRemovalNotPermittedError,
   NoteRequiredError,
+  ProductionWriteRefusedError,
+  RemoveConfirmationRequiredError,
+  ObligationNotFoundError,
+  ObligationUnsatisfiedError,
+  OverrideNotPermittedError,
+  PreconditionRefusedError,
   SingleValuedRelationConflictError,
+  SpecRevisionConflictError,
   StaleSupersedeError,
   WriteContentionError,
 } from './write/errors.js';
@@ -86,7 +103,11 @@ import {
 } from './write/bootstrap.js';
 import type { SemanticStoreMembers } from './write/bootstrap.js';
 import type { EmbeddingLiveConfig } from './write/embedding-config.js';
+import { sessionStampOf } from './write/session.js';
+import { SessionNotFoundError } from './query/views/sessions.js';
+import { timeline as timelineView, type ITimelineInput, type ITimelineResult } from './query/views/timeline.js';
 import { assertRecognizedStoreVocabulary } from './store/vocabulary-guard.js';
+import { assertCatalogInvariants } from './store/catalog-invariant-guard.js';
 
 import { getIssue } from './query/get.js';
 import {
@@ -98,6 +119,7 @@ import {
   partOfRollup as partOfRollupView,
   openCurve as openCurveView,
 } from './query/views/stats.js';
+import { report as reportView } from './query/views/report.js';
 import type {
   IPriorityMatrixInput,
   IPriorityMatrixResult,
@@ -106,22 +128,72 @@ import type {
   IOpenCurveInput,
   IOpenCurveResult,
 } from './query/views/stats.js';
+import type { IReportInput, IReportResult } from './query/views/report.js';
 import {
   createIssue,
   type IDuplicateScanHandle,
+  type ICreateIssueInput,
+  type ICreateIssueResult,
 } from './write/create-issue.js';
 import { update as updateIssueOp } from './write/update.js';
+import {
+  addCitation as addCitationOp,
+  removeCitation as removeCitationOp,
+} from './write/citation.js';
+import type {
+  IAddCitationInput,
+  IAddCitationOutcome,
+  IRemoveCitationInput,
+  IRemoveCitationOutcome,
+} from './write/citation.js';
+import { removeNote as removeNoteOp } from './write/note.js';
+import type {
+  IRemoveNoteInput,
+  IRemoveNoteOutcome,
+} from './write/note.js';
 import { transition as transitionIssueOp } from './write/transition.js';
 import { claim as claimIssueOp } from './write/claim.js';
 import { relate as relateIssueOp } from './write/relate.js';
 import { move as moveIssueOp } from './write/move.js';
 import { deleteIssue as deleteIssueOp } from './write/delete.js';
+import { removeIssue as removeIssueOp } from './write/remove.js';
+import { restoreIssue as restoreIssueOp } from './write/restore.js';
+import type {
+  IProductionWriteGate,
+} from './write/production-gate.js';
 import {
   upsertProject as upsertProjectOp,
   upsertComponent as upsertComponentOp,
   upsertLocation as upsertLocationOp,
   rmLocation as rmLocationOp,
 } from './write/catalog.js';
+import { attest as attestOp, recheck as recheckOp } from './write/attestation.js';
+import type {
+  IAttestInput,
+  IAttestOutcome,
+  IRecheckInput,
+  IRecheckOutcome,
+} from './write/attestation.js';
+import {
+  obligate as obligateOp,
+  unobligate as unobligateOp,
+} from './write/obligation.js';
+import type {
+  IObligateInput,
+  IObligateOutcome,
+  IUnobligateInput,
+  IUnobligateOutcome,
+} from './write/obligation.js';
+import {
+  appendSpecRevision,
+  type ISpecAppendInput,
+  type ISpecAppendOutcome,
+} from './write/spec-revision.js';
+import {
+  checkSpecStaleness,
+  type ISpecCheckInput,
+  type ISpecCheckOutcome,
+} from './query/spec-staleness.js';
 
 import type {
   IIssueGetInput,
@@ -130,10 +202,6 @@ import type {
   IIssueQueryResult,
   ILookupResult,
 } from './query/types.js';
-import type {
-  ICreateIssueInput,
-  ICreateIssueResult,
-} from './write/create-issue.js';
 import type { IUpdateIssueInput, IUpdateIssueOutcome } from './write/update.js';
 import type {
   ITransitionInput,
@@ -144,6 +212,14 @@ import type { IRelateInput, IRelateOutcome } from './write/relate.js';
 import type { IMoveIssueInput, IMoveIssueOutcome } from './write/move.js';
 import type { IDeleteIssueInput, IDeleteIssueOutcome } from './write/delete.js';
 import type {
+  IRemoveIssueInput,
+  IRemoveIssueOutcome,
+} from './write/remove.js';
+import type {
+  IRestoreIssueInput,
+  IRestoreIssueOutcome,
+} from './write/restore.js';
+import type {
   IUpsertProjectInput,
   IUpsertProjectOutcome,
   IUpsertComponentInput,
@@ -153,6 +229,15 @@ import type {
   IRmLocationInput,
   IRmLocationOutcome,
 } from './write/catalog.js';
+import {
+  mergeProject as mergeProjectOp,
+  rmProject as rmProjectOp,
+} from './write/merge-project.js';
+import type {
+  IMergeProjectInput,
+  IMergeProjectOutcome,
+  IRmProjectInput,
+} from './write/merge-project.js';
 
 /** The one type apigen special-cases via the `ctx-name-only` invariant. */
 export interface BacklogCtx {
@@ -176,6 +261,15 @@ export interface BacklogCtx {
    * `env`). NEVER set this in production code (`server.ts`/`cli.ts` never do).
    */
   adhdRoot?: string;
+  /**
+   * (S02 AC14) The explicit production-write gate. OPTIONAL: a ctx built by
+   * hand (tests, the library surface) carries none and is never gated. The
+   * real transports (`cli.ts`/`server.ts`) attach one only when they have
+   * positively resolved the LIVE production store, so a write against it is
+   * refused unless the caller passed the explicit typed opt-in. See
+   * `write/production-gate.ts`.
+   */
+  productionWrite?: IProductionWriteGate;
 }
 
 // ---------------------------------------------------------------------------
@@ -279,12 +373,25 @@ async function ensureSemanticReady(
  */
 async function writeHandle(
   ctx: BacklogCtx,
-  opts: { needsSemantic: boolean }
-): Promise<IWriteStoreHandle & IDuplicateScanHandle> {
+  opts: { needsSemantic: boolean },
+  input?: unknown
+): Promise<
+  IWriteStoreHandle & IDuplicateScanHandle & { readonly graph: GraphBackend }
+> {
   // Vocabulary guard (store/vocabulary-guard.ts): refuse to WRITE into a store
   // this build cannot address, rather than let the write fail downstream with
   // a misleading "project not found" caused by an unrecognized vocabulary.
   await assertRecognizedStoreVocabulary(ctx.store.adapter);
+  // The CATALOG invariant guard (store/catalog-invariant-guard.ts) is
+  // deliberately NOT run here. A drifted status/priority catalog is a bounded
+  // data problem, and refusing EVERY write over it — this verb, or an
+  // unrelated registry write, for EVERY caller — is an unbounded availability
+  // failure. It is the same shape that caused two total read outages before
+  // 7c941505 moved the read abort off; the write path kept it. Prevention now
+  // lives at the mint instead: `mintOrResolveCatalogTx` refuses a case-variant
+  // of a live row (`CaseVariantNameError`), so a bad write cannot CREATE the
+  // drift, and the `store-check` CLI verb reports an existing one loudly and
+  // non-zero. A write to an already-drifted store SUCCEEDS.
   const { search, embedding } = opts.needsSemantic
     ? await ensureSemanticReady(ctx)
     : {};
@@ -292,8 +399,16 @@ async function writeHandle(
     adapter: ctx.store.adapter,
     typePolicy: ctx.store.typePolicy,
     graph: ctx.store.graph,
+    // (B-AC5/B-AC6) The call's session stamp rides the handle; absent => the
+    // verb writes no session node and no op-event.
+    ...(sessionStampOf(input) !== undefined ? { session: sessionStampOf(input) } : {}),
     ...(search !== undefined ? { search } : {}),
     ...(embedding !== undefined ? { embedding } : {}),
+    // (S02 AC14) The production-write gate travels with the handle; absent on a
+    // hand-built ctx (tests/library) => inert. See production-gate.ts.
+    ...(ctx.productionWrite !== undefined
+      ? { productionWrite: ctx.productionWrite }
+      : {}),
   };
 }
 
@@ -337,6 +452,14 @@ async function queryHandle(
     // Fail-loud vocabulary guard, re-run per query (never latched) — see
     // `IQueryStoreHandle.assertVocabulary` and store/vocabulary-guard.ts.
     assertVocabulary: () => assertRecognizedStoreVocabulary(ctx.store.adapter),
+    // Catalog invariant check — OPT-IN, deliberately NOT consulted by
+    // `queryIssuesWithMeta` (so it is never on the ordinary read path) NOR by
+    // `writeHandle` (so it is never on the write path). Wired here only so a
+    // caller that explicitly wants to assert the catalog can; both ordinary
+    // paths serve a drifted store regardless. See
+    // `IQueryStoreHandle.assertCatalogInvariants` and
+    // store/catalog-invariant-guard.ts.
+    assertCatalogInvariants: () => assertCatalogInvariants(ctx.store.adapter),
     ...(search !== undefined ? { search } : {}),
     ...(spacePopulated !== undefined ? { spacePopulated } : {}),
   };
@@ -374,8 +497,17 @@ const ERROR_CLASS_TO_ENVELOPE_CODE: ReadonlyArray<
   readonly [new (...args: never[]) => Error, BacklogErrorCode]
 > = [
   [IssueNotFoundError, 'item_not_found'],
+  [SessionNotFoundError, 'item_not_found'],
+  [AttestationNotFoundError, 'item_not_found'],
+  [ObligationNotFoundError, 'item_not_found'],
+  [CitationNotFoundError, 'item_not_found'],
+  [NoteNotFoundError, 'item_not_found'],
+  [AmbiguousReferenceError, 'ambiguous_reference'],
   [CatalogNotFoundError, 'not_found'],
   [InvalidArgumentError, 'invalid_argument'],
+  [AnchorLocatorInvalidError, 'invalid_argument'],
+  [InvalidPredicateError, 'invalid_argument'],
+  [ActorMismatchError, 'validation'],
   [ClaimHeldError, 'conflict'],
   [SingleValuedRelationConflictError, 'conflict'],
   [StaleSupersedeError, 'conflict'],
@@ -383,6 +515,20 @@ const ERROR_CLASS_TO_ENVELOPE_CODE: ReadonlyArray<
   [CitationRequiredError, 'precondition_failed'],
   [NoteRequiredError, 'precondition_failed'],
   [CitationUnverifiableError, 'precondition_failed'],
+  [ObligationUnsatisfiedError, 'precondition_failed'],
+  [OverrideNotPermittedError, 'precondition_failed'],
+  [NoteRemovalNotPermittedError, 'precondition_failed'],
+  [PreconditionRefusedError, 'precondition_failed'],
+  // C10 — a stale `base_revision` is the caller's OWN read being out of date,
+  // not resource contention, so it maps to `precondition_failed` (AC6), never
+  // the `E_VALIDATION` fallthrough code `validation`.
+  [SpecRevisionConflictError, 'precondition_failed'],
+  // S02 AC14 — the lifecycle + production-gate refusals are refusing-write
+  // preconditions (nothing ran, a re-read shows the same state), never the
+  // `E_VALIDATION` fallthrough code `validation`.
+  [IssueNotRestorableError, 'precondition_failed'],
+  [RemoveConfirmationRequiredError, 'precondition_failed'],
+  [ProductionWriteRefusedError, 'precondition_failed'],
   [WriteContentionError, 'store_busy'],
   [RagNotConfiguredError, 'rag_not_configured'],
 ];
@@ -419,6 +565,48 @@ function toEnvelope(err: unknown): IOutcomeFailure {
                 : { retryAfterMs: err.retry_after_ms }),
             }
           : undefined;
+      // The closure gate's structured refusal rides under
+      // `error.details.refusal` (ADR-0004: object-shaped, never a `{result}`
+      // envelope), so the failure arm carries the typed reason set the caller
+      // needs to fix or override the obligation.
+      if (err instanceof ObligationUnsatisfiedError) {
+        return errorEnvelope(code, err.message, {
+          ...(details ?? {}),
+          refusal: err.refusal,
+        });
+      }
+      // C6 — the claim gate's structured refusal is the block-severity
+      // `ICondition` that refused, carried the same object-shaped way.
+      if (err instanceof PreconditionRefusedError) {
+        return errorEnvelope(code, err.message, {
+          ...(details ?? {}),
+          refusal: err.refusal,
+        });
+      }
+      // A-AC10 — an ambiguous uid prefix carries the CANDIDATE SET (and the
+      // offending ref) on the envelope, so the caller can pick one and retry
+      // without parsing the message. Every uid-taking verb funnels through
+      // this one branch.
+      if (err instanceof AmbiguousReferenceError) {
+        return errorEnvelope(code, err.message, {
+          ...(details ?? {}),
+          ref: err.ref,
+          candidates: err.candidates.map((c) => ({ ...c })),
+        });
+      }
+      // A-AC11 — actor-mismatch is a typed validation error: the structured
+      // reason rides under `error.details` so a caller can tell it from a
+      // generic validation failure without parsing the message.
+      if (err instanceof ActorMismatchError) {
+        return errorEnvelope(code, err.message, {
+          ...(details ?? {}),
+          reason: 'actor_mismatch',
+          verb: err.verb,
+          actor: err.actor,
+          ...(err.heldBy !== undefined ? { heldBy: err.heldBy } : {}),
+          ...(err.heldSince !== undefined ? { heldSince: err.heldSince } : {}),
+        });
+      }
       return errorEnvelope(code, err.message, details);
     }
   }
@@ -469,7 +657,7 @@ async function envelope<T>(
  * Defaults to the same five-field card `query` returns
  * (`uid`, `kind`, `title`, `status`, `priority`).
  */
-export async function get(
+export function get(
   ctx: BacklogCtx,
   input: IIssueGetInput
 ): Promise<IOutcomeEnvelope<IIssueGetResult>> {
@@ -505,7 +693,7 @@ export async function get(
  */
 export async function query(
   ctx: BacklogCtx,
-  input: IIssueQueryInput
+  input: IIssueQueryInput = {}
 ): Promise<IOutcomeEnvelope<IIssueQueryResult>> {
   // Not routed through the generic `envelope()` helper: `query` is the one
   // verb whose success arm carries `meta` (SPEC.md's pagination-truth
@@ -546,7 +734,7 @@ export async function query(
  */
 export async function priorityMatrix(
   ctx: BacklogCtx,
-  input: IPriorityMatrixInput
+  input: IPriorityMatrixInput = {}
 ): Promise<IOutcomeEnvelope<IPriorityMatrixResult>> {
   return envelope(async () =>
     priorityMatrixView(
@@ -579,6 +767,22 @@ export async function partOfRollup(
 }
 
 /**
+ * Reconstruct what a session did, and what its child sessions did, from the
+ * append-only op-event log (91a8c640, S11.S3/S4). A session is opted into by
+ * passing `sessionId` (and optionally `parentSessionId`) on any mutating verb;
+ * `timeline` returns its agent, its start/end, its descendant session ids, the
+ * ordered ops (`create`/`transition`/`claim`/... with `from`/`to`/`note`
+ * deltas) and the distinct item uids it touched. An unknown session id is
+ * `item_not_found`.
+ */
+export async function timeline(
+  ctx: BacklogCtx,
+  input: ITimelineInput = {}
+): Promise<IOutcomeEnvelope<ITimelineResult>> {
+  return envelope(async () => timelineView(ctx.store.graph, input));
+}
+
+/**
  * SPEC.md §5's `validAt` cumulative-open curve — for each sampled ISO-8601
  * instant in `input.at`, how many in-scope issues EXISTED then and, of those,
  * how many were reconstructed as OPEN then (never the issue's current status;
@@ -591,10 +795,32 @@ export async function partOfRollup(
  */
 export async function openCurve(
   ctx: BacklogCtx,
-  input: IOpenCurveInput
+  input: IOpenCurveInput = {}
 ): Promise<IOutcomeEnvelope<IOpenCurveResult>> {
   return envelope(async () =>
     openCurveView(
+      await queryHandle(ctx, { needsSemantic: false, probeSpace: false }),
+      input
+    )
+  );
+}
+
+/**
+ * SPEC.md §5 / DESIGN §5 AC7's grouped rollup — counts by kind, by priority
+ * (composed from `priorityMatrix`), and by status, plus the average age of
+ * open in-scope items, every number computed from the store in THIS call.
+ *
+ * A read op, NOT a `query.view` member: it returns a named-scope aggregate
+ * (`statusScope` names what was counted) keyed by no list cursor. Uses only
+ * `handle.graph` — see {@link priorityMatrix}'s note on the `queryHandle`
+ * gates.
+ */
+export async function report(
+  ctx: BacklogCtx,
+  input: IReportInput = {}
+): Promise<IOutcomeEnvelope<IReportResult>> {
+  return envelope(async () =>
+    reportView(
       await queryHandle(ctx, { needsSemantic: false, probeSpace: false }),
       input
     )
@@ -673,9 +899,9 @@ export async function embeddingStatus(
  */
 export async function lookup(
   ctx: BacklogCtx,
-  input: { q: string }
+  input: { q: string; kind?: string }
 ): Promise<IOutcomeEnvelope<ILookupResult>> {
-  return envelope(() => lookupRegistry(ctx.store.graph, input.q));
+  return envelope(() => lookupRegistry(ctx.store.graph, input));
 }
 
 /** File a new issue, minting its `uid` and linking it to a project component. */
@@ -684,7 +910,7 @@ export async function create(
   input: ICreateIssueInput
 ): Promise<IOutcomeEnvelope<ICreateIssueResult>> {
   return envelope(async () =>
-    createIssue(await writeHandle(ctx, { needsSemantic: true }), input)
+    createIssue(await writeHandle(ctx, { needsSemantic: true }, input), input)
   );
 }
 
@@ -700,7 +926,54 @@ export async function update(
   input: IUpdateIssueInput
 ): Promise<IOutcomeEnvelope<IUpdateIssueOutcome>> {
   return envelope(async () =>
-    updateIssueOp(await writeHandle(ctx, { needsSemantic: true }), input)
+    updateIssueOp(await writeHandle(ctx, { needsSemantic: true }, input), input)
+  );
+}
+
+/**
+ * Add one first-class citation to an existing issue.
+ *
+ * Mints a `citation` node + its `has_citation` edge + an audit row, atomically.
+ * The citation may pin a git `revision` to cite evidence that exists only on an
+ * unmerged branch. `update` carries citations as a diff; this is the single-add
+ * form.
+ */
+export async function addCitation(
+  ctx: BacklogCtx,
+  input: IAddCitationInput
+): Promise<IOutcomeEnvelope<IAddCitationOutcome>> {
+  return envelope(async () =>
+    addCitationOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Soft-remove one citation by the citation's OWN `uid` (never a
+ * `(target,line)` re-specification). Bi-temporally invalidates the citation
+ * node and its `has_citation` edge; the issue's uid is untouched.
+ */
+export async function removeCitation(
+  ctx: BacklogCtx,
+  input: IRemoveCitationInput
+): Promise<IOutcomeEnvelope<IRemoveCitationOutcome>> {
+  return envelope(async () =>
+    removeCitationOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Soft-remove one note by its own `uid` (the `noteId` `create` returns when it
+ * comments on a duplicate). Allowed for the note's author, or for an actor
+ * listed in the owning project's `policy.noteRemovers`; any other caller gets a
+ * typed `precondition_failed` refusal and nothing is written. The removal, with
+ * its `reason`, appears in the owning issue's `auditTrail`.
+ */
+export async function removeNote(
+  ctx: BacklogCtx,
+  input: IRemoveNoteInput
+): Promise<IOutcomeEnvelope<IRemoveNoteOutcome>> {
+  return envelope(async () =>
+    removeNoteOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -709,9 +982,98 @@ export async function transition(
   ctx: BacklogCtx,
   input: ITransitionInput
 ): Promise<IOutcomeEnvelope<ITransitionOutcome>> {
+  try {
+    const outcome = await transitionIssueOp(
+      await writeHandle(ctx, { needsSemantic: false }, input),
+      input
+    );
+    return okEnvelope(outcome, { warnings: outcome.warnings });
+  } catch (err) {
+    return toEnvelope(err);
+  }
+}
+
+/**
+ * Create a first-class attestation — a separate record keyed to an issue by
+ * `{id, revision}`, never written into the issue. The subject's `uid` and
+ * revision are unchanged.
+ */
+export async function attest(
+  ctx: BacklogCtx,
+  input: IAttestInput
+): Promise<IOutcomeEnvelope<IAttestOutcome>> {
   return envelope(async () =>
-    transitionIssueOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    attestOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
+}
+
+/**
+ * Re-run an attestation's anchor ladder and APPEND the new check to its
+ * append-only `checks[]` history (never overwriting earlier checks).
+ */
+export async function recheck(
+  ctx: BacklogCtx,
+  input: IRecheckInput
+): Promise<IOutcomeEnvelope<IRecheckOutcome>> {
+  return envelope(async () =>
+    recheckOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Declare a typed requirement on an issue.
+ *
+ * The requirement is drawn from a closed predicate core
+ * (`evidence`/`blockers_terminal`/`relation`/`all_of`/`any_of`/`not`);
+ * `applies_to.to` is required. Nothing is evaluated here — the C5 gate reads
+ * it at a transition and the C6 verdict predicts it on read.
+ */
+export async function obligate(
+  ctx: BacklogCtx,
+  input: IObligateInput
+): Promise<IOutcomeEnvelope<IObligateOutcome>> {
+  return envelope(async () =>
+    obligateOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/** Retire an obligation (bi-temporal; never a hard delete). */
+export async function unobligate(
+  ctx: BacklogCtx,
+  input: IUnobligateInput
+): Promise<IOutcomeEnvelope<IUnobligateOutcome>> {
+  return envelope(async () =>
+    unobligateOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Append a spec REVISION to a ticket (C10, DESIGN §12). A work product is a
+ * revision of its ticket: this mints a NEW immutable `SPEC` node holding the
+ * fragment and advances the ticket's `meta.spec_revision` pointer IN PLACE —
+ * the ticket's uid is preserved and no prior revision is rewritten. The
+ * required `base_revision` is a CAS token: a stale value is refused with
+ * `precondition_failed` and nothing is written.
+ */
+export async function specAppend(
+  ctx: BacklogCtx,
+  input: ISpecAppendInput
+): Promise<IOutcomeEnvelope<ISpecAppendOutcome>> {
+  return envelope(async () =>
+    appendSpecRevision(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Check whether a spec-revision `token` is still current for a ticket (C10).
+ * An ABSENT token is `stale` (`method:'none'`, `reason:'no-token-supplied'`),
+ * never `fresh`.
+ */
+export async function specCheck(
+  ctx: BacklogCtx,
+  input: ISpecCheckInput
+): Promise<IOutcomeEnvelope<ISpecCheckOutcome>> {
+  return envelope(() => checkSpecStaleness(ctx.store.graph, input));
 }
 
 /** Take, renew or release an exclusive working lease on an issue. */
@@ -720,7 +1082,7 @@ export async function claim(
   input: IClaimInput
 ): Promise<IOutcomeEnvelope<IClaimOutcome>> {
   return envelope(async () =>
-    claimIssueOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    claimIssueOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -730,7 +1092,7 @@ export async function relate(
   input: IRelateInput
 ): Promise<IOutcomeEnvelope<IRelateOutcome>> {
   return envelope(async () =>
-    relateIssueOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    relateIssueOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -740,22 +1102,50 @@ export async function move(
   input: IMoveIssueInput
 ): Promise<IOutcomeEnvelope<IMoveIssueOutcome>> {
   return envelope(async () =>
-    moveIssueOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    moveIssueOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
 /**
- * Soft-delete an issue.
+ * Soft-delete an issue (mounted as `delete`; see the export clause at the end
+ * of this file for why the implementation identifier is not `delete`).
  *
  * The node is closed off bi-temporally, never physically removed — its audit
- * trail and every edge pointing at it remain readable.
+ * trail and every edge pointing at it remain readable, and `restore` reverses
+ * it.
  */
-async function remove(
+async function softDelete(
   ctx: BacklogCtx,
   input: IDeleteIssueInput
 ): Promise<IOutcomeEnvelope<IDeleteIssueOutcome>> {
   return envelope(async () =>
-    deleteIssueOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    deleteIssueOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Permanently retire an issue (S02 AC14). Unlike `delete`, this is NOT
+ * reversible: `restore` refuses it. Requires `input.confirm === true`.
+ */
+export async function remove(
+  ctx: BacklogCtx,
+  input: IRemoveIssueInput
+): Promise<IOutcomeEnvelope<IRemoveIssueOutcome>> {
+  return envelope(async () =>
+    removeIssueOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Restore a soft-`delete`d issue (S02 AC14): un-invalidates the SAME node,
+ * never re-creates it. Fails on a live issue or a permanently removed one.
+ */
+export async function restore(
+  ctx: BacklogCtx,
+  input: IRestoreIssueInput
+): Promise<IOutcomeEnvelope<IRestoreIssueOutcome>> {
+  return envelope(async () =>
+    restoreIssueOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -774,7 +1164,7 @@ export async function upsertProject(
   input: IUpsertProjectInput
 ): Promise<IOutcomeEnvelope<IUpsertProjectOutcome>> {
   return envelope(async () =>
-    upsertProjectOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    upsertProjectOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -784,7 +1174,7 @@ export async function upsertComponent(
   input: IUpsertComponentInput
 ): Promise<IOutcomeEnvelope<IUpsertComponentOutcome>> {
   return envelope(async () =>
-    upsertComponentOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    upsertComponentOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -799,7 +1189,7 @@ export async function upsertLocation(
   input: IUpsertLocationInput
 ): Promise<IOutcomeEnvelope<IUpsertLocationOutcome>> {
   return envelope(async () =>
-    upsertLocationOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    upsertLocationOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -809,7 +1199,36 @@ export async function rmLocation(
   input: IRmLocationInput
 ): Promise<IOutcomeEnvelope<IRmLocationOutcome>> {
   return envelope(async () =>
-    rmLocationOp(await writeHandle(ctx, { needsSemantic: false }), input)
+    rmLocationOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Merge duplicate project `fromUid` into the canonical survivor `toUid` (C1).
+ *
+ * One `BEGIN IMMEDIATE` transaction re-points every component the duplicate
+ * owned onto the survivor, soft-retires the duplicate with a one-hop
+ * `meta.redirectTo`, and audits. Idempotent on a repeat `(from,to)` call.
+ */
+export async function mergeProject(
+  ctx: BacklogCtx,
+  input: IMergeProjectInput
+): Promise<IOutcomeEnvelope<IMergeProjectOutcome>> {
+  return envelope(async () =>
+    mergeProjectOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
+  );
+}
+
+/**
+ * Soft-retire a project by `uid` WITHOUT a survivor (C1): stamps `t_invalid`
+ * with a reason and audits; no `redirectTo` is written.
+ */
+export async function rmProject(
+  ctx: BacklogCtx,
+  input: IRmProjectInput
+): Promise<IOutcomeEnvelope<{ uid: string; retired: true }>> {
+  return envelope(async () =>
+    rmProjectOp(await writeHandle(ctx, { needsSemantic: false }, input), input)
   );
 }
 
@@ -823,7 +1242,9 @@ export async function rmLocation(
  * exports — local, renamed, AND re-exported"). So the operation mounts as
  * `delete` while the implementation keeps a legal identifier.
  *
- * Do NOT "simplify" this to `export async function remove`: that silently
- * renames the tool to `backlog_remove` on all four transports.
+ * Do NOT "simplify" this to `export async function delete`: `delete` is a
+ * reserved word and cannot be a function name. The implementation identifier
+ * is `softDelete` (NOT `remove` — `remove` is now a distinct, permanent-retire
+ * verb, S02 AC14), so this clause must stay `softDelete as delete`.
  */
-export { remove as delete };
+export { softDelete as delete };

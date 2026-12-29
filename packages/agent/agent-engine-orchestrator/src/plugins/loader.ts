@@ -96,6 +96,7 @@ export function findConfigFile(
 /**
  * Read, parse, and validate the agent-mcp config file.
  * @param configPathOverride — forwarded to findConfigFile
+ *   `onPluginLoadFailed` — per-skipped-entry callback (see {@link PluginLoadFailure})
  * @param configPathFromEnv — config.plugins.configPath injection
  * @param logger — injected logger
  */
@@ -137,7 +138,10 @@ export function loadConfigFile(
 
 // ── Module resolution ─────────────────────────────────────────────────────────
 
-export async function resolveSpecifier(specifier: string): Promise<string> {
+export async function resolveSpecifier(
+  specifier: string,
+  extraBases: readonly string[] = []
+): Promise<string> {
   if (
     specifier.startsWith('/') ||
     specifier.startsWith('./') ||
@@ -146,7 +150,14 @@ export async function resolveSpecifier(specifier: string): Promise<string> {
     return pathToFileURL(resolve(specifier)).href;
   }
 
-  const bases = [process.cwd(), new URL('.', import.meta.url).pathname];
+  // `extraBases` lets the embedding host contribute its own module base — the
+  // directory where ITS real dependencies live. A bare specifier is otherwise
+  // resolved only from [cwd, the orchestrator's own module dir]; an OPTIONAL
+  // peer of the orchestrator is not auto-installed for a published consumer, so
+  // a default entry (e.g. @adhd/agent-plugin-budget) that the consumer declares
+  // as a regular dependency would be unreachable outside the monorepo (backlog
+  // cc636860). The host passes its own package module dir via `resolveBases`.
+  const bases = [process.cwd(), ...extraBases, new URL('.', import.meta.url).pathname];
 
   for (const base of bases) {
     try {
@@ -163,33 +174,86 @@ export async function resolveSpecifier(specifier: string): Promise<string> {
   );
 }
 
+// ── Load-failure surfacing ────────────────────────────────────────────────────
+
+/** The stage at which a plugin entry was skipped. */
+export type PluginLoadFailureStage =
+  | 'resolve'
+  | 'import'
+  | 'config'
+  | 'factory-missing'
+  | 'instantiate'
+  | 'install';
+
+/**
+ * One skipped plugin entry. Delivered to {@link PluginLoadFailureHandler} so an embedding host can
+ * surface the skip on a channel a quiet logger cannot drop (stderr, an ops record) — the loader's
+ * own `logger.error` is easily swallowed by a no-op logger, and a silently missing default plugin
+ * (e.g. tracing) is an invisible production failure (backlog c536ce29 E2E-PREREQ).
+ */
+export interface PluginLoadFailure {
+  readonly specifier: string;
+  readonly stage: PluginLoadFailureStage;
+  /** Human-readable cause (the error message or validation summary). */
+  readonly reason: string;
+  /** True when the entry came from the host's `defaultEntries` (not user config). */
+  readonly isDefault: boolean;
+}
+
+/** Called once per skipped plugin entry; must not throw (a throw is swallowed). */
+export type PluginLoadFailureHandler = (failure: PluginLoadFailure) => void;
+
+const reasonOf = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
 // ── Single plugin load ────────────────────────────────────────────────────────
 
 async function loadOnePlugin(
   hooks: IHookRegistry,
   db: unknown,
   entry: PluginEntry,
-  logger: EngineLogger
+  logger: EngineLogger,
+  resolveBases: readonly string[] = [],
+  isDefault = false,
+  onFailure?: PluginLoadFailureHandler,
+  preloaded?: PreloadedPluginModules
 ): Promise<void> {
   const { module: specifier, config: rawConfig } = entry;
+  const fail = (stage: PluginLoadFailureStage, reason: string): void => {
+    try {
+      onFailure?.({ specifier, stage, reason, isDefault });
+    } catch {
+      // the handler is best-effort; a throwing handler must never abort the load loop
+    }
+  };
 
-  let resolved: string;
-  try {
-    resolved = await resolveSpecifier(specifier);
-  } catch (err) {
-    logger.error({ specifier, err }, 'Plugin resolution failed — skipping');
-    return;
-  }
-
+  // A host that statically imported this plugin (a bundled build has no
+  // runtime module graph to resolve against) hands the module in directly.
+  // Resolution and dynamic import are skipped; every other stage runs as usual.
   let mod: PluginModule;
-  try {
-    mod = (await import(resolved)) as PluginModule;
-  } catch (err) {
-    logger.error(
-      { specifier, resolved, err },
-      'Plugin import failed — skipping'
-    );
-    return;
+  const pre = preloaded?.[specifier];
+  if (pre !== undefined) {
+    mod = pre;
+  } else {
+    let resolved: string;
+    try {
+      resolved = await resolveSpecifier(specifier, resolveBases);
+    } catch (err) {
+      logger.error({ specifier, err }, 'Plugin resolution failed — skipping');
+      fail('resolve', reasonOf(err));
+      return;
+    }
+
+    try {
+      mod = (await import(resolved)) as PluginModule;
+    } catch (err) {
+      logger.error(
+        { specifier, resolved, err },
+        'Plugin import failed — skipping'
+      );
+      fail('import', reasonOf(err));
+      return;
+    }
   }
 
   let validatedConfig: Record<string, unknown> = rawConfig ?? {};
@@ -203,6 +267,7 @@ async function loadOnePlugin(
         'Plugin config failed schema validation — skipping. ' +
           "Fix the 'config' block for this plugin in your agent-mcp config file."
       );
+      fail('config', JSON.stringify(issues));
       return;
     }
     validatedConfig = result.data;
@@ -217,6 +282,7 @@ async function loadOnePlugin(
       'Plugin does not export a createPlugin factory (as default or named export) — skipping. ' +
         'Expected: export default function createPlugin(ctx): Plugin { ... }'
     );
+    fail('factory-missing', 'no createPlugin factory exported');
     return;
   }
 
@@ -229,6 +295,7 @@ async function loadOnePlugin(
       { specifier, err },
       'Plugin factory threw during instantiation — skipping'
     );
+    fail('instantiate', reasonOf(err));
     return;
   }
 
@@ -243,6 +310,7 @@ async function loadOnePlugin(
       { specifier, plugin: plugin.name, err },
       'Plugin install() threw — skipping'
     );
+    fail('install', reasonOf(err));
   }
 }
 
@@ -254,16 +322,47 @@ async function loadOnePlugin(
  * @param overrides — explicit values for testability
  *   `configPath`    — forwarded to findConfigFile
  *   `pluginEntries` — explicit module list (replaces config.plugins.entries)
+ *   `resolveBases`  — extra module-resolution bases prepended to the
+ *     orchestrator's own (backlog cc636860). The HOST passes its own package
+ *     module dir so a default entry it declares as a real dependency resolves
+ *     in a published layout, where the orchestrator's optional peer does not.
  * @param configPathFromEnv — config.plugins.configPath injection
  * @param logger — injected logger
+ * @param defaultEntries — plugins to load even with zero config (backlog
+ *   5339c2e5, e.g. the default budget plugin). A user entry naming the same
+ *   `module` (config file or `pluginEntries`/env) OVERRIDES the default:
+ *   de-duped by module, user wins.
  */
+/**
+ * Plugin modules a host has already imported, keyed by the exact `module`
+ * specifier a config entry names. A bundled build (esbuild, one file) cannot
+ * resolve a plugin by name at runtime, so the host imports the defaults itself
+ * and passes them here; an entry whose specifier appears in this map is
+ * installed from the map and never resolved. Unlisted specifiers take the
+ * normal resolve-and-import path, so user-configured plugins are unaffected.
+ */
+export type PreloadedPluginModules = Readonly<Record<string, PluginModule>>;
+
 export async function loadExternalPlugins(
   hooks: IHookRegistry,
   db: unknown,
-  overrides?: { configPath?: string | null; pluginEntries?: string[] },
+  overrides?: {
+    configPath?: string | null;
+    pluginEntries?: string[];
+    resolveBases?: readonly string[];
+    /** See {@link PreloadedPluginModules}. */
+    preloadedModules?: PreloadedPluginModules;
+    /**
+     * Invoked once for every skipped entry (resolve/import/config/factory/instantiate/install),
+     * with `isDefault` distinguishing host defaults from user config. Lets the host surface a
+     * skip on stderr / an ops record independent of the injected logger's verbosity.
+     */
+    onPluginLoadFailed?: PluginLoadFailureHandler;
+  },
   configPathFromEnv?: string,
   pluginEntriesFromEnv?: string[],
-  logger?: EngineLogger
+  logger?: EngineLogger,
+  defaultEntries: PluginEntry[] = []
 ): Promise<void> {
   const log = logger ?? { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as EngineLogger;
   const configFile = loadConfigFile(overrides?.configPath, configPathFromEnv, logger);
@@ -272,10 +371,27 @@ export async function loadExternalPlugins(
     overrides?.pluginEntries ?? pluginEntriesFromEnv ?? []
   ).map((module) => ({ module, config: {} }));
 
-  const allEntries: PluginEntry[] = [...configFile.plugins, ...legacyEntries];
+  const userEntries: PluginEntry[] = [...configFile.plugins, ...legacyEntries];
+  // User entries win over defaults for the same module.
+  const userModules = new Set(userEntries.map((e) => e.module));
+  const effectiveDefaults = defaultEntries.filter(
+    (e) => !userModules.has(e.module)
+  );
+
+  const allEntries: PluginEntry[] = [...effectiveDefaults, ...userEntries];
   if (allEntries.length === 0) return;
 
+  const defaultSet = new Set<PluginEntry>(effectiveDefaults);
   for (const entry of allEntries) {
-    await loadOnePlugin(hooks, db, entry, log);
+    await loadOnePlugin(
+      hooks,
+      db,
+      entry,
+      log,
+      overrides?.resolveBases ?? [],
+      defaultSet.has(entry),
+      overrides?.onPluginLoadFailed,
+      overrides?.preloadedModules
+    );
   }
 }

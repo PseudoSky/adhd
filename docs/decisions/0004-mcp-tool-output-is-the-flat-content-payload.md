@@ -1,8 +1,8 @@
 # ADR-0004 — MCP tool output is the flat payload on `content`; no `{result}` envelope
 
-**Status:** ACCEPTED (2026-09-25).
+**Status:** ACCEPTED (2026-09-25); amended by adhd ADR-0018 (2026-10-14).
 **Owner:** pseudosky.
-**Supersedes:** nothing. (It reverses the *transport half* of the bug-fix `BUG-APIGEN-019`, which was a commit, never an ADR.)
+**Supersedes:** nothing. (It reverses the _transport half_ of the bug-fix `BUG-APIGEN-019`, which was a commit, never an ADR.)
 **Drives:** `7d02c71c` (agent_search wraps results in a `{result}` envelope / apigen-garbage), `b6a04e7f` (walker emits `{}` for imported optional object properties), and the `structuredContent` half of the `-32602` schema class (`6fd8eed5`, `3a3e5884`).
 **Grounding:** `architect-decision` verdict 2026-09-25 (APPROVE option A; risk LOW overall, MATERIAL for `structuredContent` readers only); owner approval 2026-09-25 ("full authority to publish and push"); a reproduction driven by a **real MCP stdio client** against both the exact host command and the unmodified built backlog server (5 of 8 search tools wrapped; all 18 backlog domain tools wrapped).
 
@@ -10,11 +10,12 @@
 
 **apigen MCP tools emit the flat payload on the `content` text channel.** `outputSchema` (and therefore `structuredContent`) is emitted **only when the return is already a top-level `type:'object'`**. A non-object return — a union, array, or scalar — is passed through flat with **no envelope**. Never wrap a return under `result`.
 
-**The trap to avoid:** the wrapper looks deliberate, and it is asserted by existing tests. It is neither an ADR nor a documented contract — it is the transport half of a bug fix whose *own source documentation* declares the flat shape. Re-introducing `{result:…}` re-creates the split-brain this ADR removes.
+**The trap to avoid:** the wrapper looks deliberate, and it is asserted by existing tests. It is neither an ADR nor a documented contract — it is the transport half of a bug fix whose _own source documentation_ declares the flat shape. Re-introducing `{result:…}` re-creates the split-brain this ADR removes.
 
 ## Context
 
-**The defect is a split channel, not merely an envelope.** For the *same* `tools/call`, `packages/apigen/apigen-plugin-mcp/src/lib/run.ts` emits:
+**The defect is a split channel, not merely an envelope.** For the _same_ `tools/call`, `packages/apigen/apigen-plugin-mcp/src/lib/run.ts` emits:
+
 - `content: [{type:'text', text: JSON.stringify(result)}]` — **flat** (~`:301-325`, `writeResult`)
 - `structuredContent` — **wrapped** as `{result: value}`
 
@@ -46,19 +47,21 @@ So a host reading `content` sees the flat object while a host reading `structure
 
 A non-object return is passed through flat. `{result: …}` is not emitted, and `wrapMcpStructuredContent` is no longer the transport's default path for unions/arrays/scalars.
 
-**Consequence, accepted:** a union/array return loses structured *validation* it never validly had — today that validation actively **rejects legitimate values** with `-32602` (the `oneOf` + catch-all class: `6fd8eed5`, `3a3e5884`, `b6a04e7f`). Removing it converts a wrong rejection into a permissive pass.
+**Consequence, accepted:** a union/array return loses structured _validation_ it never validly had — today that validation actively **rejects legitimate values** with `-32602` (the `oneOf` + catch-all class: `6fd8eed5`, `3a3e5884`, `b6a04e7f`). Removing it converts a wrong rejection into a permissive pass.
 
 ### D4 — Consumers read `content`; `structuredContent` readers must add a fallback
 
 Hosts reading `content` are unaffected (already flat). Hosts reading `structuredContent` will find it **absent** for non-object returns and must fall back to `content`.
 
-**This is MATERIAL for that one class and it is the price of the decision.** Note such a host is *already* out of contract today — the envelope contradicts the documented flat shape — so this converts a silent divergence into an explicit absence.
+**This is MATERIAL for that one class and it is the price of the decision.** Note such a host is _already_ out of contract today — the envelope contradicts the documented flat shape — so this converts a silent divergence into an explicit absence.
 
 ### D5 — Tests must stop enshrining the envelope
 
-The assertions asserting `structuredContent === {result:…}` flip to assert `structuredContent` is **absent** and `content` carries the flat payload. Those sites include `apigen-plugin-mcp/src/test/run.e2e.ts`, `apigen-plugin-mcp/src/test/generate.spec.ts`, `apigen-engine-runtime/src/test/mcp-output-schema.spec.ts`, and `entrypoint/backlog/src/query-output-codec.spec.ts`.
+The transport and codec tests assert that a non-object return places its flat payload on `content` and omits `structuredContent`. The runtime adapter is covered by [mcp-output-schema.spec.ts](../../packages/apigen/apigen-engine-runtime/test/unit/mcp-output-schema.spec.ts) and the backlog wire contract is covered by [query-output-codec.spec.ts](../../entrypoint/backlog/test/unit/query-output-codec.spec.ts).
 
-Because the `[plugin-mcp.7]` block is `describe.skip`, **nothing default-running guards this behaviour today** — so the change must add a **default-running** integration test that drives a real MCP stdio client (never by importing the build) and asserts, for a union-returning tool, that `content` is flat and `structuredContent` is absent.
+The default-running [flat-content-payload.spec.ts](../../packages/apigen/apigen-plugin-mcp/test/unit/flat-content-payload.spec.ts) drives a real MCP stdio client against the built artifact. It verifies the union and array cases and checks that an object result still has matching `structuredContent`.
+
+The implementation entered `main` in [5ef69b213](https://github.com/PseudoSky/adhd/commit/5ef69b213ffaef31946e0cb151e817414fc34453). ADR-0018 later refined the string case, as recorded below.
 
 ### D6 — Republish order
 
@@ -74,7 +77,7 @@ Republish `@adhd/apigen-engine-runtime` / `@adhd/apigen-plugin-mcp` **first**. T
 
 ## Alternatives considered
 
-- **(B) Keep the wrapper; also wrap `content`; document the envelope.** **REJECTED.** It redefines the source's *documented flat contract* to match the workaround — the inverse of `adhd ADR-0002` — and changes the most widely read channel (text `content`) plus every consumer, a strictly larger blast radius than removing a wrapper at one choke point.
+- **(B) Keep the wrapper; also wrap `content`; document the envelope.** **REJECTED.** It redefines the source's _documented flat contract_ to match the workaround — the inverse of `adhd ADR-0002` — and changes the most widely read channel (text `content`) plus every consumer, a strictly larger blast radius than removing a wrapper at one choke point.
 - **Consumer-side `.result` unwrapping.** **REJECTED.** It clears the symptom while leaving the split-brain, and must be repeated in every consumer forever.
 - **Keep the wrapper only for unions, flat for scalars.** **REJECTED.** Two rules where one suffices, and it preserves the disagreement between advertised schema and payload for exactly the tools that matter most.
 
@@ -94,3 +97,7 @@ Republish `@adhd/apigen-engine-runtime` / `@adhd/apigen-plugin-mcp` **first**. T
 - `packages/apigen/apigen-engine-runtime/src/lib/mcp-output-schema.ts:37-58, 65-73`; `packages/apigen/apigen-plugin-mcp/src/lib/run.ts` (`writeResult`, `listTools`, generated host templates).
 - `@modelcontextprotocol/sdk` `dist/esm/spec.types.d.ts:1201-1208` (outputSchema restricted to a root `type:'object'`).
 - Backlog: `7d02c71c` (the triaged defect), `b6a04e7f`, `6fd8eed5`, `3a3e5884`; `BUG-APIGEN-019` (the bug-fix whose transport half this reverses).
+
+## Amendments
+
+- **adhd ADR-0018 (2026-10-14):** a `string` return is emitted as the raw string in `content[0].text` (no `JSON.stringify`, no `structuredContent`); every `ApiError` code returns a tool result with `isError: true` (JSON-RPC protocol errors remain for unknown tools, malformed requests and non-`ApiError` throws); `tools/list` passes `title` and `annotations` through. The flat payload, the absence of a `{result}` envelope and `structuredContent` only for an object return are unchanged for every non-string result. These are additions; no decision above is reversed.

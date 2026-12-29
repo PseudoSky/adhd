@@ -1,4 +1,5 @@
 /// <reference types='vitest' />
+import { UNIT_FILE_INCLUDES } from '../../tools/vite-plugins/e2e-globs.mjs';
 import { defineConfig, type Plugin } from 'vite';
 import dts from 'vite-plugin-dts';
 import * as fs from 'fs';
@@ -70,13 +71,13 @@ export default defineConfig({
     dts({
       entryRoot: 'src',
       tsconfigPath: path.join(__dirname, 'tsconfig.lib.json'),
-      // src/test/** holds test-support (fixtures + the real-server-spawn
+      // test/** holds test-support (fixtures + the real-server-spawn
       // harness) that lacks a .spec/.test suffix, so tsconfig.lib.json's
       // *.spec/*.test excludes miss them — never ship test .d.ts.
       // `*.e2e.ts` is excluded too: those are the resource-consuming specs
       // extracted out of the default `test` target (see the sibling `*.spec.ts`
       // stubs) and must never reach dist/ or its declarations.
-      exclude: ['src/test/**', 'src/**/*.e2e.ts'],
+      exclude: ['test/**', 'test/e2e/**/*.e2e.ts'],
     }),
     copySkillDirPlugin(),
   ],
@@ -141,17 +142,24 @@ export default defineConfig({
       dir: path.join(repoRoot, 'node_modules/.vitest'),
     },
     environment: 'node',
+    // Measured (cache-dag item 6, backlog project, vitest direct, exit codes
+    // checked): forks + file parallelism + isolation + 4 workers = ~68s vs ~182s
+    // serial (same 1059 passing). threads, vmForks and isolate:false all FAILED
+    // tests under file parallelism (native @tursodatabase store), so they are not
+    // an option here.
     pool: 'forks',
-    fileParallelism: false,
-    // `*.spec.ts` ONLY — never `*.e2e.ts`. The resource-consuming suites (real
-    // subprocess spawns, the real fastembed embedding model, real HTTP servers
-    // bound to ports) were extracted out of this default target into sibling
-    // `*.e2e.ts` files (see their `*.spec.ts` stubs); those must never run
-    // under `nx affected -t test` or the pre-commit/pre-push hooks. This project
-    // has exclusively `*.spec.ts` test files, so narrowing the glob is
-    // behaviour-preserving and makes the `.e2e.ts` exclusion structural rather
-    // than an emergent property of glob semantics.
-    include: ['src/**/*.spec.ts'],
+    fileParallelism: true,
+    maxWorkers: 4,
+    // `*.spec.ts` ONLY. The resource-consuming suites (real subprocess spawns,
+    // the real fastembed embedding model, real HTTP servers bound to ports)
+    // live in sibling `*.e2e.ts` files and run in their OWN config
+    // (vitest.e2e.config.ts) — reached AT THE GATE (the gate's target list is
+    // canonicalised in `tools/gate/lane-gate.mjs`: `GATE_TARGETS =
+    // ['test','e2e']`), NOT through this lane's `test.dependsOn`. Keeping this
+    // default lane spec-only preserves the fast inner loop; the `.e2e.ts`
+    // exclusion is structural (the glob), not an emergent property of glob
+    // semantics.
+    include: UNIT_FILE_INCLUDES,
     testTimeout: 30000,
     hookTimeout: 30000,
 

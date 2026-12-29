@@ -1,14 +1,18 @@
 {
   "name": "@adhd/apigen-plugin-api-express",
-  "version": "0.2.4",
+  "version": "0.2.11",
   "main": "./dist/index.js",
   "dependencies": {
+    "@adhd/apigen-base-errors": "^0.2.3",
+    "@adhd/apigen-core-client": "^0.3.7",
+    "@adhd/apigen-engine-naming": "^0.2.8",
+    "@adhd/apigen-engine-runtime": "^0.3.7",
     "express": "^5.2.1",
-    "pino-http": "11.0.0",
-    "@adhd/apigen-core-client": "^0.3.1",
-    "@adhd/apigen-base-errors": "^0.2.1",
-    "@adhd/apigen-engine-runtime": "^0.2.4",
-    "@adhd/apigen-engine-naming": "^0.2.3"
+    "pino-http": "11.0.0"
+  },
+  "devDependencies": {
+    "@adhd/apigen-plugin-tracing": "^0.2.0",
+    "@adhd/sox-telemetry": "^0.4.4"
   },
   "publishConfig": {
     "access": "public"

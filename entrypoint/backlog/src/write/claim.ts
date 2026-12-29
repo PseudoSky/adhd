@@ -28,6 +28,7 @@
  * itself runs, issued against `tx`.
  */
 
+import type { ISessionStamp } from './session-stamp.js';
 import type { AdapterTransaction } from '@adhd/sox-store-adapter';
 import {
   type IProjectPolicy,
@@ -36,13 +37,18 @@ import {
 } from './catalog.js';
 import { writeAudit } from './audit.js';
 import {
+  ActorMismatchError,
   ClaimHeldError,
   InvalidArgumentError,
   IssueNotFoundError,
   IssueTerminalError,
+  PreconditionRefusedError,
   assertNotBareRoleLiteral,
 } from './errors.js';
-import { claimAgeMinutes, extractClaimMeta, isClaimStale } from './claim-lease.js';
+import { claimAgeMinutes, extractClaimMeta, isClaimStale, leaseExpiryOf } from './claim-lease.js';
+import { collectReservationPathsTx, endReservationsTx, liveExplicitPathsTx, recordReservationTx } from './reservation.js';
+import { evaluateVerdictTx } from './gate.js';
+import { nextRevision } from './revision.js';
 import { resolveIssueStatusTx } from './issue-status.js';
 import {
   type IWriteStoreHandle,
@@ -53,14 +59,16 @@ import {
   resolveLiveIssueTx,
 } from './tx.js';
 
-export interface IClaimInput {
+export interface IClaimInput extends ISessionStamp {
   /** The `issue` uid to claim/release/renew (§6.3, an "Issue verb"). */
   uid: string;
   /** The claimant — the acting agent or person. REQUIRED on every action (§6.3's opening rule). */
   by: string;
-  action: 'claim' | 'release' | 'renew';
+  action?: 'claim' | 'release' | 'renew';
   /** Human-confirmed override of a NON-stale claim (§6.2). Only consulted on `action:'claim'` when the current claimant differs and the lease is not yet stale. */
   force?: boolean;
+  /** Additional paths to reserve explicitly (on top of the issue's live path citations). `action:'claim'`/`'renew'` only; canonicalised and recorded on the reservation. */
+  paths?: string[];
 }
 
 export interface IClaimOutcome {
@@ -205,7 +213,7 @@ async function touchMetadataTx(
  * | `release` | `== by`                                                 | clear both fields; `status:'released'` |
  * | `release` | `!= by` or unset                                        | no write; `status:'release-noop'`, `wasClaimedBy` |
  * | `renew`   | `== by`                                                 | bump `claimedAt`; `status:'renewed'` |
- * | `renew`   | `!= by` or unset                                        | throws `ClaimHeldError` |
+ * | `renew`   | `!= by` or unset                                        | throws `ActorMismatchError` |
  *
  * **Audit.** Every branch that performs a real write emits exactly one
  * `audit` node via {@link writeAudit}, inside the SAME transaction (§4a "no
@@ -223,13 +231,13 @@ async function touchMetadataTx(
  * audit node" and the rule table's own "no write" / four-action vocabulary;
  * it is the only reading consistent with `writeAudit`'s own doc comment.
  *
- * **`renew` against an unclaimed issue.** The rule table assigns this to the
- * SAME `ClaimHeldError` outcome as "held by someone else" — but there is no
- * real holder to report. SPEC.md does not resolve this case explicitly; this
- * implementation reports `ClaimHeldError('', '')` (empty-string sentinels,
- * never a fabricated agent name or timestamp) so the thrown error's shape is
- * still exactly `ClaimHeldError` per the rule table, without inventing data
- * the graph does not have.
+ * **`renew` against an unclaimed issue / by a non-holder.** `renew` is not a
+ * claim attempt: it is a caller-identity check, so a mismatch throws the typed
+ * `ActorMismatchError` (envelope `validation`, `details.reason:'actor_mismatch'`)
+ * with `heldBy` undefined when there is no holder — never a `ClaimHeldError`
+ * carrying empty-string sentinels. `claim` contention (non-force claim of an
+ * item another actor holds) deliberately stays `ClaimHeldError` → `conflict`:
+ * a lease race with a defined remedy (`force`, or wait for staleness).
  *
  * Errors: `InvalidArgumentError` (`uid`/`by` missing/blank, or `action`
  * outside the closed `'claim'|'release'|'renew'` set — the TS type restricts
@@ -249,28 +257,67 @@ export async function claim(
   assertNonBlank('uid', input.uid);
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
+  const action = input.action === undefined ? 'claim' : input.action;
   if (
-    input.action !== 'claim' &&
-    input.action !== 'release' &&
-    input.action !== 'renew'
+    action !== 'claim' &&
+    action !== 'release' &&
+    action !== 'renew'
   ) {
     throw new InvalidArgumentError(
       'action',
       `must be "claim", "release", or "renew" (got ${JSON.stringify(
-        input.action
+        action
       )})`
     );
   }
   const force = input.force === true;
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'claim' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
     const row = await resolveLiveIssueTx(tx, input.uid);
+
+    // B-AC1 (46cf1086 S11.R1): every success arm persists the reservation
+    // `{issueUid, paths[], holder, sessionId, claimedAt, leaseExpiry}` in THIS
+    // transaction (see write/reservation.ts).
+    const reserve = async (
+      mode: 'new' | 'refresh',
+      endReason?: 'reclaimed-stale'
+    ): Promise<void> => {
+      const leasePolicy = await resolveIssueProjectPolicyTx(tx, row.rowid);
+      // A refresh (renew / re-claim by the holder) must keep the explicit
+      // paths the original claim named: union what was persisted with any
+      // newly supplied (56f736c9).
+      const explicit = [
+        ...new Set(
+          [
+            ...(mode === 'refresh' ? await liveExplicitPathsTx(tx, row.rowid, input.by) : []),
+            ...(input.paths ?? []),
+          ]
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => p.trim())
+            .filter((p) => p.length > 0)
+        ),
+      ];
+      const paths = await collectReservationPathsTx(tx, row.rowid, explicit);
+      await recordReservationTx(tx, handle.typePolicy, {
+        issueRowid: row.rowid,
+        issueUid: row.uid,
+        holder: input.by,
+        ...(handle.session?.sessionId !== undefined ? { sessionId: handle.session.sessionId } : {}),
+        claimedAt: now,
+        leaseExpiry: leaseExpiryOf(now, leasePolicy.claimStaleAfterMin),
+        paths,
+        explicitPaths: explicit,
+        mode,
+        ...(endReason !== undefined ? { endReason } : {}),
+        at: now,
+      });
+    };
 
     const meta = { ...(row.metadata ?? {}) };
     const { claimedBy, claimedAt } = extractClaimMeta(meta);
 
-    if (input.action === 'claim') {
+    if (action === 'claim') {
       // BUG-BACKLOG-CLAIM-TERMINAL-001: reject claiming a terminal-status
       // issue outright — see IssueTerminalError's doc comment for why this
       // is not a documented reopen path. Only for 'claim' — release/renew
@@ -281,8 +328,39 @@ export async function claim(
         throw new IssueTerminalError(row.uid, statusRow.name ?? '');
       }
 
+      // C6 — claim is an entry PRECONDITION: refuse a live blocker LOUDLY,
+      // naming it. `force` overrides and RECORDS the named blocker on the audit
+      // note (never a silent pass). Scoped to `action:'claim'` only —
+      // release/renew stay ungated (they are cleanup, not a new claim). The
+      // verdict here runs rungs 1–2 only (no anchor re-resolve).
+      const verdictPolicy = await resolveIssueProjectPolicyTx(tx, row.rowid);
+      const verdict = await evaluateVerdictTx(tx, row, {
+        at: now,
+        claimStaleAfterMin: verdictPolicy.claimStaleAfterMin,
+      });
+      const blocking = verdict.conditions.filter(
+        (c) => c.severity === 'block' && c.status === 'True'
+      );
+      const namedBlocker = blocking[0];
+      if (namedBlocker !== undefined && !force) {
+        throw new PreconditionRefusedError(namedBlocker);
+      }
+      const forceNote =
+        namedBlocker !== undefined
+          ? `force-claimed despite ${namedBlocker.code}${
+              namedBlocker.subject !== undefined
+                ? ` ${namedBlocker.subject}`
+                : ''
+            }`
+          : undefined;
+
       if (claimedBy === undefined) {
-        const newMeta = { ...meta, claimedBy: input.by, claimedAt: now };
+        const newMeta = {
+          ...meta,
+          claimedBy: input.by,
+          claimedAt: now,
+          revision: nextRevision(meta),
+        };
         await touchMetadataTx(tx, row.rowid, newMeta, now);
         await writeAudit({
           tx,
@@ -293,8 +371,10 @@ export async function claim(
           actor: input.by,
           action: 'claimed',
           to: input.by,
+          note: forceNote,
           at: now,
         });
+        await reserve('new');
         return {
           uid: row.uid,
           status: 'claimed',
@@ -306,7 +386,11 @@ export async function claim(
       if (claimedBy === input.by) {
         // Idempotent re-claim by the SAME agent — a real write (claimedAt bumps), reported as
         // the distinct 'held' status, but audited under the SAME 'claimed' action (see doc comment above).
-        const newMeta = { ...meta, claimedAt: now };
+        const newMeta = {
+          ...meta,
+          claimedAt: now,
+          revision: nextRevision(meta),
+        };
         await touchMetadataTx(tx, row.rowid, newMeta, now);
         await writeAudit({
           tx,
@@ -318,9 +402,13 @@ export async function claim(
           action: 'claimed',
           from: input.by,
           to: input.by,
-          note: 're-affirmed (held)',
+          note:
+            forceNote === undefined
+              ? 're-affirmed (held)'
+              : `${forceNote} — re-affirmed (held)`,
           at: now,
         });
+        await reserve('refresh');
         return {
           uid: row.uid,
           status: 'held',
@@ -343,8 +431,14 @@ export async function claim(
         claimedBy: input.by,
         claimedAt: now,
         previousClaimant: claimedBy,
+        revision: nextRevision(meta),
       };
       await touchMetadataTx(tx, row.rowid, newMeta, now);
+      const reclaimNote = stale
+        ? `stale claim reclaimed after ~${Math.floor(ageMin)}min (threshold ${
+            policy.claimStaleAfterMin
+          }min)`
+        : 'force override of a non-stale claim';
       await writeAudit({
         tx,
         typePolicy: handle.typePolicy,
@@ -355,13 +449,11 @@ export async function claim(
         action: 'reclaimed-stale',
         from: claimedBy,
         to: input.by,
-        note: stale
-          ? `stale claim reclaimed after ~${Math.floor(ageMin)}min (threshold ${
-              policy.claimStaleAfterMin
-            }min)`
-          : 'force override of a non-stale claim',
+        note:
+          forceNote === undefined ? reclaimNote : `${forceNote} — ${reclaimNote}`,
         at: now,
       });
+      await reserve('new', 'reclaimed-stale');
       return {
         uid: row.uid,
         status: 'reclaimed-stale',
@@ -371,9 +463,12 @@ export async function claim(
       };
     }
 
-    if (input.action === 'release') {
+    if (action === 'release') {
       if (claimedBy === input.by) {
-        const newMeta = { ...meta };
+        const newMeta: Record<string, unknown> = {
+          ...meta,
+          revision: nextRevision(meta),
+        };
         delete newMeta['claimedBy'];
         delete newMeta['claimedAt'];
         await touchMetadataTx(tx, row.rowid, newMeta, now);
@@ -388,15 +483,16 @@ export async function claim(
           from: input.by,
           at: now,
         });
+        await endReservationsTx(tx, { issueRowid: row.rowid, reason: 'released', at: now });
         return { uid: row.uid, status: 'released' };
       }
       // != by or unset — "no write" per the rule table: no touch, no audit (nothing changed).
       return { uid: row.uid, status: 'release-noop', wasClaimedBy: claimedBy };
     }
 
-    // input.action === 'renew'
+    // action === 'renew'
     if (claimedBy === input.by) {
-      const newMeta = { ...meta, claimedAt: now };
+      const newMeta = { ...meta, claimedAt: now, revision: nextRevision(meta) };
       await touchMetadataTx(tx, row.rowid, newMeta, now);
       await writeAudit({
         tx,
@@ -410,6 +506,7 @@ export async function claim(
         to: input.by,
         at: now,
       });
+      await reserve('refresh');
       return {
         uid: row.uid,
         status: 'renewed',
@@ -418,8 +515,7 @@ export async function claim(
       };
     }
     // != by or unset — "renew is not a claim attempt" (SPEC.md §6.3.5) — throws unconditionally.
-    // See this function's own doc comment ("renew against an unclaimed issue") for the
-    // empty-string sentinel used when there is no real holder to report.
-    throw new ClaimHeldError(claimedBy ?? '', claimedAt ?? '');
+    // `claimedBy` is `undefined` when nobody holds the claim; the error then reports no holder.
+    throw new ActorMismatchError('renew', input.by, claimedBy, claimedAt);
   });
 }

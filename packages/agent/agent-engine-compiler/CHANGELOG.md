@@ -1,5 +1,42 @@
-## 2.2.2 (2026-09-24)
+## 2.2.8 (2026-10-07)
 
+### 🚀 Features
+
+- **nx-build:** release/CI/toolchain integrity gates (a4d346ae df9de4da 8c0c314e 255394d0 b83f167d 420a7051 e92e2b92 7b7d5e38 ddceb069) ([35bbcbf0](https://github.com/PseudoSky/adhd/commit/35bbcbf0))
+- **agent-core-provider:** merge provider representations into one registry + shared PartialBinding (d3f1f787 D-G(1)) ([eabd654c](https://github.com/PseudoSky/adhd/commit/eabd654c))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 2.2.7 (2026-10-06)
+
+This was a version bump only for agent-engine-compiler to align it with other projects, there were no code changes.
+
+## 2.2.6 (2026-10-03)
+
+This was a version bump only for agent-engine-compiler to align it with other projects, there were no code changes.
+
+## 2.2.5 (2026-09-29)
+
+This was a version bump only for agent-engine-compiler to align it with other projects, there were no code changes.
+
+## 2.2.3 (2026-09-26)
+
+### 🚀 Features
+
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+
+### 🩹 Fixes
+
+- **nx:** restore main's load-bearing test.dependsOn the remodel silently dropped ([cff62c50](https://github.com/PseudoSky/adhd/commit/cff62c50))
+- **nx:** finish the ESLint v9 flat-config migration and unblock the gate ([53f4ff3e](https://github.com/PseudoSky/adhd/commit/53f4ff3e))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 2.2.2 (2026-09-24)
 
 ### 🩹 Fixes
 
@@ -17,13 +54,11 @@
 
 - **nx:** drop self-referential scripts.build wrappers to restore build cache
 
-
 ### 🔥 Performance
 
 - **nx:** drop lint+sync-deps from the default test target
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - parity-harness-self-test
 - pseudosky
@@ -31,11 +66,9 @@
 
 ## 2.2.1 (2026-07-27)
 
-
 ### 🩹 Fixes
 
 - **agent-engine-compiler:** resolve sibling `@adhd/*/drizzle` migration folders via real module resolution (`createRequire` + walk-up) instead of a 3-hop `../../../` that assumed a nonexistent monolithic dist — migrations were silently skipped (→ `no such table: registry_agents`) under the per-project dist layout and pnpm's isolated store (BUG-014). A missing migration set is now a hard error, not a silent warn-and-continue.
-
 
 ## 2.1.10 (2026-07-26)
 
@@ -67,12 +100,10 @@ This was a version bump only for agent-engine-compiler to align it with other pr
 
 ## 2.1.3 (2026-07-23)
 
-
 ### 🚀 Features
 
 - **agent-core-env:** shared registry-DB resolver + DI kills import-time DB-open side effect
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky

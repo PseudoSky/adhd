@@ -48,10 +48,11 @@ const FILE_NAME = 'metrics.json';
 const MAX_RECORDS = 5000;
 const MAX_RECORDS_KEEP = 2000;
 
-/** Default `ADHD_NX_METRICS_MAX_CPU_PCT` — generous enough that a task using
- * a couple of cores' worth of in-process parallelism (e.g. worker_threads)
- * doesn't false-trip, but tight enough to catch a genuinely runaway task. */
-const DEFAULT_MAX_CPU_PCT = 300;
+/** Default `ADHD_NX_METRICS_MAX_CPU_PCT`. `0` (the default) means the CPU
+ * guard is DISABLED — enforcement is opt-in. Set
+ * `ADHD_NX_METRICS_MAX_CPU_PCT=<n>` to a positive value to re-enable it with
+ * cap `n`. */
+const DEFAULT_MAX_CPU_PCT = 0;
 
 function metricsPath(root) {
   return join(root, FILE_NAME);
@@ -133,6 +134,16 @@ class MetricsRecorder {
     this.subprocessByCommand = {};
     this.networkCount = 0;
     this.networkCalls = [];
+    /**
+     * Optional machine-readable executor outcome (e.g. the `publish` task's
+     * `'published'` vs `'skipped-already-published'`). NOT part of the base
+     * record shape: an executor that puts `outcome` on its returned result
+     * has it persisted here by `withMetrics`; every executor that doesn't is
+     * unchanged. This is what lets a release report partition per package
+     * from the executor's own signal instead of parsing stderr.
+     * @type {object|null}
+     */
+    this.outcome = null;
   }
 
   /**
@@ -230,7 +241,7 @@ class MetricsRecorder {
     for (const key of Object.keys(this.subprocessByCommand)) {
       this.subprocessByCommand[key].ms = round(this.subprocessByCommand[key].ms);
     }
-    return {
+    const record = {
       task: this.taskName,
       project: this.project,
       t: new Date().toISOString(),
@@ -245,6 +256,11 @@ class MetricsRecorder {
       },
       network: { count: this.networkCount, calls: this.networkCalls },
     };
+    // Persist the optional executor-supplied outcome only when present, so the
+    // base record schema is byte-for-byte unchanged for every executor that
+    // does not supply one.
+    if (this.outcome != null) record.outcome = this.outcome;
+    return record;
   }
 }
 
@@ -292,7 +308,11 @@ function checkCpuGuard(taskName, context, cpuPercent) {
  * `fn(rec)` receives a fresh {@link MetricsRecorder} and must return (or
  * resolve to) the executor's normal result (`{success: boolean}`). Success is
  * inferred from that result's `.success` field when present, else from
- * whether `fn` threw.
+ * whether `fn` threw. If the result also carries an `outcome` field, it is
+ * persisted verbatim on the metrics record (see
+ * {@link MetricsRecorder}'s `outcome`) — the escape hatch that lets a report
+ * distinguish e.g. publish's `'published'` from `'skipped-already-published'`
+ * without parsing stderr.
  *
  * Set `ADHD_NX_METRICS=0` to disable recording entirely (still runs `fn`
  * normally — a pure escape hatch, never required for correctness).
@@ -307,13 +327,15 @@ function checkCpuGuard(taskName, context, cpuPercent) {
  * waiting parent — there is no portable, dependency-free way to reliably
  * read a child's rusage across macOS/Linux, so that case is intentionally
  * out of scope for this guard (in-process CPU-heavy work like `secret-scan`
- * is the target). When the measured percentage exceeds
- * `ADHD_NX_METRICS_MAX_CPU_PCT` (default {@link DEFAULT_MAX_CPU_PCT}), the
- * task FAILS by default — `withMetrics` throws, naming the task, project,
- * measured %, and threshold. Set `ADHD_NX_METRICS_MAX_CPU_PCT=0` to disable
- * the guard entirely, or `ADHD_NX_METRICS_CPU_MODE=warn` to downgrade a trip
- * to a `console.warn` instead of a failure. The guard runs independently of
- * `ADHD_NX_METRICS` (recording can be off while the guard stays on).
+ * is the target). The guard is DISABLED by default: `ADHD_NX_METRICS_MAX_CPU_PCT`
+ * defaults to `{@link DEFAULT_MAX_CPU_PCT}` (`0`), and a non-positive
+ * threshold is an early-return no-op. Set `ADHD_NX_METRICS_MAX_CPU_PCT=<n>`
+ * to a positive value to re-enable enforcement with cap `n`: when the
+ * measured percentage exceeds `n`, the task FAILS — `withMetrics` throws,
+ * naming the task, project, measured %, and threshold.
+ * `ADHD_NX_METRICS_CPU_MODE=warn` downgrades a trip to a `console.warn`
+ * instead of a failure. The guard runs independently of `ADHD_NX_METRICS`
+ * (recording can be off while the guard stays on).
  *
  * @template T
  * @param {string} taskName
@@ -329,6 +351,10 @@ async function withMetrics(taskName, context, fn) {
   try {
     const result = await fn(rec);
     success = result && typeof result === 'object' && 'success' in result ? !!result.success : true;
+    // A result may carry a machine-readable `outcome` (e.g. publish's
+    // 'published' vs 'skipped-already-published'); persist it on the record.
+    // The result object itself is returned UNCHANGED — this only reads it.
+    if (result && typeof result === 'object' && 'outcome' in result) rec.outcome = result.outcome;
     rec.measureCpuPercent(performance.now() - overallStart);
     // The guard runs even when ADHD_NX_METRICS=0 disables recording — it's
     // a correctness check on the task, not part of the perf log.

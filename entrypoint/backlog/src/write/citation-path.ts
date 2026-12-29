@@ -37,7 +37,7 @@
  * `target`/`sha`, never the bytes.
  */
 
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import {
   basename,
@@ -49,36 +49,14 @@ import {
   sep,
 } from 'node:path';
 
-/**
- * The default external roots a project may cite from, used when the project's
- * own policy supplies no `citationAllowedExternalRoots`. This is the EMPTY
- * array: the runtime grants NO machine-global default root.
- *
- * Why: the runtime's own data home, `~/.adhd/backlog`, is the STORE's home,
- * not an evidence tree. It holds only the machine-global backlog database
- * (`production/data/backlog-v2.db`) and its snapshots (`production/backup-*`,
- * top-level `backup-*`/`backups/`), plus the `test/` store. Granting it as a
- * default root let a citation's `sha` read/hash surface resolve straight INTO
- * the shared backlog graph — the very graph the citation containment exists to
- * keep out of citation reads. The earlier narrowing from `~/.adhd` down to
- * `~/.adhd/backlog` (BUG 62059b57) stopped one directory too high (BUG
- * 62059b57 follow-up).
- *
- * This does NOT gut the carve-out MECHANISM: a project that genuinely needs a
- * specific external root (a machine tool, a globally-installed package's
- * `dist/**`) names it explicitly in `project_policy.citationAllowedExternalRoots`,
- * and that typed, per-project allowlist is unchanged. Only the unearned
- * machine-global default is gone.
- *
- * Deliberately a FUNCTION, called LAZILY by {@link resolveProjectPolicy} on
- * every policy resolve, never a module-level constant: the call surface stays
- * stable if a legitimate machine-global root is ever re-introduced, and every
- * caller keeps the lazy, per-resolve contract.
+/*
+ * There is NO machine-global default external citation root. The runtime's own
+ * data home, `~/.adhd/backlog`, is the STORE's home, not an evidence tree
+ * (BUG 62059b57); a project that genuinely needs an external root names it in
+ * `project_policy.citationAllowedExternalRoots`, and an absent or malformed
+ * value means "no external roots". (The former always-empty
+ * `defaultCitationAllowedExternalRoots()` indirection is gone — 82e2c109.)
  */
-export function defaultCitationAllowedExternalRoots(): string[] {
-  return [];
-}
-
 /**
  * Render `root` for a human-facing error message: `~`-anchored when it lies
  * under the current home directory, the bare absolute path otherwise. Keeps
@@ -164,10 +142,14 @@ export async function canonicalizePath(p: string): Promise<string> {
 
 /** The outcome of {@link resolveCitationTarget}. */
 export interface IResolvedCitationTarget {
-  /** `true` iff the canonical candidate lies within the project root or one of `allowedRoots`. */
-  accepted: boolean;
-  /** The CANONICAL (symlink-resolved) absolute path — the exact path the caller should read. Returned even when `accepted` is `false`, for a caller that wants to report it. */
+  /** The CANONICAL (symlink-resolved) absolute path — the exact path the caller should read. */
   candidate: string;
+  /** `true` iff the canonical candidate lies within the project root or one of `allowedRoots` — INFORMATIONAL only: existence, not membership, decides verification (A-AC1). */
+  inRoot: boolean;
+  /** `stat` of the canonical candidate succeeded. */
+  exists: boolean;
+  /** What the canonical candidate is, or `'missing'`. */
+  kind: 'file' | 'directory' | 'other' | 'missing';
 }
 
 /**
@@ -194,8 +176,91 @@ export async function resolveCitationTarget(
   const roots = await Promise.all(
     [projectRoot, ...allowedRoots].map((root) => canonicalizePath(root))
   );
-  const accepted = roots.some((root) =>
+  const inRoot = roots.some((root) =>
     isPathWithin(root, canonicalCandidate)
   );
-  return { accepted, candidate: canonicalCandidate };
+  let kind: IResolvedCitationTarget['kind'] = 'missing';
+  try {
+    const st = await stat(canonicalCandidate);
+    if (st.isFile()) kind = 'file';
+    else if (st.isDirectory()) kind = 'directory';
+    else kind = 'other';
+  } catch (err) {
+    if (!isMissingPathError(err)) throw err;
+  }
+  return {
+    candidate: canonicalCandidate,
+    inRoot,
+    exists: kind !== 'missing',
+    kind,
+  };
+}
+
+/**
+ * The TOOL's OWN installed evidence roots — where this package installs its
+ * skill (`install-skill.ts`'s host table: `.claude/skills/backlog`,
+ * `$CODEX_HOME/skills/backlog`, `~/.config/opencode/skills/backlog`).
+ *
+ * These are citable by DEFAULT, and deliberately NARROWER than the
+ * machine-global `~/.adhd/backlog` store home this module's header rejects:
+ * they grant only the tool's own installed docs (a stable, versioned,
+ * human-authored evidence tree), never the store. Typed and always-on, so a
+ * project does not have to allowlist the tool it is using in order to cite
+ * the tool's own documentation.
+ *
+ * `home` is injectable for tests; it defaults to the real home directory.
+ */
+export function toolOwnedCitationRoots(home?: string): string[] {
+  const h = home ?? homedir();
+  // Mirrors `install-skill.ts`'s `hostSkillsDir('…','user', …)` resolution
+  // exactly, including its `$CODEX_HOME` override — inlined rather than
+  // imported so this module (which `errors.ts` imports) never pulls the
+  // installer's `node:fs`/`node:url` graph in for three path joins.
+  return [
+    join(h, '.claude', 'skills', 'backlog'),
+    join(process.env['CODEX_HOME'] ?? join(h, '.codex'), 'skills', 'backlog'),
+    join(h, '.config', 'opencode', 'skills', 'backlog'),
+  ];
+}
+
+/** The minimal read-only executor {@link resolveSiblingProjectRootsTx} needs — satisfied structurally by `AdapterTransaction` and the bare `StoreAdapter`. */
+export interface ISiblingRootExecutor {
+  executeAll<T = Record<string, unknown>>(
+    sql: string,
+    args?: unknown[]
+  ): Promise<{ rows: T[] }>;
+}
+
+/**
+ * The `metadata.path` of every LIVE `project` row EXCEPT `excludeProjectUid`.
+ *
+ * A citation into a *sibling registered project* must be probed against that
+ * project's OWN root, not the citing item's — otherwise a legitimate
+ * cross-repo citation falsely resolves to `unverified` and the write is
+ * refused (AC4). Path-less sibling projects contribute nothing (there is no
+ * root to check against).
+ */
+export async function resolveSiblingProjectRootsTx(
+  exec: ISiblingRootExecutor,
+  excludeProjectUid: string
+): Promise<string[]> {
+  const { rows } = await exec.executeAll<{
+    uid: string;
+    meta: string | null;
+  }>("SELECT uid, meta FROM node WHERE kind = 'project' AND t_invalid IS NULL");
+  const roots: string[] = [];
+  for (const row of rows) {
+    if (row.uid === excludeProjectUid) continue;
+    if (row.meta === null) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.meta);
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== 'object') continue;
+    const path = (parsed as Record<string, unknown>)['path'];
+    if (typeof path === 'string' && path.length > 0) roots.push(path);
+  }
+  return roots;
 }
