@@ -102,6 +102,12 @@ jobs:
           # the version here is the floor.
           node-version: 22
 
+      - name: Install Java (temurin 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Enable Corepack (pnpm)
         run: corepack enable
 
