@@ -116,6 +116,7 @@ export default [
             // as production usage and `sync-deps` appends both to
             // package.json (verified: it does, twice, before this ignore).
             '{projectRoot}/vitest.e2e.config.ts',
+            '{projectRoot}/vitest.embedding.config.ts',
             // The resource-consuming `*.e2e.ts` suites (extracted out of the
             // default `test` target — see their sibling `*.spec.ts` stubs)
             // are TESTS, exactly like `*.spec.ts`. `@nx/dependency-checks`'s

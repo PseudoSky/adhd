@@ -39,11 +39,11 @@ import { Orchestrator } from '@adhd/agent-engine-orchestrator';
 const orchestrator = new Orchestrator();
 
 const result = await orchestrator.run({
-  executionContext,   // { taskId, sessionId, agentName, agentDefinition, recursionDepth, toolCallCount }
+  executionContext, // { taskId, sessionId, agentName, agentDefinition, recursionDepth, toolCallCount }
   messages,
-  registry,           // McpClientRegistry
-  provider,           // an LLMProvider (createProvider(agentDefinition.provider, ...))
-  policy,             // PolicyEngine
+  registry, // McpClientRegistry
+  provider, // an LLMProvider (createProvider(agentDefinition.provider, ...))
+  policy, // PolicyEngine
   taskStore,
   sessionStore,
   signal: new AbortController().signal,
@@ -152,18 +152,18 @@ The native column is the CLI's **documented / observed-in-binary** behaviour, ma
 re-exercised here (no live traffic was sent to trigger a limit). The agent-mcp column is pinned by
 `flt-anthropic-faults.test.ts`, `flt-claudecli-faults.test.ts` and `flt-claudecli-faults.e2e.test.ts`.
 
-| Situation | Native `claude -p` (doc) | agent-mcp `claudecli` | agent-mcp `anthropic` |
-|---|---|---|---|
-| Binary missing | shell `command not found`, exit 127 | `PROVIDER_ERROR` naming the binary and PATH (b8372f5a) | n/a |
-| Not logged in / 401 | error result, non-zero exit | exit 0 with no result: `PROVIDER_AUTH_ERROR` hint; any other evidence is reported as what it is | `PROVIDER_AUTH_ERROR`, never retried |
-| Non-zero exit, no result | non-zero exit, stderr text | `PROVIDER_ERROR` with exit code and scrubbed stderr tail | n/a |
-| Transient 429 | retries internally with backoff; result carries `api_error_status` | classified `rate_limited` (retryable); <= 2 re-spawns with backoff | `PROVIDER_RATE_LIMITED`; <= 2 retries after `Retry-After` |
-| 529 overloaded | retries internally; surfaces the status | `PROVIDER_OVERLOADED`, same bound | `PROVIDER_OVERLOADED`, same bound |
-| Usage window / quota | `rate_limit_event` `rejected` + error result naming the reset; no retry | `PROVIDER_RATE_LIMITED`, not retryable, reset time on the error; siblings fail fast | billing 429 / `Retry-After` > 60s: no retry, reset on the error |
-| Window warning | `rate_limit_event` `allowed_warning` | `limitWarnings` on the response + log | n/a |
-| Timeout | `API_TIMEOUT_MS`; no total cap in `-p` | `PROVIDER_TIMEOUT` (engine signal); group killed | `PROVIDER_TIMEOUT`; backoff bounded by `timeoutMs` |
-| Cancel | SIGINT stops the turn | abort kills the process group; no retry | abort rejects mid-backoff; no retry |
-| Truncated stream (no `result`) | non-zero exit | exit status + stderr reported; never an auth error unless exit 0 | SDK stream error classified (`unavailable`) |
+| Situation                      | Native `claude -p` (doc)                                                | agent-mcp `claudecli`                                                                           | agent-mcp `anthropic`                                           |
+| ------------------------------ | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Binary missing                 | shell `command not found`, exit 127                                     | `PROVIDER_ERROR` naming the binary and PATH (b8372f5a)                                          | n/a                                                             |
+| Not logged in / 401            | error result, non-zero exit                                             | exit 0 with no result: `PROVIDER_AUTH_ERROR` hint; any other evidence is reported as what it is | `PROVIDER_AUTH_ERROR`, never retried                            |
+| Non-zero exit, no result       | non-zero exit, stderr text                                              | `PROVIDER_ERROR` with exit code and scrubbed stderr tail                                        | n/a                                                             |
+| Transient 429                  | retries internally with backoff; result carries `api_error_status`      | classified `rate_limited` (retryable); <= 2 re-spawns with backoff                              | `PROVIDER_RATE_LIMITED`; <= 2 retries after `Retry-After`       |
+| 529 overloaded                 | retries internally; surfaces the status                                 | `PROVIDER_OVERLOADED`, same bound                                                               | `PROVIDER_OVERLOADED`, same bound                               |
+| Usage window / quota           | `rate_limit_event` `rejected` + error result naming the reset; no retry | `PROVIDER_RATE_LIMITED`, not retryable, reset time on the error; siblings fail fast             | billing 429 / `Retry-After` > 60s: no retry, reset on the error |
+| Window warning                 | `rate_limit_event` `allowed_warning`                                    | `limitWarnings` on the response + log                                                           | n/a                                                             |
+| Timeout                        | `API_TIMEOUT_MS`; no total cap in `-p`                                  | `PROVIDER_TIMEOUT` (engine signal); group killed                                                | `PROVIDER_TIMEOUT`; backoff bounded by `timeoutMs`              |
+| Cancel                         | SIGINT stops the turn                                                   | abort kills the process group; no retry                                                         | abort rejects mid-backoff; no retry                             |
+| Truncated stream (no `result`) | non-zero exit                                                           | exit status + stderr reported; never an auth error unless exit 0                                | SDK stream error classified (`unavailable`)                     |
 
 ## `claudecli` provider: isolation defaults
 
@@ -182,10 +182,10 @@ Tool results the CLI receives through the loopback bridge are bounded by the sam
 
 A task on an engine session keeps its CLI session, and the next task on the same engine session resumes it instead of replaying the history as text. Measured on claude-haiku-4-5 (a ~6k-token first task, then a second task on the same session):
 
-| second task | cache_creation 1h | first-turn cache_read | first-turn context | cache_read / context |
-| --- | --- | --- | --- | --- |
-| text replay, `--no-session-persistence` (before) | 6,312 | 0 | 6,322 | 0.00 |
-| `--resume <id> --fork-session` (now) | 121 | 6,288 | 6,419 | 0.98 |
+| second task                                      | cache_creation 1h | first-turn cache_read | first-turn context | cache_read / context |
+| ------------------------------------------------ | ----------------- | --------------------- | ------------------ | -------------------- |
+| text replay, `--no-session-persistence` (before) | 6,312             | 0                     | 6,322              | 0.00                 |
+| `--resume <id> --fork-session` (now)             | 121               | 6,288                 | 6,419              | 0.98                 |
 
 Method and the alternative that was not built: the table is a real two-task session on claude-haiku-4-5 (a ~6k-token first prompt, one-word replies), read from the CLI result usage; `claudecli-phase2-cache.e2e.test.ts` re-measures it through the real provider on every e2e run (task 2: context 6,398, cache_read 6,251, 1h write 137, ratio 0.977). The other candidate, replaying history as structured prior turns over `--input-format stream-json`, was not built: `--resume` already leaves only the new tail uncached (121-137 tokens), so a byte-stable replayed prefix cannot improve on it, and a replay still re-writes any prefix whose bytes differ from what the first task cached.
 
@@ -258,12 +258,12 @@ The stored `TOOL_RESULT.result` is the model-visible text clipped to 16,000 char
 
 A stored tool result is whatever the tool returned; for an MCP tool that is the content array `[{ "type": "text", "text": "..." }]`. Every adapter sends the model that text, never a JSON string of the array (R10 S1; the old form escaped file text inside a JSON document, hid CR LF as two characters and cost tokens on every read):
 
-| Stored result | `anthropic` `tool_result.content` | `openai` (incl. DeepSeek) `role:"tool"` `content` |
-| --- | --- | --- |
-| MCP array of text blocks | one string: non-empty block texts joined by `\n`, characters verbatim | the same string (a plain string is required; DeepSeek rejects a content-part array) |
+| Stored result                   | `anthropic` `tool_result.content`                                                                                                                                     | `openai` (incl. DeepSeek) `role:"tool"` `content`                                                                                                                         |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP array of text blocks        | one string: non-empty block texts joined by `\n`, characters verbatim                                                                                                 | the same string (a plain string is required; DeepSeek rejects a content-part array)                                                                                       |
 | MCP array with a non-text block | array of Anthropic blocks: text as text, `image/jpeg\|png\|gif\|webp` as a base64 image block, every other block as a text block holding its JSON; empty text dropped | one string: text blocks as raw text, every other block as its JSON, one per line in order (the array is never JSON-encoded into a string, so no `[{"type":"text"` prefix) |
-| string | the string | the string |
-| anything else | its JSON, once | its JSON, once |
+| string                          | the string                                                                                                                                                            | the string                                                                                                                                                                |
+| anything else                   | its JSON, once                                                                                                                                                        | its JSON, once                                                                                                                                                            |
 
 `is_error` is preserved. The size cap (`agent.toolResult.maxChars`, default 6000) measures and slices the text the model reads for an all-text MCP array, so an over-cap read is a head and a tail of real source lines with the usual notice, and escaping alone never trips the cap. Results with a non-text block and engine objects are capped as their JSON, as before. The stored result, compaction and telemetry are unchanged; a session resumed across this change pays one prompt-cache rewrite. `ToolDefinition.annotations` is engine-internal and is never serialized onto the wire.
 
@@ -275,10 +275,10 @@ The Anthropic API wants the assistant turns of a history back as it produced the
 
 **What is stored.** One row per assistant message, split into two tiers by `partitionEcho` (`src/providers/anthropic-echo.ts`):
 
-| Tier | Blocks | Stored | Expires |
-| --- | --- | --- | --- |
-| T | `thinking`, `redacted_thinking`, `text`, client `tool_use` | Up to `echo.maxMessageBytes` per message. If tier T alone is larger, nothing is stored for that message and it replays from the legacy rebuild. | Never |
-| S | `server_tool_use` and every provider `*_tool_result` block (third-party page and search content); `partitionEcho` also counts `mcp_tool_use` as tier S for the persistence caps, but the store's expiry strip removes only `server_tool_use` and `*_tool_result` blocks | Only while `echo.serverResultTtlMinutes` is above 0, the `transform:server_result_persist` hook is not vetoed, the message fits `echo.maxMessageBytes` (the largest tool pairs are dropped first, always whole pairs), and the session's stored tier S bytes plus this message's stay within `echo.maxSessionBytes` (otherwise this message keeps no tier S; tier T is still stored). | After the session has been idle longer than `echo.serverResultTtlMinutes` |
+| Tier | Blocks                                                                                                                                                                                                                                                                  | Stored                                                                                                                                                                                                                                                                                                                                                                                | Expires                                                                   |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| T    | `thinking`, `redacted_thinking`, `text`, client `tool_use`                                                                                                                                                                                                              | Up to `echo.maxMessageBytes` per message. If tier T alone is larger, nothing is stored for that message and it replays from the legacy rebuild.                                                                                                                                                                                                                                       | Never                                                                     |
+| S    | `server_tool_use` and every provider `*_tool_result` block (third-party page and search content); `partitionEcho` also counts `mcp_tool_use` as tier S for the persistence caps, but the store's expiry strip removes only `server_tool_use` and `*_tool_result` blocks | Only while `echo.serverResultTtlMinutes` is above 0, the `transform:server_result_persist` hook is not vetoed, the message fits `echo.maxMessageBytes` (the largest tool pairs are dropped first, always whole pairs), and the session's stored tier S bytes plus this message's stay within `echo.maxSessionBytes` (otherwise this message keeps no tier S; tier T is still stored). | After the session has been idle longer than `echo.serverResultTtlMinutes` |
 
 The live run replays its own full echo and is never capped or expired mid-run; the caps decide only what later tasks can replay. The limits reach the engine as `EngineConfig.echo` (`EchoCaps`: `maxMessageBytes`, `maxSessionBytes`, `serverResultTtlMs`). When `EngineConfig.echo` is absent nothing is stored or loaded across tasks (in-run replay still happens). agent-mcp fills it from the Environment cascade (defaults 131072 bytes, 4194304 bytes, 10 minutes), listed in the [agent-mcp README](../../../entrypoint/agent-mcp/README.md#common-environment-variables); `echo.serverResultTtlMinutes: 0` never stores tier S.
 
@@ -298,8 +298,8 @@ The live run replays its own full echo and is never capped or expired mid-run; t
 
 ## Live tests (env-gated, paid third-party model)
 
-| Test file | Gate | Calls | Owner |
-| --- | --- | --- | --- |
+| Test file                             | Gate                                                | Calls                                                                                                                                                              | Owner                |
+| ------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
 | `test/e2e/anthropic-echo-live.e2e.ts` | `ADHD_AGENT_LIVE_ECHO=1` (plus `ANTHROPIC_API_KEY`) | a real paid model, Anthropic `claude-haiku-5-5` at effort `high`; at most 6 requests per run (hard counter), `max_tokens` 4096, no retries; typical run 4 requests | **nix (repo owner)** |
 
 - **Why it is gated.** It calls a real paid model, the only gate reason the repo allows (root `AGENTS.md` section 7, "Live testing is mandatory"). Nothing else about it is gated: its offline half (request-cap, body-inspection and redaction controls, plus a full run of the same rig against the offline contract fake, and a check that this section, `AGENTS.md` and the file header all name the gate and the owner) runs ungated in the project's `e2e` target (CI `nx affected -t e2e`; ADR 0009, backlog f3683008), not in the pre-push `test` lane.
@@ -313,3 +313,10 @@ The live run replays its own full echo and is never capped or expired mid-run; t
   ADHD_AGENT_LIVE_ECHO=1 ANTHROPIC_API_KEY=<key> npx vitest run \
     --config packages/agent/agent-engine-orchestrator/vitest.e2e.config.ts anthropic-echo-live
   ```
+
+The Claude CLI concurrency, parallel dispatch, and prompt cache probes use a real paid provider and require authorization from **nix (repo owner)**. The normal CI lane runs the offline bridge and subprocess tests. To run the paid probes, use an authenticated Claude CLI and invoke Vitest directly:
+
+```bash
+ADHD_CLAUDECLI_LIVE=1 npx vitest run \
+  --config packages/agent/agent-engine-orchestrator/vitest.live.config.ts
+```

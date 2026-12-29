@@ -68,16 +68,13 @@ jobs:
             --head="${{ github.event.pull_request.head.sha }}"
 
   test:
-    runs-on: ubuntu-latest
+    # Match the CI runner image for SRT integration tests.
+    runs-on: ubuntu-24.04
     env:
       NODE_OPTIONS: '--max-old-space-size=8192'
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       NX_NO_CLOUD: true
-      # CPU execution provider for onnxruntime-node on the CPU-only runner: no
-      # `nvcc` -> the install script assumes CUDA 12 and downloads the GPU EP,
-      # whose provider .so fails to load at runtime (`libcublasLt.so.12: cannot
-      # open shared object file`) and reds the real-fastembed e2e suites. This
-      # provisions the CPU EP; it does NOT skip a test.
+      # Skip CUDA binaries during install on the CPU-only runner.
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
       GH_MERGED: ${{ github.event.pull_request.merged }}
       GH_ACTION: ${{ github.event.action }}
@@ -112,6 +109,8 @@ jobs:
         uses: nrwl/nx-set-shas@v4
         with:
           main-branch-name: main
+
+      - uses: ./.github/actions/setup-test-sandbox
 
       - name: Install dependencies
         run: pnpm install
@@ -162,6 +161,8 @@ jobs:
         id: test
         run: npx nx affected -t test --parallel=5
 
+      - name: Prepare affected E2E prerequisites
+        run: bash .github/scripts/prepare-affected-e2e.sh
       - name: E2E (resource-heavy lane)
         id: e2e
         run: npx nx affected -t e2e --parallel=1

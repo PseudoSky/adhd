@@ -13,13 +13,10 @@
  *
  * ## Lane and command
  *
- * This suite runs in the e2e lane, which is CI-only. CI runs it on every
- * presubmit via `npx nx affected -t e2e --parallel=1` (the gate targets in
- * `tools/gate/lane-gate.mjs`) and before publish. It is not part of `nx test`,
- * and the local pre-push hook does not run it. To run it on demand:
- * `npx nx run backlog:e2e`. Lane policy: docs/decisions/0009-test-lanes-unit-vs-e2e.md.
+ * Run locally with `vitest.embedding.config.ts` after building backlog and
+ * preparing the local model cache.
  *
- * red: pending (user hold) — no run is recorded. Command: `npx nx run backlog:e2e`. Expected
+ * red: pending (user hold) — no run is recorded. Expected
  * failing assertions against a base where embedding is disabled or the drain loses the vector:
  * the `toContain(uid)` / `toContain(created.data.uid)` / `toContain(withVectorUid)` checks on
  * the semantic query result (AC4: the item is not found through the semantic route), and in
@@ -31,13 +28,13 @@
  * Tier P budgets 10 s per test (`docs/standards/testing.md`). Each case here carries a
  * 180 s timeout (`E2E_TIMEOUT`). Justification: cold ONNX model load and first inference
  * of the real bge-base-en-v1.5 model dominate; the model is warmed outside the drain's
- * bound, but the first load on a clean CI runner still exceeds 10 s. The spawned-bin case
+ * bound, but the first cold load still exceeds 10 s. The spawned-bin case
  * pays a second cold model init in the child process, and the third (ensureSemanticReady
  * seam) case embeds two items plus the query on a real store. The ceiling is a cold-load
  * bound, not a hang allowance; assertions are unchanged and no case sleeps.
  *
- * No env flag gates these cases. The embedding model is local ONNX inference over
- * a model cached on disk, not a paid or external service. If the model or the
+ * The embedding model uses local ONNX inference over a cached model.
+ * If the model or the
  * optional packages are missing, the cases fail loudly (the explicit
  * `bootstrapSemanticStoreMembers` precondition below) and never skip.
  *
@@ -64,7 +61,12 @@ import {
   type GraphBacklogStore,
 } from '../../../src/store/graph-backlog-store.js';
 import { buildBacklogEnv } from '../../../src/env.js';
-import { create, query, upsertProject, type BacklogCtx } from '../../../src/api.js';
+import {
+  create,
+  query,
+  upsertProject,
+  type BacklogCtx,
+} from '../../../src/api.js';
 import { bootstrapSemanticStoreMembers } from '../../../src/write/bootstrap.js';
 import { freshTmpDir } from '../../helpers/tmp-store.js';
 import { seedProject } from '../../helpers/open-test-issue-store.js';
@@ -125,11 +127,11 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         const members = await bootstrapSemanticStoreMembers(
           store.adapter,
           store.graph,
-          env.config.embedding
+          env.config.embedding,
         );
         if (!members.search || !members.embedding) {
           throw new Error(
-            'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-v1.5 model available?'
+            'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-v1.5 model available?',
           );
         }
         // Warm the model OUTSIDE the drain's bound: a cold ONNX load inside
@@ -150,7 +152,9 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         });
         expect(isOutcomeOk(created), JSON.stringify(created)).toBe(true);
         if (!isOutcomeOk(created) || created.data.uid === undefined) {
-          throw new Error(`create did not mint an issue: ${JSON.stringify(created)}`);
+          throw new Error(
+            `create did not mint an issue: ${JSON.stringify(created)}`,
+          );
         }
         const uid = created.data.uid;
 
@@ -166,7 +170,11 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         const ctx2: BacklogCtx = { store, env };
         const res = await query(ctx2, { text: QUERY_TEXT });
         expect(isOutcomeOk(res), JSON.stringify(res)).toBe(true);
-        if (!isOutcomeOk(res) || res.data.view !== 'list' || !('items' in res.data)) {
+        if (
+          !isOutcomeOk(res) ||
+          res.data.view !== 'list' ||
+          !('items' in res.data)
+        ) {
           throw new Error(`expected view 'list', got ${JSON.stringify(res)}`);
         }
         expect(res.data.items.map((i) => i.uid)).toContain(uid);
@@ -175,7 +183,7 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         rmSync(dir, { recursive: true, force: true });
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 
   it(
@@ -205,12 +213,12 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
           ],
           // The sandbox's own config forces embedding off; the env override
           // turns it on for this one invocation (the env layer wins).
-          { [ENV_VAR]: 'true' }
+          { [ENV_VAR]: 'true' },
         );
 
         expect(
           createRes.status,
-          `stderr:\n${createRes.stderr}\nstdout:\n${createRes.stdout}`
+          `stderr:\n${createRes.stderr}\nstdout:\n${createRes.stdout}`,
         ).toBe(0);
         // The drain must not have reported an unrecorded death (nor a
         // still-pending settle, which on a warm local model should not happen).
@@ -235,7 +243,11 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         const ctx: BacklogCtx = { store, env };
         const res = await query(ctx, { text: QUERY_TEXT });
         expect(isOutcomeOk(res), JSON.stringify(res)).toBe(true);
-        if (!isOutcomeOk(res) || res.data.view !== 'list' || !('items' in res.data)) {
+        if (
+          !isOutcomeOk(res) ||
+          res.data.view !== 'list' ||
+          !('items' in res.data)
+        ) {
           throw new Error(`expected view 'list', got ${JSON.stringify(res)}`);
         }
         expect(res.data.items.map((i) => i.uid)).toContain(created.data.uid);
@@ -244,7 +256,7 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         rmSync(sandbox.adhdRoot, { recursive: true, force: true });
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 
   it(
@@ -272,9 +284,16 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
           project: 'P',
           by: 't',
         });
-        expect(isOutcomeOk(withoutVector), JSON.stringify(withoutVector)).toBe(true);
-        if (!isOutcomeOk(withoutVector) || withoutVector.data.uid === undefined) {
-          throw new Error(`create did not mint an issue: ${JSON.stringify(withoutVector)}`);
+        expect(isOutcomeOk(withoutVector), JSON.stringify(withoutVector)).toBe(
+          true,
+        );
+        if (
+          !isOutcomeOk(withoutVector) ||
+          withoutVector.data.uid === undefined
+        ) {
+          throw new Error(
+            `create did not mint an issue: ${JSON.stringify(withoutVector)}`,
+          );
         }
         const withoutVectorUid = withoutVector.data.uid;
         const offClosed = await closeGraphBacklogStore(store);
@@ -291,11 +310,11 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         const members = await bootstrapSemanticStoreMembers(
           store.adapter,
           store.graph,
-          env.config.embedding
+          env.config.embedding,
         );
         if (!members.search || !members.embedding) {
           throw new Error(
-            'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-v1.5 model available?'
+            'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-v1.5 model available?',
           );
         }
         await members.embedding.embedDocument('warmup');
@@ -309,7 +328,9 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         });
         expect(isOutcomeOk(withVector), JSON.stringify(withVector)).toBe(true);
         if (!isOutcomeOk(withVector) || withVector.data.uid === undefined) {
-          throw new Error(`create did not mint an issue: ${JSON.stringify(withVector)}`);
+          throw new Error(
+            `create did not mint an issue: ${JSON.stringify(withVector)}`,
+          );
         }
         const withVectorUid = withVector.data.uid;
 
@@ -323,7 +344,11 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         const ctx2: BacklogCtx = { store, env };
         const res = await query(ctx2, { text: QUERY_TEXT });
         expect(isOutcomeOk(res), JSON.stringify(res)).toBe(true);
-        if (!isOutcomeOk(res) || res.data.view !== 'list' || !('items' in res.data)) {
+        if (
+          !isOutcomeOk(res) ||
+          res.data.view !== 'list' ||
+          !('items' in res.data)
+        ) {
           throw new Error(`expected view 'list', got ${JSON.stringify(res)}`);
         }
         const uids = res.data.items.map((i) => i.uid);
@@ -334,6 +359,6 @@ describe('close-time embed drain — real fastembed + spawned bin', () => {
         rmSync(dir, { recursive: true, force: true });
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 });

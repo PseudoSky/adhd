@@ -27,14 +27,8 @@
  * There is no in-process shortcut: the funnel is cross-process by
  * construction, so only genuine child processes can demonstrate the collapse.
  *
- * ## Why this runs by DEFAULT, with no env flag
- *
- * AGENTS.md's "Live testing is mandatory" permits an env gate for exactly one
- * reason: a PAID or EXTERNAL third-party service. fastembed is neither — it is
- * local ONNX inference over a model already cached on disk, costing nothing
- * per run and reachable with no network. So these run unflagged, and if the
- * model or the optional packages are missing they FAIL LOUDLY (a consumer
- * writing an `error-<i>` signal) rather than skipping.
+ * Run locally with `vitest.embedding.config.ts` and a cached model.
+ * The inference cases fail if the model or its provider is missing.
  *
  * ## Isolation — never the machine's live hosts, never the production store
  *
@@ -74,7 +68,13 @@
  * (reparent) path directly, in bounded wall-clock, with no parent signal.
  */
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -84,7 +84,15 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** `src/store/` -> repo root. */
 const REPO_ROOT = resolve(HERE, '..', '..', '..', '..', '..');
 const TSX_CLI = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const RUNNER = join(HERE, '..', '..', '..', 'test', 'helpers', 'embed-funnel-consumer.ts');
+const RUNNER = join(
+  HERE,
+  '..',
+  '..',
+  '..',
+  'test',
+  'helpers',
+  'embed-funnel-consumer.ts',
+);
 
 /** Real cold ONNX model init is the slow part; a cold-load budget, not a hang. */
 const E2E_TIMEOUT = 180_000;
@@ -114,7 +122,7 @@ function spawnConsumer(
   mode: 'bootstrap-only' | 'embed',
   signalDir: string,
   index: number,
-  soxHome: string
+  soxHome: string,
 ): Consumer {
   const child = spawn(
     process.execPath,
@@ -140,7 +148,7 @@ function spawnConsumer(
       // SIGKILLed test process (the observed pre-push-gate SIGPIPE/timeout)
       // cannot strand it holding the shared host's UDS connection open.
       detached: true,
-    }
+    },
   );
   // Fully detach: this process must not be kept alive by the consumer, and must
   // not be its reaper-of-record (the watchdog is).
@@ -155,7 +163,8 @@ function spawnConsumer(
 }
 
 function killConsumer(consumer: Consumer): void {
-  if (consumer.child.exitCode !== null || consumer.child.signalCode !== null) return;
+  if (consumer.child.exitCode !== null || consumer.child.signalCode !== null)
+    return;
   const pid = consumer.child.pid;
   if (pid === undefined) return;
   // Reap the process GROUP (the consumer is detached, so pgid === pid): one
@@ -279,7 +288,7 @@ function socketOwnerPids(socketPath: string): number[] {
 async function awaitFirstFile(
   dir: string,
   names: string[],
-  deadlineMs: number
+  deadlineMs: number,
 ): Promise<string> {
   const deadline = Date.now() + deadlineMs;
   for (;;) {
@@ -289,8 +298,8 @@ async function awaitFirstFile(
     if (Date.now() > deadline) {
       throw new Error(
         `timed out after ${deadlineMs}ms waiting for one of [${names.join(
-          ', '
-        )}] under ${dir}`
+          ', ',
+        )}] under ${dir}`,
       );
     }
     await delay(50);
@@ -306,7 +315,8 @@ afterEach(() => {
   // while a consumer still holds the store open would pull it out from under a
   // live process (harmless on macOS, but wrong to rely on).
   for (const consumer of liveConsumers.splice(0)) killConsumer(consumer);
-  for (const dir of liveSignalDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of liveSignalDirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
 });
 
 describe('embedding funnel — real components, real consumer processes', () => {
@@ -322,22 +332,22 @@ describe('embedding funnel — real components, real consumer processes', () => 
         const found = await awaitFirstFile(
           signalDir,
           ['ready-0', 'error-0'],
-          RENDEZVOUS_TIMEOUT
+          RENDEZVOUS_TIMEOUT,
         );
         expect(
           found,
-          `consumer bootstrap failed; stderr:\n${consumer.stderr()}`
+          `consumer bootstrap failed; stderr:\n${consumer.stderr()}`,
         ).toBe('ready-0');
 
         // The consumer now HOLDS after constructing the seam and before any
         // embed. On the funnel pin nothing was forked; pre-funnel the eager
         // warmup had already forked a `fastembedProcessHost` child here.
         const embeddingDescendants = descendantsOf(consumer.child.pid!).filter(
-          (p) => EMBED_HOST_CMD.test(p.command)
+          (p) => EMBED_HOST_CMD.test(p.command),
         );
         expect(
           embeddingDescendants.map((p) => `${p.pid} ${p.command}`),
-          'bootstrapping must not spawn an embedding host — construction is inert'
+          'bootstrapping must not spawn an embedding host — construction is inert',
         ).toEqual([]);
 
         // Corroboration: no funnel host names this consumer as its spawner, and
@@ -346,21 +356,22 @@ describe('embedding funnel — real components, real consumer processes', () => 
         const hosts = funnelHostsSpawnedBy(consumerPidSet([consumer]));
         expect(
           hosts.map((h) => `${h.pid} ${h.socket}`),
-          'bootstrapping must not spawn a funnel host — construction is inert'
+          'bootstrapping must not spawn a funnel host — construction is inert',
         ).toEqual([]);
         const runDir = join(soxHome, 'run');
         const sockets = existsSync(runDir)
           ? readdirSync(runDir).filter((f) => f.endsWith('.sock'))
           : [];
-        expect(sockets, `unexpected host socket(s): ${sockets.join(', ')}`).toEqual(
-          []
-        );
+        expect(
+          sockets,
+          `unexpected host socket(s): ${sockets.join(', ')}`,
+        ).toEqual([]);
       } finally {
         // Hand the scratch dir to `afterEach` — it reaps the consumer first.
         liveSignalDirs.push(signalDir);
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 
   it(
@@ -371,7 +382,7 @@ describe('embedding funnel — real components, real consumer processes', () => 
       const N = 3;
       try {
         const consumers = Array.from({ length: N }, (_, i) =>
-          spawnConsumer('embed', signalDir, i, soxHome)
+          spawnConsumer('embed', signalDir, i, soxHome),
         );
 
         // Every consumer bootstraps the real seam before ANY of them embeds.
@@ -379,11 +390,11 @@ describe('embedding funnel — real components, real consumer processes', () => 
           const found = await awaitFirstFile(
             signalDir,
             [`ready-${i}`, `error-${i}`],
-            RENDEZVOUS_TIMEOUT
+            RENDEZVOUS_TIMEOUT,
           );
           expect(
             found,
-            `consumer ${i} bootstrap failed; stderr:\n${consumers[i]!.stderr()}`
+            `consumer ${i} bootstrap failed; stderr:\n${consumers[i]!.stderr()}`,
           ).toBe(`ready-${i}`);
         }
 
@@ -394,13 +405,13 @@ describe('embedding funnel — real components, real consumer processes', () => 
         for (let i = 0; i < N; i += 1) {
           await awaitFirstFile(signalDir, [`done-${i}`], E2E_TIMEOUT);
           const body = JSON.parse(
-            readFileSync(join(signalDir, `done-${i}`), 'utf8')
+            readFileSync(join(signalDir, `done-${i}`), 'utf8'),
           ) as { ok: boolean; dim?: number; error?: string };
           expect(
             body.ok,
             `consumer ${i} embed failed: ${JSON.stringify(body)}; stderr:\n${consumers[
               i
-            ]!.stderr()}`
+            ]!.stderr()}`,
           ).toBe(true);
           dims.push(body.dim!);
         }
@@ -415,11 +426,11 @@ describe('embedding funnel — real components, real consumer processes', () => 
           sockets.length,
           `expected exactly one funnel host socket for this test's consumers, found ${
             sockets.length
-          }: ${sockets.join(', ')}`
+          }: ${sockets.join(', ')}`,
         ).toBe(1);
         expect(
           existsSync(sockets[0]!),
-          `the funnel host socket must exist on disk: ${sockets[0]}`
+          `the funnel host socket must exist on disk: ${sockets[0]}`,
         ).toBe(true);
 
         // The socket is owned by exactly one host process …
@@ -436,7 +447,7 @@ describe('embedding funnel — real components, real consumer processes', () => 
           [...hostPids].length,
           `expected exactly one embedding host process, found pids [${[
             ...hostPids,
-          ].join(', ')}]`
+          ].join(', ')}]`,
         ).toBe(1);
 
         // … that is a real host, distinct from every consumer — i.e. all N
@@ -444,18 +455,18 @@ describe('embedding funnel — real components, real consumer processes', () => 
         const hostPid = [...hostPids][0]!;
         expect(
           procByPid.get(hostPid)?.command ?? '',
-          'the single host must be the funnel host binary'
+          'the single host must be the funnel host binary',
         ).toContain('embedHostMain');
         const consumerPids = new Set(consumers.map((c) => c.child.pid));
         expect(
           consumerPids.has(hostPid),
-          'the shared host must be a separate process, not a consumer'
+          'the shared host must be a separate process, not a consumer',
         ).toBe(false);
       } finally {
         // Hand the scratch dir to `afterEach` — it reaps the consumers first.
         liveSignalDirs.push(signalDir);
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 });

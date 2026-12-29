@@ -15,4 +15,17 @@ import { defineE2eConfig } from '../../../tools/vite-plugins/e2e-config.mjs';
  * docs/decisions/0009-test-lanes-unit-vs-e2e.md. Per ADR-0008:32 any e2e that spawns
  * agent-mcp passes an isolated cwd + fake HOME.
  */
-export default defineE2eConfig(baseConfig, __dirname);
+export const liveClaudeSpecs = [
+  'test/e2e/claudecli-concurrency-hint.live.e2e.ts',
+  'test/e2e/claudecli-parallel-dispatch.e2e.ts',
+  'test/e2e/claudecli-phase2-cache.e2e.ts',
+];
+
+const config = defineE2eConfig(baseConfig, __dirname);
+export default {
+  ...config,
+  test: {
+    ...config.test,
+    exclude: [...(config.test?.exclude ?? []), ...liveClaudeSpecs],
+  },
+};

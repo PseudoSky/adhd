@@ -12,15 +12,12 @@ permissions:
 
 jobs:
   main:
-    runs-on: ubuntu-latest
+    # The locked SRT cannot start its seccomp helper under the Ubuntu 26.04
+    # runner's bubblewrap profile. Pin this job to the 24.04 runner image.
+    runs-on: ubuntu-24.04
     env:
       NX_NO_CLOUD: true
-      # Force the onnxruntime-node bindings to the CPU execution provider on the
-      # CPU-only runner. Without this, onnxruntime-node's install script finds no
-      # `nvcc`, "assumes CUDA 12", and downloads the GPU EP; the real-fastembed
-      # e2e suites then fail at runtime loading libonnxruntime_providers_cuda.so
-      # (`libcublasLt.so.12: cannot open shared object file`). This provisions
-      # the CPU EP — it does NOT skip a test.
+      # Skip CUDA binaries during install on the CPU-only runner.
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
       - uses: actions/checkout@v4
@@ -50,16 +47,7 @@ jobs:
       - name: Enable Corepack (pnpm)
         run: corepack enable
 
-      # The e2e lane runs the real `srt` sandbox (bubblewrap + socat + ripgrep on Linux) and the real
-      # `uvx`-launched shell server. Ubuntu 24.04 also restricts unprivileged user namespaces via
-      # AppArmor, which bubblewrap needs. This provisions them; it does not skip a test.
-      - name: Install sandbox prerequisites (srt)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap socat ripgrep
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Install uv (uvx)
-        uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/setup-test-sandbox
 
       - name: Install dependencies
         run: pnpm install
@@ -126,6 +114,8 @@ jobs:
       # It binds real ports and spawns real servers/processes, so it runs in its
       # OWN step at --parallel=1, never mixed into the --parallel run above. A
       # regression in these suites must not ship green.
+      - name: Prepare affected E2E prerequisites
+        run: bash .github/scripts/prepare-affected-e2e.sh
       - run: npx nx affected -t e2e --parallel=1
       # Actionable Store demo acceptance (backlog ddceb069): drives every DEMO
       # beat and the R1-R7 refusal controls through the BUILT backlog CLI; the
