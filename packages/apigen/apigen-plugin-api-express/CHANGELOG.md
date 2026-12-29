@@ -1,3 +1,47 @@
+## 0.2.11 (2026-12-26)
+
+### 🩹 Fixes
+
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3)). sonic-boom is not changed for installers: pino 10.3.1 still resolves sonic-boom 4.x (4.2.1); the stderr hang is fixed in `@adhd/apigen-engine-runtime` 0.3.7.
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.10 (2026-10-21)
+
+This was a version bump only for apigen-plugin-api-express to align it with other projects, there were no code changes.
+
+## 0.2.9 (2026-10-15)
+
+This was a version bump only for apigen-plugin-api-express to align it with other projects, there were no code changes.
+
+## 0.2.8 (2026-10-09)
+
+### 🩹 Fixes
+
+- **agent-mcp:** bind loopback 127.0.0.1 by default; apigen hosts and generated servers too (5989ed90) ([c079e826](https://github.com/PseudoSky/adhd/commit/c079e826))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.7 (2026-10-03)
+
+### 🚀 Features
+
+- **backlog:** rewire onto @adhd/sox-telemetry 0.4.1 and prove the six tracing tags on one record ([580399a7](https://github.com/PseudoSky/adhd/commit/580399a7))
+- **apigen-plugin-tracing:** require serviceName and namespace backlog tracing as adhd ([8d18a082](https://github.com/PseudoSky/adhd/commit/8d18a082))
+
+### 🩹 Fixes
+
+- **apigen:** engine-supplied Call.transport + real-transport tracing e2e ([509ee4c7](https://github.com/PseudoSky/adhd/commit/509ee4c7))
+- **workspace:** restore the publish gate's heavy lane and canonicalise the gate ([45532731](https://github.com/PseudoSky/adhd/commit/45532731))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.5 (2026-09-26)
 
 ### 🚀 Features

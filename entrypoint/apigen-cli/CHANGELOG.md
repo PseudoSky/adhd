@@ -1,3 +1,75 @@
+## 0.2.16 (2026-12-27)
+
+### 🩹 Fixes
+
+- `serve` pipes its hosts' stderr and survives an unread or closed stderr of its own
+- **use:** `--use <package>` of a built plugin package no longer crashes with "Cannot read properties of undefined (reading 'layer')". `import()` of a CommonJS module puts its exports object on `default`, so the loader now looks inside it for the plugin.
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.15 (2026-12-26)
+
+### 🩹 Fixes
+
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3)). sonic-boom is not changed for installers: pino 10.3.1 still resolves sonic-boom 4.x (4.2.1); the stderr hang is fixed by the `@adhd/apigen-engine-runtime` 0.3.7 logger, which the apigen-cli bundle inlines.
+
+### ❤️ Thank You
+
+- pseudosky
+
+## Unreleased
+
+### 🚀 Features
+
+- `run` and `run-registry` materialise each `--use` plugin's `layer.createLayer` once per invocation from the flat `--opt` bag, so every target receives configured layers; `generate` and `generate-registry` do not run request-layer factories and compose each `extractLayer.createLayer` once per invocation across all sources
+- `generate`, `run` and `serve` extract TypeScript through the apigen-core-client IR-generation entry
+- `--opt http.verb.<id>=GET` overrides reach the projection on `generate` and `run`
+- `--opt extract.subprocess=true` runs TypeScript extraction in a worker process; the process-lifetime ts-morph tier is released before `run` starts serving
+
+## 0.2.14 (2026-10-21)
+
+This was a version bump only for apigen-cli to align it with other projects, there were no code changes.
+
+## 0.2.13 (2026-10-19)
+
+### 🩹 Fixes
+
+- **apigen-cli:** report the real package version ([28fc6f07](https://github.com/PseudoSky/adhd/commit/28fc6f07))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.12 (2026-10-15)
+
+This was a version bump only for apigen-cli to align it with other projects, there were no code changes.
+
+## 0.2.11 (2026-10-09)
+
+This was a version bump only for apigen-cli to align it with other projects, there were no code changes.
+
+## 0.2.10 (2026-10-09)
+
+This was a version bump only for apigen-cli to align it with other projects, there were no code changes.
+
+## 0.2.9 (2026-10-03)
+
+### 🚀 Features
+
+- **apigen-plugin-tracing:** require serviceName and namespace backlog tracing as adhd ([8d18a082](https://github.com/PseudoSky/adhd/commit/8d18a082))
+- **apigen-cli:** register tracing among built-in --use plugins ([bc6bf8e7](https://github.com/PseudoSky/adhd/commit/bc6bf8e7))
+
+### 🩹 Fixes
+
+- **apigen-cli:** externalize @adhd/sox-telemetry to fix the ESM artifact load ([adc991ad](https://github.com/PseudoSky/adhd/commit/adc991ad))
+- **apigen:** engine-supplied Call.transport + real-transport tracing e2e ([509ee4c7](https://github.com/PseudoSky/adhd/commit/509ee4c7))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.8 (2026-09-29)
 
 ### 🩹 Fixes
@@ -524,7 +596,6 @@ lint` clean.
 - **BUG-APIGEN-017/018/019/020** — MCP tool-schema hardening bundle (all four filed
   2026-07-06 from the `scratch-agent-search`/agent-browser consumer). Root-caused each
   independently before fixing (`entrypoint/apigen-cli/BACKLOG.md`'s filed entries per ID):
-
   - **BUG-APIGEN-017** (unknown properties silently accepted) and **BUG-APIGEN-020**
     (the `data` envelope convention undocumented) were **already fixed** in an earlier
     session batch (`1498dd45`, 2026-07-15) — `apigen-core-client/src/lib/compose-schemas.ts`

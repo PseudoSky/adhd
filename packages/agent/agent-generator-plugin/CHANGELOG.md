@@ -1,3 +1,35 @@
+## 0.1.9 (2026-10-21)
+
+This was a version bump only for agent-generator-plugin to align it with other projects, there were no code changes.
+
+## 0.1.8 (2026-10-19)
+
+This was a version bump only for agent-generator-plugin to align it with other projects, there were no code changes.
+
+## 0.1.7 (2026-10-11)
+
+This was a version bump only for agent-generator-plugin to align it with other projects, there were no code changes.
+
+## 0.1.6 (2026-10-06)
+
+### 🩹 Fixes
+
+- **agent-mcp:** pin wildcard externals to real ranges ([9869db26](https://github.com/PseudoSky/adhd/commit/9869db26))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.1.5 (2026-10-06)
+
+### 🩹 Fixes
+
+- **agent-mcp:** pin wildcard externals to real ranges ([9869db26](https://github.com/PseudoSky/adhd/commit/9869db26))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.3 (2026-09-26)
 
 ### 🚀 Features

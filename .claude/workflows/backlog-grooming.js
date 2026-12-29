@@ -114,7 +114,10 @@ if (typeof A !== 'object' || A === null || Array.isArray(A)) {
 // Optional absolute prefix for the artifact path. Unset (the default) keeps the
 // artifact path repo-relative (`tmp/grooming-<runLabel>.md`), resolved against the
 // agents' cwd — i.e. the checkout the workflow was launched from, on any machine.
-const REPO_ROOT = typeof A.repoRoot === 'string' && A.repoRoot ? A.repoRoot.replace(/\/+$/, '') : ''
+if (A.repoRoot != null && (typeof A.repoRoot !== 'string' || !A.repoRoot.startsWith('/'))) {
+  throw new Error('backlog-grooming: args.repoRoot must be an absolute checkout path')
+}
+const REPO_ROOT = A.repoRoot?.replace(/\/+$/, '') ?? ''
 const REPOS = ['adhd', 'PseudoSky/adhd'] // sox-ecosystem is a DIFFERENT repository — always out of scope here
 const SCOPE_PRIORITIES = A.priorities && A.priorities.length ? A.priorities : null
 const SCOPE_KINDS = A.kinds && A.kinds.length ? A.kinds : null

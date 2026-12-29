@@ -325,8 +325,21 @@ without an agent touching the filesystem or a search index. This is the agent's
   symbol). Unique per (component, locType, value).
 
 **Edges:** `owns_project` (project→component), `has_location`
-(component→location). A location belongs to exactly one component; a component to
-exactly one project — the chain `location → component → project` is unambiguous.
+(component→location). A location belongs to a single component; a component to a
+single project — the chain `location → component → project` is unambiguous. An
+ISSUE, by contrast, is a member of many components (n:m, see "Issue membership"
+below) with ONE distinguished primary owner.
+
+**Issue membership (n:m, one primary owner).** `owns_component` is the single
+primary owner (routing/ACL anchor; per-project counts are keyed on it). The
+internal `in_component` edge (`issue → component`, meta `{via:'primary'|'citation',
+citationUid?}`, not on `relate`'s rel union) adds membership of every component
+the issue's `path` citations reach, found by longest-prefix match against
+registered `location` rows and `component.meta.path` (at most one component per
+project; no registered location, no membership). `get {fields:["primaryOwner"]}`
+returns exactly one owner; `get {fields:["memberships"]}` returns every row;
+`query {filter:{memberOfProject|memberOfComponent}}` selects by membership while
+`filter.project`/`filter.component` keep primary-owner semantics.
 
 **Resolution (`lookup`):** `lookup(q)` normalizes `q` into one `locType` and walks
 the chain:
@@ -546,6 +559,7 @@ for that adapter — ADR-0012 §1 note two).
 | `rmLocation`                                           | `immediate` | invalidate-by-uid after confirming the row is live, for uniformity with every other verb above (one mode, one decision, never re-litigated per verb)                                                                                         |
 | `addCitation`                                          | `immediate` | resolves the issue → live `issue` row and mints the `citation` node + its `has_citation` edge + audit in one transaction; the cited file's sha is computed before the transaction opens (never a lock held across a filesystem/git read)     |
 | `removeCitation`                                       | `immediate` | invalidate-by-uid (the citation's OWN uid, never a `(target,line)` composite) after confirming the citation row is live, then invalidates its `has_citation` edge — the `rmLocation` shape, applied to `citation`                          |
+| `removeNote`                                           | `immediate` | invalidate-by-uid (the note's OWN uid) after confirming the `note` node is live, then invalidates its `has_note` edge and writes the `note-removed` audit row against the owning issue — the `removeCitation` shape, applied to `note`     |
 
 #### `findOrCreateNode` is not race-free — the write layer does not call it
 
@@ -1252,7 +1266,7 @@ draft):**
   real store, real `BacklogCtx` built via `buildBacklogEnv({..., namespace:
   'test' })` against a temp `dbPath`; `vi.mock('@adhd/sox-embedding-provider',
   ...)` with the deterministic fake from
-  `src/test/helpers/fake-embedding-provider.ts`, and a per-call spy on
+  `test/helpers/fake-embedding-provider.ts`, and a per-call spy on
   `createEmbeddingProvider`, so every assertion is an invocation COUNT, never
   wall-clock):
   - `embedding.enabled: true`, each of `claim`/`transition`/`move`/`relate`/
@@ -1928,11 +1942,11 @@ silently.
   nothing.
 
 - **How a human or agent gets a `uid` at all — the two-step pattern.**
-  §3a's `lookup` is registry-only (project/component/location — "where does
-  this live"); it does **not** resolve issues, and conflating the two would
-  be wrong: `lookup` answers a structural question with one correct answer
-  per input, while resolving "the issue about X" is inherently a _search_
-  with zero, one, or many matches. So issue addressing is **discover, then
+  §3a's `lookup` answers structural questions with one correct answer per
+  input — registry shape (project/component/location — "where does this
+  live") and a uid or unique uid prefix — while resolving "the issue about X"
+  is inherently a _search_ with zero, one, or many matches, which is `query`'s
+  job. For a uid, `lookup` is the one verb that heals a rotted uid: given a uid or unique prefix of a superseded issue (replaced by a body edit), it returns the uid of the live head and sets `forwardedFrom` to the uid you supplied. `get`, `update`, `transition`, `claim`, `relate`, `move` and `delete` never forward: addressing a superseded uid returns `conflict` naming the live uid. So issue addressing is **discover, then
   act** — the same shape a coding agent already uses for `rg` before `Edit`:
 
   1. `query({filter:{grep:"..."} , fields:["uid","title"]})` (or
@@ -2482,8 +2496,9 @@ handle (§4, `moveIssue`; §4c — never a call to the library's `invalidateEdge
 `writeEdge`, both of which run against the bare adapter and would autocommit
 outside this transaction). It is a
 DISTINCT verb from `relate` because `owns_component` is a structural
-placement (exactly one component per issue, enforced by having exactly one
-live `owns_component` edge at a time), not a peer relation — collapsing it
+placement (one PRIMARY owning component per issue, enforced by having exactly one
+live `owns_component` edge at a time; membership in further components is the
+separate n:m `in_component` join), not a peer relation — collapsing it
 into `relate`'s five-rel union would let a caller `relate(issue, component,
 'owns_component', 'add')` without ever invalidating the old edge, silently
 producing two live `owns_component` edges for one issue. Keeping `move` a
@@ -2794,7 +2809,7 @@ not carry (§7). Every action once carried under `admin` is accounted for:
 
 ### 6.7 Transport surfaces
 
-CLI/MCP/HTTP each mount the issue verbs (the nine plus `add-citation`/`remove-citation`) plus §3a's registry verbs
+CLI/MCP/HTTP each mount the issue verbs (the nine plus `add-citation`/`remove-citation`/`remove-note`) plus §3a's registry verbs
 through the same one-descriptor→four-projection mechanism `server.ts`
 already uses (`describeMountedSurface`/`project(op)`) — unchanged
 mechanism, new operation list. MCP tool names follow the existing
@@ -3057,3 +3072,60 @@ Library-tier changes beyond the `graph-store` 0.9.1 uid-surfacing patch (already
 committed); data-model
 changes beyond this spec; multi-tenancy/auth (identity = `agent` catalog;
 access control out of scope).
+
+
+## Appendix — S02 / S11 additions (additive; ADR-0007 breaking #7/#8 shipped)
+
+- **Citation gate = existence, not membership (#8).** A citation to an EXISTING
+  file anywhere on disk (out of the project root, a worktree-only path) is
+  `verified`; a directory, a missing target, an unresolved `revision`, a path-less
+  project, or an abstract anchor (`url:`/`registry:`/`query:`) is persisted
+  `unverified-with-reason` (`get {fields:["citations"]}` returns `verification` and
+  `unverifiedReason`). A missing target is still refused when
+  `project_policy.citation_requires_sha`. A citation is never dropped and never
+  refused-and-omitted.
+- **Ambiguous prefix (#7).** An ambiguous uid prefix on ANY uid-taking verb is
+  `ambiguous_reference` with `error.details.candidates` and `details.ref`; reads
+  follow the supersession chain, writes refuse a superseded uid naming the head.
+- **SUPERSEDED.** `transition {toStatus:"SUPERSEDED", supersededBy?, reason?}`:
+  `reason` is the closed enum `prior-model-premise-deletion |
+  imported-never-transitioned | deliberate-plan-retirement |
+  status-token-correction | obsolete-by-obsolescence` (out-of-enum is
+  `invalid_argument`); `supersededBy` writes a `supersedes` edge retired →
+  successor in the SAME transaction (an unresolvable successor leaves the status
+  unchanged). A reasonless SUPERSEDED still succeeds and returns
+  `warnings:["superseded-without-reason"]`. `get {fields:["supersededBy",
+  "supersedeReason"]}` and `query {filter:{status:"SUPERSEDED"}, fields:[...]}`
+  read them back.
+- **Actor mismatch.** A `transition`, or a `renew` by a non-holder, of an item
+  whose live claim is held by someone else is `validation` with
+  `details.reason:"actor_mismatch"` and `heldBy`/`heldSince`. Claim-verb
+  contention itself stays `conflict` (a lease race, remedy `force`).
+- **Orphaned parent.** `part-of-rollup` carries `orphanedParent` when the root's
+  own status is terminal and it still has open transitive `part_of` descendants;
+  `query {view:"orphaned-parents"}` lists every such parent store-wide.
+- **Registry integrity.** `query {view:"registry-orphans"}` returns typed
+  findings: `duplicate-identity` (normalized repoUrl / path / name-suffix),
+  `component-project-mismatch`, `empty-project`. `merge-project` folds a duplicate
+  into its survivor with a recorded Redirect; the finding then disappears.
+- **Sessions, op-events, reservations (S11).** Any mutating verb accepts
+  `sessionId` (and `parentSessionId`); the first one creates the `session` node,
+  and every call appends exactly one append-only `op_event` `{sessionId, agent,
+  op, targetUid, delta, t}` (independent of `auditTrail`). `claim`/`renew`/
+  `release` persist a `reservation` `{issueUid, paths[], holder, sessionId,
+  claimedAt, leaseExpiry}` (paths = the item's path citations plus
+  `claim.paths`). `query {view:"reservations", filter:{pathPrefix, project,
+  component, sessionId, holder}, now?}` lists ACTIVE reservations (`leaseExpiry >
+  now`, `now` injectable); `query {view:"sessions"}` lists sessions; the
+  `timeline {sessionId}` verb returns the session, its descendants and the ordered
+  ops. Without `sessionId` it returns every session's ops in the window `[since, now]`
+  (`since` defaults to 7 days before now; `session` is `null`). Spellings `list reservation` / `get session` belong to the unshipped
+  CLI-HIERARCHY verb tree; the shipped spellings are the views above.
+- **Optional inputs.** A default applies only when its key is omitted. `claim.action`
+  defaults to `claim`, `relate.action` to `add`, `obligate.on_fail` to `block`, and
+  `open-curve.at` to the current instant. An explicit `null` or unknown value is
+  rejected (`validation` or `invalid_argument`), never silently defaulted.
+- **Reads.** `get {fields:["specRevisionFragment"]}` returns the HEAD revision's
+  fragment verbatim; `query {projection:"byCitationPath", path:P}` returns every
+  live item citing P (exact path equality, relative paths resolved per project
+  root).

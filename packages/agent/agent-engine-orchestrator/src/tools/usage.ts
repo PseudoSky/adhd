@@ -11,8 +11,16 @@ function mostSevereStr(a: string | undefined, b: string | undefined): string | u
 
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 
-import { taskEventsTable, taskUsageTable, tasksTable } from "@adhd/agent-store-runtime";
-import { estimateCostUsd } from "@adhd/agent-core-provider";
+import {
+  PriceHistoryStore,
+  createPriceSource,
+  taskEventsTable,
+  taskUsageTable,
+  tasksTable,
+} from "@adhd/agent-store-runtime";
+import { estimateCost, type IPriceSource } from "@adhd/agent-core-provider";
+import type { ModelUsageEntry } from "@adhd/agent-base-types";
+import { priceModelBreakdown } from "../plugins/usage-plugin.js";
 import type {
   ContextSizeAt,
   GroupedUsageRow,
@@ -23,12 +31,161 @@ import type {
   UsageGrainSummary,
   UsageRow,
   UsageSummary,
+  UsageTurnContext,
 } from "../validation/usage.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Database = BetterSQLite3Database<any>;
 
 export type TaskUsageRow = typeof taskUsageTable.$inferSelect;
+
+/** Statuses (written by UsagePlugin, 1f1c8598) meaning "at least one turn had no price". */
+const UNPRICED_SQL = sql`('unpriced_model','partial','unmeasured')`;
+
+function isUnpricedStatus(status: string | null | undefined): boolean {
+  return status === "unpriced_model" || status === "partial" || status === "unmeasured";
+}
+
+/**
+ * Per-call as-of price lookup, memoised on `(modelId, asOf)`. The key MUST include the
+ * instant: a `modelId`-only key would reuse a stale price across a price change
+ * (37f6c511 FS3). This is the SAME lookup (`createPriceSource` + `estimateCost`) the
+ * write path uses, so a turn priced here equals the turn priced at write time.
+ */
+function memoPriceSource(db: Database): IPriceSource {
+  const source = createPriceSource(db);
+  const memo = new Map<string, ReturnType<IPriceSource["priceAt"]>>();
+  return {
+    priceAt(modelId, instantIso) {
+      const key = JSON.stringify([modelId, instantIso]);
+      if (memo.has(key)) return memo.get(key);
+      const rec = source.priceAt(modelId, instantIso);
+      memo.set(key, rec);
+      return rec;
+    },
+  };
+}
+
+/** Hours since the last successful price pull; null until a ledger row exists. */
+function priceAgeHours(db: Database): number | null {
+  return new PriceHistoryStore(db).lastLedger().priceAgeHours;
+}
+
+/** Cost provenance contributed by one output row; summed into the summary block. */
+interface IRowCost {
+  /** Priced portion of cost (never NULL). */
+  priced: number;
+  unpricedTurns: number;
+  unpricedTokens: number;
+  unpricedTaskIds: string[];
+  unpricedModels: string[];
+  bases: string[];
+}
+
+const ROW_COST = new WeakMap<UsageRow, IRowCost>();
+
+/** The additive provenance summary shared by every summary block. */
+interface ICostSummary {
+  priced_cost_usd: number;
+  unpriced_tasks: number;
+  unpriced_turns: number;
+  unpriced_tokens: number;
+  unpriced_models: string[];
+  cost_bases: string[];
+  price_age_hours: number | null;
+}
+
+function summariseCost(costs: Iterable<IRowCost | undefined>, ageHours: number | null): ICostSummary {
+  let priced = 0;
+  let turns = 0;
+  let tokens = 0;
+  const taskIds = new Set<string>();
+  const models = new Set<string>();
+  const bases = new Set<string>();
+  for (const c of costs) {
+    if (!c) continue;
+    priced += c.priced;
+    turns += c.unpricedTurns;
+    tokens += c.unpricedTokens;
+    c.unpricedTaskIds.forEach((t) => taskIds.add(t));
+    c.unpricedModels.forEach((m) => models.add(m));
+    c.bases.forEach((b) => bases.add(b));
+  }
+  return {
+    priced_cost_usd: priced,
+    unpriced_tasks: taskIds.size,
+    unpriced_turns: turns,
+    unpriced_tokens: tokens,
+    unpriced_models: [...models].sort(),
+    cost_bases: [...bases].sort(),
+    price_age_hours: ageHours,
+  };
+}
+
+/** `priced` when every contributing status is priced, `unpriced_model` when none is, else `partial`. Null when no status is known. */
+function mergeStatus(statuses: Array<string | null>): string | null {
+  const known = statuses.filter((s): s is string => s !== null);
+  if (known.length === 0) return null;
+  if (known.every((s) => s === "priced")) return "priced";
+  if (known.every((s) => s === "unpriced_model")) return "unpriced_model";
+  if (known.every((s) => s === "unmeasured")) return "unmeasured";
+  return "partial";
+}
+
+function singleOrNull(values: Array<string | null>): string | null {
+  const distinct = new Set(values.filter((v): v is string => v !== null));
+  return distinct.size === 1 ? [...distinct][0] : null;
+}
+
+interface ITaskUsageJoin {
+  usage: TaskUsageRow;
+  sessionId: string | null;
+  /** `tasks.status` of the owning task; absent/null when not joined or the task row is gone. */
+  taskStatus?: string | null;
+}
+
+/**
+ * Exact count of unpriced turns per task. `unpriced_model` rows had every call unpriced
+ * (= `model_calls`); `partial` rows need the per-turn truth, so their MODEL_RESPONSE
+ * events are re-priced as-of event time (the same derivation the turn grain uses).
+ */
+function unpricedTurnCounts(
+  db: Database,
+  joins: ITaskUsageJoin[],
+  source: IPriceSource
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const partial = new Map<string, ITaskUsageJoin>();
+  for (const j of joins) {
+    if (j.usage.costStatus === "unpriced_model") {
+      counts.set(j.usage.taskId, (counts.get(j.usage.taskId) ?? 0) + (j.usage.modelCalls ?? 0));
+    } else if (j.usage.costStatus === "partial" || j.usage.costStatus === "unmeasured") {
+      partial.set(j.usage.taskId, j);
+    }
+  }
+  if (partial.size > 0) {
+    for (const turn of deriveTurns(db, partial, source)) {
+      if ((turn.cost_status === "unpriced_model" || turn.cost_status === "unmeasured") && turn.task_id) {
+        counts.set(turn.task_id, (counts.get(turn.task_id) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
+/** Provenance of a stored `task_usage` row, given its exact unpriced-turn count. */
+function storedRowCost(u: TaskUsageRow, unpricedTurns: number): IRowCost {
+  const unpriced = isUnpricedStatus(u.costStatus);
+  return {
+    // Legacy rows (cost_status NULL) never recorded the priced portion; their est_cost_usd IS it.
+    priced: u.pricedCostUsd ?? u.estCostUsd ?? 0,
+    unpricedTurns,
+    unpricedTokens: u.unpricedTokens ?? 0,
+    unpricedTaskIds: unpriced ? [u.taskId] : [],
+    unpricedModels: unpriced ? [u.model] : [],
+    bases: u.costBasis && u.costStatus !== "unpriced_model" ? [u.costBasis] : [],
+  };
+}
 
 export interface UsageQueryResult {
   rows: TaskUsageRow[];
@@ -47,6 +204,18 @@ export interface UsageQueryResult {
     totalReasoningTokens: number;
     /** PEAK single-call input across every row in scope (a MAX, not a SUM). */
     peakContextTokens: number;
+    /** 1f1c8598 S4b: priced portion of cost; explains a null total elsewhere. */
+    priced_cost_usd: number;
+    /** Tasks with `unpriced_model`/`partial` status (0, not absent, when none). */
+    unpriced_tasks: number;
+    /** Input+output tokens that could not be priced. */
+    unpriced_tokens: number;
+    /** Distinct configured model ids with unpriced work. */
+    unpriced_models: string[];
+    /** Exact unpriced model calls; present on the un-grouped (rows) shape only. */
+    unpriced_turns?: number;
+    /** Hours since the last successful price pull; null until a ledger exists. */
+    price_age_hours: number | null;
   };
 }
 
@@ -62,7 +231,7 @@ export interface UsageQueryResult {
  * identical token count (BUG-ORCH-009).
  */
 function summarise(rows: TaskUsageRow[]): UsageSummary {
-  return rows.reduce<UsageSummary>(
+  const summed = rows.reduce<UsageSummary>(
     (acc, row) => ({
       inputTokens: acc.inputTokens + (row.inputTokens ?? 0),
       outputTokens: acc.outputTokens + (row.outputTokens ?? 0),
@@ -76,6 +245,9 @@ function summarise(rows: TaskUsageRow[]): UsageSummary {
       reasoningTokens: acc.reasoningTokens + (row.reasoningTokens ?? 0),
       // MAX across rows — deliberately NOT a sum.
       peakContextTokens: Math.max(acc.peakContextTokens, row.peakContextTokens ?? 0),
+      // NULL (never 0) once ANY row's cost is unknown; a partial sum would understate true cost.
+      est_cost_usd:
+        acc.est_cost_usd === null || row.estCostUsd == null ? null : acc.est_cost_usd + row.estCostUsd,
     }),
     {
       inputTokens: 0,
@@ -88,8 +260,10 @@ function summarise(rows: TaskUsageRow[]): UsageSummary {
       cacheCreationTokens: 0,
       reasoningTokens: 0,
       peakContextTokens: 0,
+      est_cost_usd: 0,
     }
   );
+  return rows.length === 0 ? { ...summed, est_cost_usd: null } : summed;
 }
 
 export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResult {
@@ -119,11 +293,15 @@ export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResul
   const limit = input?.limit ?? 50;
 
   if (input?.group_by) {
-    let groupCol: typeof taskUsageTable.model | typeof taskUsageTable.providerType | typeof taskUsageTable.agentName;
+    let groupCol: typeof taskUsageTable.model | typeof taskUsageTable.providerType | typeof taskUsageTable.agentName | SQL<string>;
     if (input.group_by === "model") {
         groupCol = taskUsageTable.model;
     } else if (input.group_by === "provider") {
         groupCol = taskUsageTable.providerType;
+    } else if (input.group_by === "response_model") {
+        // Provider-reported model (1f1c8598): lets the owner re-confirm the alias
+        // assumption from data. Legacy rows (no capture) bucket under "(unknown)".
+        groupCol = sql<string>`coalesce(${taskUsageTable.responseModel}, '(unknown)')`;
     } else {
         groupCol = taskUsageTable.agentName;
     }
@@ -149,6 +327,10 @@ export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResul
         reasoningTokens:    sql<number | null>`sum(${taskUsageTable.reasoningTokens})`,
         // MAX across the group, deliberately NOT a sum (FINDING-ORCH-007).
         peakContextTokens:  sql<number | null>`max(${taskUsageTable.peakContextTokens})`,
+        priced_cost_usd:    sql<number>`coalesce(sum(coalesce(${taskUsageTable.pricedCostUsd}, ${taskUsageTable.estCostUsd}, 0)), 0)`,
+        unpriced_tasks:     sql<number>`coalesce(sum(case when ${taskUsageTable.costStatus} in ${UNPRICED_SQL} then 1 else 0 end), 0)`,
+        unpriced_tokens:    sql<number>`coalesce(sum(${taskUsageTable.unpricedTokens}), 0)`,
+        unpriced_models_csv: sql<string | null>`group_concat(distinct case when ${taskUsageTable.costStatus} in ${UNPRICED_SQL} then ${taskUsageTable.model} end)`,
       })
       .from(taskUsageTable)
       .leftJoin(tasksTable, eq(taskUsageTable.taskId, tasksTable.id))
@@ -156,7 +338,11 @@ export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResul
       .groupBy(groupCol)
       .orderBy(desc(sql`sum(${taskUsageTable.inputTokens} + ${taskUsageTable.outputTokens})`))
       .limit(limit)
-      .all() as GroupedUsageRow[];
+      .all()
+      .map(({ unpriced_models_csv, ...g }) => ({
+        ...g,
+        unpriced_models: unpriced_models_csv ? unpriced_models_csv.split(",").sort() : [],
+      })) as GroupedUsageRow[];
 
     const totalInputTokens  = groups.reduce((n, r) => n + r.inputTokens, 0);
     const totalOutputTokens = groups.reduce((n, r) => n + r.outputTokens, 0);
@@ -169,6 +355,7 @@ export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResul
     const totalReasoningTokens = groups.reduce((n, r) => n + (r.reasoningTokens ?? 0), 0);
     // MAX across groups — deliberately NOT a sum.
     const peakContextTokens = groups.reduce((n, r) => Math.max(n, r.peakContextTokens ?? 0), 0);
+    const groupUnpricedModels = [...new Set(groups.flatMap((g) => g.unpriced_models))].sort();
 
     return {
       rows: [],
@@ -184,6 +371,11 @@ export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResul
         totalCacheCreationTokens,
         totalReasoningTokens,
         peakContextTokens,
+        priced_cost_usd: groups.reduce((n, r) => n + r.priced_cost_usd, 0),
+        unpriced_tasks: groups.reduce((n, r) => n + r.unpriced_tasks, 0),
+        unpriced_tokens: groups.reduce((n, r) => n + r.unpriced_tokens, 0),
+        unpriced_models: groupUnpricedModels,
+        price_age_hours: priceAgeHours(db),
       },
     };
   }
@@ -196,9 +388,24 @@ export function usageQuery(db: Database, input: TaskUsageInput): UsageQueryResul
     .limit(limit)
     .all();
 
+  const legacyCost = summariseCost(
+    (() => {
+      const joins = rows.map((usage) => ({ usage, sessionId: null }));
+      const counts = unpricedTurnCounts(db, joins, memoPriceSource(db));
+      return rows.map((r) => storedRowCost(r, counts.get(r.taskId) ?? 0));
+    })(),
+    priceAgeHours(db)
+  );
+
   return {
     rows,
     summary: {
+      priced_cost_usd: legacyCost.priced_cost_usd,
+      unpriced_tasks: legacyCost.unpriced_tasks,
+      unpriced_tokens: legacyCost.unpriced_tokens,
+      unpriced_models: legacyCost.unpriced_models,
+      unpriced_turns: legacyCost.unpriced_turns,
+      price_age_hours: legacyCost.price_age_hours,
       totalInputTokens: rows.reduce((n, r) => n + (r.inputTokens ?? 0), 0),
       totalOutputTokens: rows.reduce((n, r) => n + (r.outputTokens ?? 0), 0),
       totalToolCalls: rows.reduce((n, r) => n + (r.toolCallCount ?? 0), 0),
@@ -256,7 +463,7 @@ const ZERO_METRICS = {
 };
 
 /** Sums the 10 additive fields + MAXes context_size, across whatever grain of row is passed. */
-function summariseGrainRows(rows: UsageRow[]): UsageGrainSummary {
+function summariseGrainRows(rows: UsageRow[], ageHours: number | null): UsageGrainSummary {
   const totals = rows.reduce(
     (acc, r) => ({
       input_tokens: acc.input_tokens + r.input_tokens,
@@ -291,6 +498,7 @@ function summariseGrainRows(rows: UsageRow[]): UsageGrainSummary {
     row_count: rows.length,
     ...totals,
     est_cost_usd: rows.length === 0 ? null : estCostUsd,
+    ...summariseCost(rows.map((r) => ROW_COST.get(r)), ageHours),
     context_size,
     context_size_at,
   };
@@ -332,14 +540,55 @@ function taskScopeWhere(db: Database, input: TaskUsageInput): SQL | undefined {
   return filters.length > 0 ? and(...filters) : undefined;
 }
 
+/**
+ * Largest id list bound into one `IN (...)` clause. SQLite rejects a statement with more host parameters than
+ * `SQLITE_MAX_VARIABLE_NUMBER` ("too many SQL variables"; 999 on SQLite < 3.32, 32766 after), and a session or
+ * scope with thousands of tasks reaches it. 500 stays under both limits with room for the other bound values.
+ * (b3999dfa AC2)
+ */
+export const SQL_IN_CHUNK_SIZE = 500;
+
+/** Split `ids` into runs of at most {@link SQL_IN_CHUNK_SIZE}, sorted so concatenated per-chunk results stay grouped by id. */
+function chunkIds(ids: string[]): string[][] {
+  const sorted = [...ids].sort();
+  const chunks: string[][] = [];
+  for (let i = 0; i < sorted.length; i += SQL_IN_CHUNK_SIZE) chunks.push(sorted.slice(i, i + SQL_IN_CHUNK_SIZE));
+  return chunks;
+}
+
+/**
+ * Tasks (of `taskIds`) with at least one MODEL_RESPONSE whose usage is a lower bound (`usageLowerBound` on the
+ * event payload): the task/session grains derive `usage_lower_bound` from the same events the turn grain reads,
+ * so no column is needed. The json_extract is not the cost (ad988fda AC2 measured 79.6ms vs 80.1ms without it);
+ * the task_id lookup is served by migration 0016's `idx_task_events_task_id_type`. (afa37093 AC3)
+ */
+function lowerBoundTaskIds(db: Database, taskIds: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const chunk of chunkIds(taskIds)) {
+    const hits = db
+      .selectDistinct({ taskId: taskEventsTable.taskId })
+      .from(taskEventsTable)
+      .where(
+        and(
+          inArray(taskEventsTable.taskId, chunk),
+          eq(taskEventsTable.type, "MODEL_RESPONSE"),
+          sql`json_extract(${taskEventsTable.payload}, '$.usageLowerBound') = 1`
+        )
+      )
+      .all();
+    for (const h of hits) out.add(h.taskId);
+  }
+  return out;
+}
+
 /** Task grain (§4): one row per `task_usage` entry — the pre-existing cumulative rollup,
  * just remapped onto the flattened snake_case row shape. */
-function taskGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
+function taskGrainRows(db: Database, input: TaskUsageInput, source: IPriceSource): UsageRow[] {
   const whereClause = taskScopeWhere(db, input);
   const limit = input?.limit ?? 50;
 
   const joined = db
-    .select({ usage: taskUsageTable, sessionId: tasksTable.sessionId })
+    .select({ usage: taskUsageTable, sessionId: tasksTable.sessionId, taskStatus: tasksTable.status })
     .from(taskUsageTable)
     .leftJoin(tasksTable, eq(taskUsageTable.taskId, tasksTable.id))
     .where(whereClause)
@@ -347,7 +596,11 @@ function taskGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
     .limit(limit)
     .all();
 
-  return joined.map(({ usage: r, sessionId }) => ({
+  const unpricedCounts = unpricedTurnCounts(db, joined, source);
+  const lowerBound = lowerBoundTaskIds(db, joined.map((j) => j.usage.taskId));
+
+  return joined.map(({ usage: r, sessionId, taskStatus }) => {
+    const row: UsageRow = {
     session_id: sessionId ?? null,
     task_id: r.taskId,
     root_task_id: r.rootTaskId ?? null,
@@ -375,16 +628,32 @@ function taskGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
     total_ms: r.latencyMs ?? 0,
     tool_call_est_result_tokens: r.estToolResultTokens ?? 0,
     est_cost_usd: r.estCostUsd ?? null,
+    // Provenance (1f1c8598): NULL on legacy rows = "provenance unknown", never "unpriced".
+    response_model: r.responseModel ?? null,
+    cost_status: r.costStatus ?? null,
+    cost_basis: r.costBasis ?? null,
+    pricing_ref: r.pricingRef ?? null,
     context_size: r.peakContextTokens ?? 0,
     context_size_at: contextSizeAtSelf(r.taskId, r.peakContextAt ?? null),
-  }));
+    task_status: taskStatus ?? null,
+    requested_model: r.requestedModel ?? null,
+    cli_reported_cost_usd: r.cliReportedCostUsd ?? null,
+    cache_creation_1h_tokens: r.cacheCreation1hTokens ?? null,
+    first_turn: null,
+    per_turn: null,
+    per_turn_truncated: false,
+    usage_lower_bound: lowerBound.has(r.taskId),
+    };
+    ROW_COST.set(row, storedRowCost(r, unpricedCounts.get(r.taskId) ?? 0));
+    return row;
+  });
 }
 
 /** Session grain (§4): Σ over every task in `tasks.session_id = X` — transitively Σ over
  * every turn in the session. Identity fields with no single value across the session
  * (task_id, agent_name, provider_type, model, stop_reason) are null; `context_size_at`
  * still identifies exactly which task/call produced the session's peak. */
-function sessionGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
+function sessionGrainRows(db: Database, input: TaskUsageInput, source: IPriceSource): UsageRow[] {
   const whereClause = taskScopeWhere(db, input);
 
   const joined = db
@@ -393,6 +662,13 @@ function sessionGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
     .innerJoin(tasksTable, eq(taskUsageTable.taskId, tasksTable.id))
     .where(whereClause)
     .all();
+
+  const unpricedCounts = unpricedTurnCounts(
+    db,
+    joined.map((j) => ({ usage: j.usage, sessionId: j.task.sessionId ?? null })),
+    source
+  );
+  const lowerBound = lowerBoundTaskIds(db, joined.map((j) => j.usage.taskId));
 
   const bySession = new Map<string, typeof joined>();
   for (const row of joined) {
@@ -415,8 +691,24 @@ function sessionGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
     let context_size = 0;
     let context_size_at: ContextSizeAt = { task_id: group[0].usage.taskId, call_index: null };
     const totals = { ...ZERO_METRICS };
+    const sessionCost: IRowCost = {
+      priced: 0,
+      unpricedTurns: 0,
+      unpricedTokens: 0,
+      unpricedTaskIds: [],
+      unpricedModels: [],
+      bases: [],
+    };
 
     for (const { usage: u, task: t } of group) {
+      const taskCost = storedRowCost(u, unpricedCounts.get(u.taskId) ?? 0);
+      sessionCost.priced += taskCost.priced;
+      sessionCost.unpricedTurns += taskCost.unpricedTurns;
+      sessionCost.unpricedTokens += taskCost.unpricedTokens;
+      sessionCost.unpricedTaskIds.push(...taskCost.unpricedTaskIds);
+      sessionCost.unpricedModels.push(...taskCost.unpricedModels);
+      sessionCost.bases.push(...taskCost.bases);
+
       totals.input_tokens += u.inputTokens ?? 0;
       totals.output_tokens += u.outputTokens ?? 0;
       totals.uncached_input_tokens += u.uncachedInputTokens ?? 0;
@@ -458,7 +750,7 @@ function sessionGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
       group[0].task.createdAt
     );
 
-    rows.push({
+    const sessionRow: UsageRow = {
       session_id: sessionId,
       task_id: null,
       root_task_id: null,
@@ -472,9 +764,27 @@ function sessionGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
       ...totals,
       total_ms,
       est_cost_usd: estCostUsd,
+      response_model: singleOrNull(group.map((g) => g.usage.responseModel ?? null)),
+      cost_status: mergeStatus(group.map((g) => g.usage.costStatus ?? null)),
+      cost_basis: singleOrNull(group.map((g) => g.usage.costBasis ?? null)),
+      pricing_ref: null,
       context_size,
       context_size_at,
-    });
+      task_status: null,
+      requested_model: singleOrNull(group.map((g) => g.usage.requestedModel ?? null)),
+      cli_reported_cost_usd: group.some((g) => g.usage.cliReportedCostUsd != null)
+        ? group.reduce((n, g) => n + (g.usage.cliReportedCostUsd ?? 0), 0)
+        : null,
+      cache_creation_1h_tokens: group.some((g) => g.usage.cacheCreation1hTokens != null)
+        ? group.reduce((n, g) => n + (g.usage.cacheCreation1hTokens ?? 0), 0)
+        : null,
+      first_turn: null,
+      per_turn: null,
+      per_turn_truncated: false,
+      usage_lower_bound: group.some((g) => lowerBound.has(g.usage.taskId)),
+    };
+    ROW_COST.set(sessionRow, sessionCost);
+    rows.push(sessionRow);
   }
 
   rows.sort(compareCreatedAtDesc);
@@ -485,7 +795,10 @@ function sessionGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
 interface TaskEventRow {
   taskId: string;
   type: string;
+  /** The payload text of a MODEL_REQUEST / MODEL_RESPONSE row; always null for a TOOL_RESULT row. */
   payload: string | null;
+  /** `tool_call_est_result_tokens` of a TOOL_RESULT row, extracted in SQL; null for other types or when absent. */
+  toolResultTokens: number | null;
   createdAt: string;
 }
 
@@ -494,11 +807,11 @@ interface TaskEventRow {
  * turn they were produced under by walking events in creation order per task and
  * accumulating `TOOL_RESULT`s between a `MODEL_RESPONSE` and the next `MODEL_REQUEST`
  * (or end of task) — mirroring exactly how the orchestrator interleaves them. */
-function turnGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
+function turnGrainRows(db: Database, input: TaskUsageInput, source: IPriceSource): UsageRow[] {
   const whereClause = taskScopeWhere(db, input);
 
   const taskInfo = db
-    .select({ usage: taskUsageTable, sessionId: tasksTable.sessionId })
+    .select({ usage: taskUsageTable, sessionId: tasksTable.sessionId, taskStatus: tasksTable.status })
     .from(taskUsageTable)
     .leftJoin(tasksTable, eq(taskUsageTable.taskId, tasksTable.id))
     .where(whereClause)
@@ -506,29 +819,52 @@ function turnGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
 
   if (taskInfo.length === 0) return [];
 
-  const infoByTaskId = new Map(taskInfo.map((r) => [r.usage.taskId, r]));
+  const rows = deriveTurns(db, new Map(taskInfo.map((r) => [r.usage.taskId, r])), source);
+
+  const since = input?.since;
+  const filtered = since ? rows.filter((r) => r.created_at >= since) : rows;
+  filtered.sort(compareCreatedAtDesc);
+
+  const limit = input?.limit ?? 50;
+  return filtered.slice(0, limit);
+}
+
+/** One row per `MODEL_RESPONSE` event for the given tasks, each priced AS OF the event's
+ * own `created_at` through the same `estimateCost` + price source the write path uses. */
+function deriveTurns(
+  db: Database,
+  infoByTaskId: Map<string, ITaskUsageJoin>,
+  source: IPriceSource
+): UsageRow[] {
   const taskIds = [...infoByTaskId.keys()];
 
-  const events = db
-    .select({
-      taskId: taskEventsTable.taskId,
-      type: taskEventsTable.type,
-      payload: taskEventsTable.payload,
-      createdAt: taskEventsTable.createdAt,
-    })
-    .from(taskEventsTable)
-    .where(
-      and(
-        inArray(taskEventsTable.taskId, taskIds),
-        or(
-          eq(taskEventsTable.type, "MODEL_REQUEST"),
-          eq(taskEventsTable.type, "MODEL_RESPONSE"),
-          eq(taskEventsTable.type, "TOOL_RESULT")
+  const events: TaskEventRow[] = [];
+  for (const chunk of chunkIds(taskIds)) {
+    const part = db
+      .select({
+        taskId: taskEventsTable.taskId,
+        type: taskEventsTable.type,
+        // A TOOL_RESULT payload carries the whole (up to 16000-char) tool result; the turn grain needs one
+        // number from it, so SQLite extracts that number and the payload text stays in the database.
+        payload: sql<string | null>`CASE WHEN ${taskEventsTable.type} = 'TOOL_RESULT' THEN NULL ELSE ${taskEventsTable.payload} END`,
+        toolResultTokens: sql<number | null>`CASE WHEN ${taskEventsTable.type} = 'TOOL_RESULT' THEN json_extract(${taskEventsTable.payload}, '$.tool_call_est_result_tokens') END`,
+        createdAt: taskEventsTable.createdAt,
+      })
+      .from(taskEventsTable)
+      .where(
+        and(
+          inArray(taskEventsTable.taskId, chunk),
+          or(
+            eq(taskEventsTable.type, "MODEL_REQUEST"),
+            eq(taskEventsTable.type, "MODEL_RESPONSE"),
+            eq(taskEventsTable.type, "TOOL_RESULT")
+          )
         )
       )
-    )
-    .orderBy(taskEventsTable.taskId, taskEventsTable.createdAt)
-    .all() as TaskEventRow[];
+      .orderBy(taskEventsTable.taskId, taskEventsTable.createdAt)
+      .all() as TaskEventRow[];
+    for (const e of part) events.push(e);
+  }
 
   const rows: UsageRow[] = [];
   let currentTaskId: string | null = null;
@@ -566,9 +902,30 @@ function turnGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
         outputTokens?: number;
         cacheReadTokens?: number;
         cacheCreationTokens?: number;
+        cacheCreation1hTokens?: number;
         uncachedInputTokens?: number;
         reasoningTokens?: number;
         computeMs?: number;
+        responseModel?: string;
+        /** Per-model usage of a multi-model / alias-resolved response (claudecli), 79aebb26 BK8. */
+        modelBreakdown?: ModelUsageEntry[];
+        /** Largest single-turn context inside this response (claudecli), 7ead5eaa BK4. */
+        peakContextTokens?: number;
+        /** Per-call context of a folded response (claudecli), bounded, earliest first. debd934d */
+        perTurnUsage?: Array<{
+          uncachedInputTokens?: number;
+          cacheReadTokens?: number;
+          cacheCreationTokens?: number;
+          outputTokens?: number;
+          contextTokens?: number;
+        }>;
+        perTurnUsageTruncated?: boolean;
+        /** Figures may undercount real spend (stream-rebuilt output tokens, folded unreported attempt). afa37093 */
+        usageLowerBound?: boolean;
+        /** Provider-reported dollar cost of this response (claudecli total_cost_usd). 8333f755 */
+        cliReportedCostUsd?: number;
+        /** A zero-token placeholder for a run that reported nothing: cost UNKNOWN. afa37093 */
+        unmeasured?: boolean;
       };
       const inputTokens = payload.inputTokens ?? 0;
       const outputTokens = payload.outputTokens ?? 0;
@@ -582,12 +939,45 @@ function turnGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
       const reasoningTokens = payload.reasoningTokens ?? 0;
       const computeMs = payload.computeMs ?? 0;
       const model = info.usage.model;
-      const estCostUsd = estimateCostUsd(model, {
-        uncachedInputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        outputTokens,
-      });
+      // A multi-model response (claudecli `modelUsage`) carries its per-model breakdown on the event:
+      // re-price each model at its OWN rate card (strict, like the write path) and sum, instead of
+      // pricing the whole turn at the task's primary model. Events without a breakdown price the
+      // scalar totals at the task's model, as before. (79aebb26 BK8)
+      const breakdown = payload.modelBreakdown?.length ? payload.modelBreakdown : undefined;
+      const priced = breakdown ? priceModelBreakdown(breakdown, evt.createdAt, source) : undefined;
+      const est = priced
+        ? {
+            costUsd: priced.costUsd,
+            status: priced.status,
+            basis: priced.lastPriced?.basis ?? null,
+            pricingRef: priced.lastPriced?.pricingRef ?? null,
+          }
+        : estimateCost(
+            model,
+            {
+              uncachedInputTokens,
+              cacheReadTokens,
+              cacheCreationTokens,
+              cacheCreation1hTokens: payload.cacheCreation1hTokens ?? 0,
+              outputTokens,
+            },
+            // A task whose provider resolved concrete model ids (`model_breakdown_json`, 79aebb26 BK8)
+            // prices strictly, exactly like the write path: an id with no rate card is unpriced, never
+            // priced at a same-family model's rate.
+            { asOf: evt.createdAt, source, strict: info.usage.modelBreakdownJson != null }
+          );
+      const unmeasured = payload.unmeasured === true;
+      // An unmeasured turn's cost is UNKNOWN: never the $0 that pricing zero tokens would yield. (afa37093 AC3)
+      const estCostUsd = unmeasured ? null : est.costUsd;
+      const perTurn: UsageTurnContext[] | null = payload.perTurnUsage?.length
+        ? payload.perTurnUsage.map((t) => ({
+            uncached_input_tokens: t.uncachedInputTokens ?? 0,
+            cache_read_tokens: t.cacheReadTokens ?? 0,
+            cache_creation_tokens: t.cacheCreationTokens ?? 0,
+            output_tokens: t.outputTokens ?? 0,
+            context_tokens: t.contextTokens ?? 0,
+          }))
+        : null;
 
       const row: UsageRow = {
         session_id: info.sessionId ?? null,
@@ -612,26 +1002,45 @@ function turnGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
         total_ms: computeMs, // trivial at turn grain — no gap within one call (DESIGN.md §4)
         tool_call_est_result_tokens: 0, // filled in by subsequent TOOL_RESULT events, if any
         est_cost_usd: estCostUsd,
-        context_size: inputTokens, // trivial at turn grain — one call IS its own peak
+        response_model: payload.responseModel ?? null,
+        cost_status: unmeasured ? "unmeasured" : est.status,
+        cost_basis: unmeasured ? null : est.basis,
+        pricing_ref: unmeasured ? null : est.pricingRef,
+        // One call IS its own peak, except a response that folded several model turns (claudecli):
+        // then the provider-reported per-turn max (7ead5eaa BK4).
+        context_size: payload.peakContextTokens ?? inputTokens,
         context_size_at: contextSizeAtSelf(evt.taskId, callIndex),
+        task_status: info.taskStatus ?? null,
+        requested_model: info.usage.requestedModel ?? null,
+        cli_reported_cost_usd: payload.cliReportedCostUsd ?? null,
+        cache_creation_1h_tokens: payload.cacheCreation1hTokens ?? null,
+        first_turn: perTurn ? perTurn[0] : null,
+        per_turn: perTurn,
+        per_turn_truncated: payload.perTurnUsageTruncated === true,
+        usage_lower_bound: payload.usageLowerBound === true,
       };
+      const unpriced = unmeasured || (priced ? priced.unpricedCount > 0 : est.status === "unpriced_model");
+      const unpricedModels = priced
+        ? priced.entries.filter((_, i) => priced.entryCosts[i] === null).map((e) => e.model)
+        : [model];
+      const turnUnpricedTokens = priced ? priced.unpricedTokens : inputTokens + outputTokens;
+      ROW_COST.set(row, {
+        // A partly-priced multi-model turn keeps its priced portion (cost_usd itself is null).
+        priced: priced ? priced.pricedPortion : estCostUsd ?? 0,
+        unpricedTurns: unpriced ? 1 : 0,
+        unpricedTokens: unpriced ? turnUnpricedTokens : 0,
+        unpricedTaskIds: unpriced ? [evt.taskId] : [],
+        unpricedModels: unpriced ? unpricedModels : [],
+        bases: est.basis ? [est.basis] : [],
+      });
       rows.push(row);
       lastResponseRow = row;
     } else if (evt.type === "TOOL_RESULT") {
-      const payload = (evt.payload ? JSON.parse(evt.payload) : {}) as {
-        tool_call_est_result_tokens?: number;
-      };
-      pendingToolTokens += payload.tool_call_est_result_tokens ?? 0;
+      pendingToolTokens += evt.toolResultTokens ?? 0;
     }
   }
   flush();
-
-  const since = input?.since;
-  const filtered = since ? rows.filter((r) => r.created_at >= since) : rows;
-  filtered.sort(compareCreatedAtDesc);
-
-  const limit = input?.limit ?? 50;
-  return filtered.slice(0, limit);
+  return rows;
 }
 
 /**
@@ -641,17 +1050,18 @@ function turnGrainRows(db: Database, input: TaskUsageInput): UsageRow[] {
  */
 export function usageQueryByGrain(db: Database, input: TaskUsageInput): UsageGrainResponse {
   const grain: UsageGrain = input?.grain ?? "task";
+  const source = memoPriceSource(db);
   let rows: UsageRow[];
   switch (grain) {
     case "turn":
-      rows = turnGrainRows(db, input);
+      rows = turnGrainRows(db, input, source);
       break;
     case "session":
-      rows = sessionGrainRows(db, input);
+      rows = sessionGrainRows(db, input, source);
       break;
     default:
-      rows = taskGrainRows(db, input);
+      rows = taskGrainRows(db, input, source);
   }
 
-  return { grain, rows, summary: summariseGrainRows(rows) };
+  return { grain, rows, summary: summariseGrainRows(rows, priceAgeHours(db)) };
 }

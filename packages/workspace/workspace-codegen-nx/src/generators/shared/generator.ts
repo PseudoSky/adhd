@@ -124,10 +124,14 @@ export async function scaffoldGenerator(tree: Tree, schema: ScaffoldGeneratorSch
   // copy-readme plugin would target the wrong (pre-migration) directory.
   patchInSourceDist(tree, projectRoot);
   patchViteConfig(tree, projectRoot, platform);
+  if (type !== 'entrypoint') patchPackageJsonCommonJs(tree, projectRoot);
   patchReleasePublish(tree, projectRoot);
   ensureReadme(tree, projectRoot, projectName);
   patchEslintrc(tree, projectRoot);
   patchTsconfigLib(tree, projectRoot);
+  patchTsconfigSpec(tree, projectRoot);
+  relocateScaffoldSpec(tree, projectRoot);
+  patchTypecheckSpec(tree, projectRoot, projectName);
   // DEBT-WORKSPACE-VITE-PATHS-001: deliberately NOT declaring the
   // vite-paths package (workspace-base-vite-paths) as a package.json
   // dependency here. It is consumed by a RELATIVE import into
@@ -174,10 +178,23 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
   let content = tree.read(vitePath, 'utf-8');
   if (!content) return;
 
+  // Test layout standard: the unit lane is `test/unit/**/*.spec.ts(x)`, defined
+  // once in tools/vite-plugins/e2e-globs.mjs (`UNIT_FILE_INCLUDES`).
+  if (!content.includes('UNIT_FILE_INCLUDES')) {
+    content = content.replace(/include:\s*\[[^\]]*\]/, 'include: UNIT_FILE_INCLUDES');
+    content = `import { UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';\n${content}`;
+  }
+
   // Add emptyOutDir: true
   if (!content.includes('emptyOutDir')) {
     content = content.replace(/(\s*outDir:\s*['"][^'"]+['"],)/, '$1\n    emptyOutDir: true,');
   }
+
+  // ADR-0003 D2: `@adhd/*` publishes CommonJS-only. The `@nx/vite` library
+  // template emits `formats: ['es' as const]` (vite/dist/src/utils/generator-utils.js,
+  // the `lib: { ... formats }` block); rewrite it so a fresh package never
+  // builds the ESM half the ADR removed.
+  content = content.replace(/formats:\s*\[\s*(['"])es\1(?:\s+as const)?\s*\]/, "formats: ['cjs']");
 
   // Add copy-readme plugin
   if (!content.includes('copy-readme')) {
@@ -367,6 +384,34 @@ function patchViteConfig(tree: Tree, dir: string, platform: 'node' | 'browser' |
   tree.write(vitePath, content);
 }
 
+/**
+ * ADR-0003 D1: every published `@adhd/*` package declares exactly
+ * `"main": "./dist/index.js"`, `"type"` unset, no `"module"`, no `"exports"`.
+ *
+ * Injection site (read from the installed @nx/js 23.2.1, not assumed):
+ * `libraryGenerator` writes `...determineEntryFields(options)` into the
+ * scaffolded package.json (`@nx/js/dist/src/generators/library/library.js`,
+ * the `updateJson`/`writeJson` spread, and `determineEntryFields`' `case 'vite'`
+ * non-TS-solution branch), which for `bundler: 'vite'` is
+ * `{ type: 'module', main: './index.js', types: './index.d.ts' }`. The template
+ * does NOT inject `exports` or `module` on this path (`exports` appears only in
+ * its `bundler: 'none'` TS-solution branch, and `module` only in `rollup`);
+ * they are removed here defensively so the contract holds if Nx changes that.
+ * The generated `type: 'module'` is the one that matters: left in place it makes
+ * the CJS `dist/index.js` load as ESM and throw.
+ */
+function patchPackageJsonCommonJs(tree: Tree, dir: string) {
+  const pkgPath = joinPathFragments(dir, 'package.json');
+  if (!tree.exists(pkgPath)) return;
+  const pkg = readJson(tree, pkgPath);
+  delete pkg.type;
+  delete pkg.module;
+  delete pkg.exports;
+  pkg.main = './dist/index.js';
+  pkg.types = './dist/index.d.ts';
+  writeJson(tree, pkgPath, pkg);
+}
+
 function patchReleasePublish(tree: Tree, dir: string) {
   const projectPath = joinPathFragments(dir, 'project.json');
   if (!tree.exists(projectPath)) return;
@@ -473,10 +518,120 @@ function patchTsconfigLib(tree: Tree, dir: string) {
   const tsconfigLibPath = joinPathFragments(dir, 'tsconfig.lib.json');
   if (!tree.exists(tsconfigLibPath)) return;
   const tsconfigLib = readJson(tree, tsconfigLibPath);
-  if (tsconfigLib.exclude && !tsconfigLib.exclude.includes('src/test/**')) {
-    tsconfigLib.exclude.push('src/test/**');
+  if (tsconfigLib.exclude && !tsconfigLib.exclude.includes('test/**')) {
+    tsconfigLib.exclude.push('test/**');
     writeJson(tree, tsconfigLibPath, tsconfigLib);
   }
+}
+
+/**
+ * Test layout standard (docs/standards/testing.md, "Test file layout"): tests
+ * live outside `src/`, one directory per lane — `test/unit/**\/*.spec.ts(x)`
+ * and `test/e2e/**\/*.e2e.ts` — mirroring `src/`. The `@nx/js` library
+ * generator emits `src/lib/<name>.spec.ts`; move it to `test/unit/lib/` and
+ * re-point its relative import at the source file so the scaffold conforms to
+ * `check-test-layout.mjs` from the first commit.
+ */
+function relocateScaffoldSpec(tree: Tree, dir: string) {
+  const libDir = joinPathFragments(dir, 'src', 'lib');
+  if (!tree.exists(libDir)) return;
+  for (const file of tree.children(libDir)) {
+    if (!file.endsWith('.spec.ts')) continue;
+    const from = joinPathFragments(libDir, file);
+    const to = joinPathFragments(dir, 'test', 'unit', 'lib', file);
+    const body = (tree.read(from, 'utf-8') ?? '').replace(
+      /from '\.\/([^']+)'/g,
+      "from '../../../src/lib/$1'"
+    );
+    tree.write(to, body);
+    tree.delete(from);
+  }
+}
+
+/**
+ * a4c837a2: make the scaffolded spec corpus compile CLEAN under the new
+ * `typecheck-spec` gate, so the baseline it ships with can honestly be empty.
+ * Measured on a real scaffold, `tsconfig.spec.json` (which includes
+ * `vite.config.mts`) carried 5 errors out of the box: 2x TS1343 (the Nx vite
+ * template's `import.meta.dirname` under the inherited `module: commonjs`) and
+ * 3x TS7016 (the patched-in `tools/vite-plugins/*.mjs` imports have no
+ * declaration files). The spec corpus is ESM run by vitest/vite, so
+ * `module: esnext` + `moduleResolution: bundler` is the correct setting, and
+ * `allowJs` lets the `.mjs` plugin imports resolve and type from their source.
+ * Scoped to tsconfig.spec.json only; the library build config is untouched.
+ */
+function patchTsconfigSpec(tree: Tree, dir: string) {
+  const specPath = joinPathFragments(dir, 'tsconfig.spec.json');
+  if (!tree.exists(specPath)) return;
+  const spec = readJson(tree, specPath);
+  spec.compilerOptions = {
+    ...(spec.compilerOptions ?? {}),
+    module: 'esnext',
+    moduleResolution: 'bundler',
+    allowJs: true,
+  };
+  spec.include = [
+    'vite.config.ts',
+    'vite.config.mts',
+    'vitest.config.ts',
+    'test/**/*.ts',
+    'test/**/*.tsx',
+    'src/**/*.d.ts',
+  ];
+  writeJson(tree, specPath, spec);
+}
+
+/** Workspace-relative home of every typecheck-spec ratchet baseline. */
+const TYPECHECK_SPEC_DIR = 'tools/nx-plugins/build/executors/typecheck-spec';
+
+/**
+ * Wire the spec-corpus compile gate (a4c837a2). `@nx/js:library` emits
+ * `tsconfig.spec.json`, but `nx.json`'s `production` namedInput excludes it and
+ * no inferred target compiles it, so a fresh package fails release GATE 0 /
+ * lane-reachability rule 6 ("tsconfig.spec.json with no compiling target").
+ * Emits, mirroring packages/agent/agent-core-native-tooling/project.json:
+ *   - a cached `typecheck-spec` target running the ratchet over the package's
+ *     tsconfig.spec.json against its own baseline,
+ *   - `typecheck-spec` in `test.dependsOn` (the partial override relists the
+ *     workspace `targetDefaults.test.dependsOn` of lint + ^build, because a
+ *     project-level `dependsOn` replaces the default wholesale),
+ *   - an EMPTY baseline (`total: 0`) in the Tree. Fresh code carries no
+ *     pre-existing spec errors to baseline, and ratchet.mjs exits 2 on a
+ *     missing baseline, so the file must exist; empty is the strictest correct
+ *     value (any spec type error is an increase and fails).
+ * No-op when the package has no tsconfig.spec.json (entrypoints are scaffolded
+ * without a spec tsconfig, so rule 6 does not apply to them).
+ */
+function patchTypecheckSpec(tree: Tree, dir: string, projectName: string) {
+  const specTsconfig = joinPathFragments(dir, 'tsconfig.spec.json');
+  const projectPath = joinPathFragments(dir, 'project.json');
+  if (!tree.exists(specTsconfig) || !tree.exists(projectPath)) return;
+
+  const baselinePath = joinPathFragments(TYPECHECK_SPEC_DIR, `${projectName}.baseline.json`);
+  const projectJson = readJson(tree, projectPath);
+  projectJson.targets = projectJson.targets ?? {};
+  projectJson.targets['typecheck-spec'] = {
+    '//': `Type-checks the SPEC corpus (${specTsconfig}). Closes lane-reachability rule 6: a tsconfig.spec.json with no compiling target lets the spec corpus carry type errors no gate can see (nx.json production namedInput excludes it). The ratchet fails on any per-file increase over ${baselinePath} or on include narrowing. Wired into test.dependsOn so nx affected -t test runs it.`,
+    executor: 'nx:run-commands',
+    cache: true,
+    inputs: ['default', { externalDependencies: ['typescript'] }],
+    options: {
+      cwd: '.',
+      command: `node ${TYPECHECK_SPEC_DIR}/ratchet.mjs --tsconfig ${specTsconfig} --baseline ${baselinePath}`,
+    },
+  };
+  const test = projectJson.targets.test ?? {};
+  const dependsOn: unknown[] = Array.isArray(test.dependsOn) ? test.dependsOn : ['lint', '^build'];
+  if (!dependsOn.includes('typecheck-spec')) dependsOn.push('typecheck-spec');
+  test.dependsOn = dependsOn;
+  projectJson.targets.test = test;
+  writeJson(tree, projectPath, projectJson);
+
+  writeJson(tree, baselinePath, {
+    '//': `typecheck-spec ratchet baseline for ${specTsconfig}. Per-file error counts; the gate fails on any INCREASE (or a new file with errors). Empty because the package was scaffolded clean; this number may only go DOWN. Regenerate with ratchet.mjs --write-baseline.`,
+    total: 0,
+    files: {},
+  });
 }
 
 export default scaffoldGenerator;

@@ -4,7 +4,7 @@
  * project-marker-found ⇒ `project`) — SPEC.md §3 requirement #3/#4: one shared
  * graph spanning every repo on the machine, by default.
  */
-import { join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { Environment } from '@adhd/environment';
 import type {
   EnvironmentOptions,
@@ -255,6 +255,66 @@ export function buildBacklogEnv(
  */
 export function resolveBacklogDbPath(env: Environment<BacklogConfig>): string {
   return env.config.db.path ?? env.files.db;
+}
+
+/**
+ * 8c5a3ba5 (G1): a non-production namespace (`sandbox`, `test`) must never
+ * alias another store through `ADHD_BACKLOG_DATABASE_PATH`. `resolveBacklogDbPath`
+ * gives the env override precedence over the namespace's own `files.db`, so a
+ * `--namespace sandbox` run with the production file exported printed an
+ * isolated-looking root while every read and write landed in production.
+ *
+ * Returns the offending override when the namespace is not `production`, an
+ * override is set, and that override does not resolve inside the namespace's
+ * own data directory. Returns `undefined` for production (governed by
+ * `isLiveProductionStore`), when no override is set, for the `:memory:`
+ * sentinel (which cannot alias a file store), and for any override that stays
+ * inside the namespace's data directory. The CLI turns a returned value into an
+ * `invalid_argument` refusal before any store is opened.
+ */
+export function nonProductionDbOverrideEscape(
+  env: Environment<BacklogConfig>
+): string | undefined {
+  if (env.namespace === 'production') return undefined;
+  const override = env.config.db.path;
+  if (override === undefined || override === ':memory:') return undefined;
+  const dataDir = resolve(dirname(env.files.db));
+  const target = resolve(override);
+  if (target === dataDir || target.startsWith(dataDir + sep)) return undefined;
+  return override;
+}
+
+/**
+ * (S02 AC14) Whether an invocation resolves the LIVE machine-wide production
+ * store — the store of record the production-write gate protects.
+ *
+ * Deliberately a CONJUNCTION of the exact signals that distinguish an isolated
+ * run, never a path string match (a path is machine-specific and cannot be
+ * asserted portably):
+ *
+ *  - namespace must be `production` (the first-declared default);
+ *  - no explicit `adhdRoot` (the `--namespace sandbox`/test-isolation knob);
+ *  - no ambient `ADHD_ROOT` (a caller's own redirect);
+ *  - no `db.path` override (`ADHD_BACKLOG_DATABASE_PATH`, a direct store redirect);
+ *  - scope must be `global` — the default scope production uses. Every isolated
+ *    spawned suite pins `ADHD_BACKLOG_SCOPE=project`, so this alone classifies
+ *    every test/lane spawn as NON-production even when it omits `adhdRoot`.
+ *
+ * Any one signal being absent from production makes this `false`, so the gate
+ * can never fail open into a domain-write outage.
+ */
+export function isLiveProductionStore(args: {
+  namespace?: string;
+  scope?: Scope;
+  adhdRoot?: string;
+  /** `resolveBacklogDbPath(env)`'s effective value; a set `db.path` means a redirect. */
+  dbPathOverride?: string | undefined;
+}): boolean {
+  if ((args.namespace ?? 'production') !== 'production') return false;
+  if (args.adhdRoot !== undefined) return false;
+  if (process.env['ADHD_ROOT'] !== undefined) return false;
+  if (args.dbPathOverride !== undefined) return false;
+  return resolveBacklogScope(args.scope) === 'global';
 }
 
 /**

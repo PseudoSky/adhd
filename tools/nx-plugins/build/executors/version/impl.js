@@ -34,7 +34,7 @@
  * only the mechanism moved from "fetch + per-file diff every run" to
  * "cache-hash compare, backfill only on a miss".
  *
- * dependsOn ["build", "assets", "^version"]: needs the built + doc-complete
+ * dependsOn ["build", "assets", <runtime-dep version tasks>]: needs the built + doc-complete
  * dist to hash (`build`+`assets`), and needs every internal @adhd/*
  * dependency to have ALREADY settled its own version first (`^version` —
  * topological). Runs per-project (each writes only its own package.json —
@@ -60,7 +60,7 @@
  * running the FULL `@nx/dependency-checks` ESLint rule (missing/obsolete/
  * external-version-mismatch, not just internal-range drift) a SECOND time
  * for the same project, every single `version` run. That was provably
- * redundant: `version`'s own `dependsOn:["build","assets","^version"]`
+ * redundant: `version`'s own `dependsOn:["build","assets",<runtime-dep version tasks>]`
  * (tools/nx-plugins/build/plugin.js) means `build` — whose own
  * `dependsOn:["^build","lint"]`, whose own `dependsOn:["sync-deps"]`
  * (nx.json targetDefaults) — has ALREADY run the real `sync-deps` for this
@@ -346,6 +346,27 @@ async function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
 }
 
 /**
+ * npm package name -> Nx project configuration, from each workspace project's own
+ * `package.json#name`. Memoized per Nx context object.
+ * @param {object} context Nx executor context
+ * @returns {Map<string, object>}
+ */
+const _nameIndexCache = new WeakMap();
+function packageNameToProject(context) {
+  let index = _nameIndexCache.get(context);
+  if (index) return index;
+  index = new Map();
+  for (const proj of Object.values(context.projectsConfigurations.projects)) {
+    try {
+      const name = JSON.parse(readFileSync(join(context.root, proj.root, 'package.json'), 'utf8')).name;
+      if (name && !index.has(name)) index.set(name, proj);
+    } catch { /* project without a readable package.json is not an npm package */ }
+  }
+  _nameIndexCache.set(context, index);
+  return index;
+}
+
+/**
  * STALE-GRAPH FIX (correctness — see the `dependsOn: [..., "^version"]` note
  * above): the `deps` plugin's `sync-deps`/`sync-deps-check` executors
  * delegate to the REAL `@nx/dependency-checks` ESLint rule, which resolves
@@ -361,7 +382,8 @@ async function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
  *
  * The filesystem, unlike the in-memory graph snapshot, is always current by
  * the time this runs (that's exactly what `^version` guarantees). This
- * function re-reconciles every declared internal `@adhd/*` range directly
+ * function re-reconciles every declared internal `@adhd/*` RUNTIME range
+ * (dependencies / peerDependencies / optionalDependencies) directly
  * against each dependency's ON-DISK `package.json`, bypassing the cached
  * graph entirely. Per DEBT-BUILD-VERSION-SYNCDEPS-REDUNDANT-001 (b), this is
  * now the ONLY internal-range reconciliation `version` performs — the
@@ -414,9 +436,15 @@ function reconcileInternalRangesFromDisk(context, dryRun) {
   // map is now keyed `"<field>::<depName>"`, and the replace is applied only
   // within THIS field's own `{ ... }` block of the raw text — never spilling
   // into a sibling field that happens to share a dependency name.
+  // `devDependencies` is deliberately NOT reconciled (dbdcb2cb). The `version` task's
+  // topological ordering (plugin.js `onDeps("version")`) waits only for RUNTIME dependencies'
+  // `version` tasks, so a devDependency's on-disk version is not yet settled when this runs:
+  // reading it would pin a stale range, and rewriting it churns the working tree for a field no
+  // consumer installs (generate-manifest strips it from the published manifest) and no gate
+  // checks (`sync-deps-check` passes with a stale dev range — measured). Dev-edge ranges are
+  // repaired by the explicit `nx run <project>:sync-deps` / `nx affected -t sync-deps` pass.
   const depFields = [
     'dependencies',
-    'devDependencies',
     'peerDependencies',
     'optionalDependencies',
   ];
@@ -426,9 +454,9 @@ function reconcileInternalRangesFromDisk(context, dryRun) {
     if (!deps) continue;
     for (const [depName, currentRange] of Object.entries(deps)) {
       if (!depName.startsWith('@adhd/')) continue;
-      const depProjectName = depName.slice('@adhd/'.length);
-      const depProject =
-        context.projectsConfigurations.projects[depProjectName];
+      // npm name -> Nx project via each project's package.json `name` (NOT by stripping
+      // the scope: `@adhd/environment` is the project `environment-core-node`).
+      const depProject = packageNameToProject(context).get(depName);
       if (!depProject) continue; // not a workspace project — leave whatever's there alone
       const depPkgPath = join(context.root, depProject.root, 'package.json');
       let depVersion;
@@ -758,9 +786,28 @@ async function runVersion(options, context, rec) {
     console.error(`version: FAILED to rewrite version field in ${srcPkgPath}.`);
     return { success: false };
   }
+  // ATOMIC bump + changelog (PUB-AC4): the version write and the changelog
+  // entry are one logical step. If the changelog step fails after package.json
+  // was already bumped, the next run would see `source > published` ("release
+  // pending, no bump") and NEVER regenerate the missing entry — a half-applied
+  // release. So on failure restore package.json (and the changelog, if it
+  // existed) to their pre-run bytes, making the failed run a no-op.
+  const changelogPath = join(pkgRoot, 'CHANGELOG.md');
+  const changelogBefore = existsSync(changelogPath)
+    ? readFileSync(changelogPath, 'utf8')
+    : null;
   writeFileSync(srcPkgPath, replaced);
-  if (!(await writeChangelogEntry(context, projectRoot, next, false, rec)))
+  if (!(await writeChangelogEntry(context, projectRoot, next, false, rec))) {
+    writeFileSync(srcPkgPath, raw);
+    // A changelog that did not exist before is left as nx wrote it (a
+    // first-release file can only be removed by an fs removal this task does
+    // not perform); one that did exist is restored byte-for-byte.
+    if (changelogBefore !== null) writeFileSync(changelogPath, changelogBefore);
+    console.error(
+      `version: rolled back the ${version} -> ${next} bump of ${name} (changelog step failed) — the tree is as it was before this run; fix the error above and re-run.`
+    );
     return { success: false };
+  }
   // Own bump is applied; now reconcile dependency ranges against the
   // (topologically) already-settled versions of internal deps. Order is
   // safe either way — the fix only touches dependency-range fields, never

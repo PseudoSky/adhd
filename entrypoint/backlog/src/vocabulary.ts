@@ -49,6 +49,7 @@
 export const BACKLOG_VERBS: readonly string[] = [
   'get',
   'query',
+  'timeline',
   'priority-matrix',
   'part-of-rollup',
   'open-curve',
@@ -58,6 +59,7 @@ export const BACKLOG_VERBS: readonly string[] = [
   'update',
   'add-citation',
   'remove-citation',
+  'remove-note',
   'transition',
   'attest',
   'recheck',
@@ -73,6 +75,10 @@ export const BACKLOG_VERBS: readonly string[] = [
   'upsert-location',
   'rm-location',
   'delete',
+  // S02 AC14 (cluster backlog-lifecycle-model 0b0df8f3): the item lifecycle —
+  // `restore` reverses a soft `delete`, `remove` permanently retires.
+  'remove',
+  'restore',
   'embedding-status',
   'merge-project',
   'rm-project',

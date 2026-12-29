@@ -25,10 +25,25 @@ import { fileURLToPath } from 'node:url';
  * normalized (`open` ↔ `OPEN`), never the meaning.
  */
 export const ALL_STATUSES: readonly string[] = [
-  'open', 'in_progress', 'partial', 'outstanding', 'deferred', 'blocked', 'mixed', 'unknown',
-  'fixed', 'resolved', 'done', 'shipped', 'verified', 'removed',
+  'open',
+  'in_progress',
+  'partial',
+  'outstanding',
+  'deferred',
+  'blocked',
+  'mixed',
+  'unknown',
+  'fixed',
+  'resolved',
+  'done',
+  'shipped',
+  'verified',
+  'removed',
   'mitigated',
-  'superseded', 'invalid', 'duplicate', 'wontfix',
+  'superseded',
+  'invalid',
+  'duplicate',
+  'wontfix',
 ] as const;
 
 /**
@@ -39,9 +54,17 @@ export const ALL_STATUSES: readonly string[] = [
  * divergence is a separate, tracked decision and is not changed here.
  */
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
-  'fixed', 'resolved', 'done', 'shipped', 'verified', 'removed',
+  'fixed',
+  'resolved',
+  'done',
+  'shipped',
+  'verified',
+  'removed',
   'mitigated',
-  'superseded', 'invalid', 'duplicate', 'wontfix',
+  'superseded',
+  'invalid',
+  'duplicate',
+  'wontfix',
 ]);
 
 /**
@@ -56,18 +79,34 @@ export function canonicalStatusName(raw: string): string {
 }
 
 /** `src/store/query.ts`'s `PRIORITY_RANK`, verbatim — reused so every pre-existing sort-by-urgency comparator ports unchanged (SPEC.md §8.1). */
-export const PRIORITY_RANK: Readonly<Record<string, number>> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+export const PRIORITY_RANK: Readonly<Record<string, number>> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+};
 
-export const ALL_PRIORITIES: readonly string[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
+export const ALL_PRIORITIES: readonly string[] = [
+  'CRITICAL',
+  'HIGH',
+  'MEDIUM',
+  'LOW',
+] as const;
 
 /** The one project this ETL can verify a real filesystem path for (SPEC.md §8.4/§8.5). */
 export const ADHD_PROJECT_NAME = 'adhd';
 /** Repo root, derived from this file's location (`entrypoint/backlog/tools/etl/` → 4 levels up) so it is correct in any checkout, never a baked machine path. */
-export const ADHD_PROJECT_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+export const ADHD_PROJECT_PATH = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../../..',
+);
 export const ADHD_PROJECT_REPO_URL = 'git@github.com:PseudoSky/adhd.git';
 
 /** SPEC.md §8.4 — both forms collapse onto the single `"adhd"` project row. */
-const ADHD_REPO_ALIASES: ReadonlySet<string> = new Set(['adhd', 'PseudoSky/adhd']);
+const ADHD_REPO_ALIASES: ReadonlySet<string> = new Set([
+  'adhd',
+  'PseudoSky/adhd',
+]);
 
 /** SPEC.md §8.4 repo-key normalization: `adhd`/`PseudoSky/adhd` → one project, `"adhd"`; every other distinct repo string is its own project, 1:1, never merged and never dropped. */
 export function normalizeProjectName(repo: string): string {

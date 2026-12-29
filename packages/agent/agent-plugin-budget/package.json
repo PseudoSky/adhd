@@ -1,6 +1,6 @@
 {
   "name": "@adhd/agent-plugin-budget",
-  "version": "0.2.3",
+  "version": "0.2.11",
   "description": "Budget enforcement plugin for @adhd/agent-mcp — caps token spend, cost, wall-clock time, and model calls per task/session/agent",
   "type": "module",
   "publishConfig": {
@@ -21,10 +21,17 @@
     "CHANGELOG.md"
   ],
   "peerDependencies": {
-    "@adhd/agent-base-types": "^2.3.3"
+    "@adhd/agent-base-types": "^2.3.13"
   },
   "dependencies": {
-    "zod": "*"
+    "@adhd/agent-core-provider": "^2.2.10",
+    "@adhd/agent-store-runtime": "^2.2.12",
+    "drizzle-orm": "0.45.2",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "better-sqlite3": "12.10.0"
   },
   "keywords": [
     "agent",

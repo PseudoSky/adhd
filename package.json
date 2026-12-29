@@ -3,12 +3,13 @@
   "version": "0.5.0",
   "license": "MIT",
   "scripts": {
-    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
+    "prepare": "node -e \"const{execFileSync:x}=require('child_process'),r=require('path').resolve,g=a=>x('git',a,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();try{if(r(g(['rev-parse','--git-dir']))!==r(g(['rev-parse','--git-common-dir'])))process.exit(0);let c='';try{c=g(['config','--local','--get','core.hooksPath'])}catch(e){}if(c!=='.githooks')x('git',['config','core.hooksPath','.githooks'])}catch(e){}\"",
     "watch:test": "vitest watch --changed",
     "watch": "nx run-many --targets=build --configuration=development --all --watch",
     "build": "nx run-many --targets=build --configuration=production --all",
     "release": "node tools/nx-plugins/build/executors/smoke-test/run-release.mjs",
-    "release:dry": "pnpm run build && export RELEASE_RUN_TOKEN=$(uuidgen) && RELEASE_PROJECTS=$(node -e 'const {computeChangedProjectSet}=require(\"./tools/nx-plugins/build/lib/changed-set.js\");process.stdout.write(computeChangedProjectSet({workspaceRoot: process.cwd()}).projectNames.join(\",\"));') && if [ -z \"$RELEASE_PROJECTS\" ]; then echo \"release:dry: no changed projects — nothing to version/publish\"; else ADHD_NX_VERSION_DRY_RUN=1 npx nx run-many -t version --projects=$RELEASE_PROJECTS --dryRun && node tools/nx-plugins/build/executors/range-check/check-release-ranges.mjs && npx nx run-many -t publish --projects=$RELEASE_PROJECTS --dryRun; fi",
+    "release:dry": "node tools/nx-plugins/build/executors/smoke-test/run-release.mjs --dry-run",
+    "release:pending": "node tools/nx-plugins/build/executors/publish/release-pending.mjs",
     "release:commit": "node tools/nx-plugins/build/executors/publish/release-commit.mjs",
     "release:commit:dry": "node tools/nx-plugins/build/executors/publish/release-commit.mjs --dry-run",
     "release:sync-global": "node tools/nx-plugins/build/executors/sync-global/sync-global.mjs",
@@ -24,8 +25,10 @@
     "check:publish-hygiene": "nx run @adhd/source:check-publish-hygiene",
     "logs:agent": "node entrypoint/agent-mcp/dist/src/scripts/agent-mcp-tail.js",
     "check:test-wiring": "node tools/nx-plugins/test/executors/wiring/check-test-wiring.mjs",
+    "check:test-layout": "node tools/nx-plugins/test/executors/wiring/check-test-layout.mjs",
     "check:lane-reachability": "node tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs",
-    "test:build-tools": "node --test tools/nx-plugins/build/plugin.spec.mjs tools/nx-plugins/build/executors/manifest/generate-manifest.spec.mjs tools/nx-plugins/build/executors/version/compare-published.spec.mjs tools/nx-plugins/build/executors/version/impl.spec.mjs tools/nx-plugins/build/executors/publish/impl.spec.mjs tools/nx-plugins/build/executors/publish/manifest-backstop.spec.mjs tools/nx-plugins/build/executors/publish/release-commit.spec.mjs tools/nx-plugins/build/executors/sync-global/sync-global.spec.mjs tools/nx-plugins/build/executors/sync-global/global-roots.spec.mjs tools/nx-plugins/build/bug-026-assets-output-scope.spec.mjs tools/nx-plugins/build/lib/release-manifest.spec.mjs tools/nx-plugins/build/executors/reconcile/reconcile-core.spec.mjs tools/nx-plugins/build/lib/published-state.spec.mjs tools/nx-plugins/build/lib/range-resolvability.spec.mjs tools/nx-plugins/build/lib/changed-set.spec.mjs tools/nx-plugins/build/lib/release-reset.spec.mjs tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.spec.mjs tools/nx-plugins/build/executors/smoke-test/run-release.spec.mjs tools/nx-plugins/build/executors/smoke-test/run-release-env-propagation.spec.mjs tools/nx-plugins/deps/eslint-check.spec.mjs tools/nx-plugins/deps/executors/sync/impl.spec.mjs tools/nx-plugins/deps/executors/check/impl.spec.mjs tools/nx-plugins/lib/file-lock.spec.mjs tools/nx-plugins/lib/metrics.spec.mjs .githooks/detect-mass-deletion.spec.mjs tools/nx-plugins/verify-dist-load/plugin.spec.mjs .githooks/check-no-credentials.spec.mjs tools/nx-plugins/test/executors/wiring/check-lane-reachability.spec.mjs tools/nx-plugins/build/ci-publish-wiring.spec.mjs"
+    "test:build-tools": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/nx-plugins/test/metrics/node-test-reporter.mjs --test-reporter-destination=stdout tools/nx-plugins/build/plugin.spec.mjs tools/nx-plugins/build/executors/manifest/generate-manifest.spec.mjs tools/nx-plugins/build/executors/version/compare-published.spec.mjs tools/nx-plugins/build/executors/version/impl.spec.mjs tools/nx-plugins/build/executors/publish/impl.spec.mjs tools/nx-plugins/build/executors/publish/manifest-backstop.spec.mjs tools/nx-plugins/build/executors/publish/release-commit.spec.mjs tools/nx-plugins/build/executors/sync-global/sync-global.spec.mjs tools/nx-plugins/build/executors/sync-global/global-roots.spec.mjs tools/nx-plugins/build/bug-026-assets-output-scope.spec.mjs tools/nx-plugins/build/lib/release-manifest.spec.mjs tools/nx-plugins/build/lib/release-pending.spec.mjs tools/nx-plugins/build/lib/release-waves.spec.mjs tools/nx-plugins/build/lib/release-plan.spec.mjs tools/nx-plugins/build/lib/internal-deps-published.spec.mjs tools/nx-plugins/build/executors/reconcile/reconcile-core.spec.mjs tools/nx-plugins/build/lib/published-state.spec.mjs tools/nx-plugins/build/lib/range-resolvability.spec.mjs tools/nx-plugins/build/lib/star-externals.spec.mjs tools/nx-plugins/build/lib/changed-set.spec.mjs tools/nx-plugins/build/lib/lockfile-sync.spec.mjs tools/nx-plugins/build/executors/lockfile/lockfile-gate.spec.mjs tools/nx-plugins/build/lib/release-reset.spec.mjs tools/nx-plugins/build/executors/release-reset/release-reset.exit.spec.mjs tools/nx-plugins/build/git-env-regression.spec.mjs tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.spec.mjs tools/nx-plugins/build/executors/smoke-test/run-release.spec.mjs tools/nx-plugins/build/executors/smoke-test/run-release-env-propagation.spec.mjs tools/nx-plugins/build/executors/smoke-test/task-report.spec.mjs tools/nx-plugins/deps/eslint-check.spec.mjs tools/nx-plugins/deps/executors/sync/impl.spec.mjs tools/nx-plugins/lib/file-lock.spec.mjs tools/nx-plugins/lib/metrics.spec.mjs .githooks/detect-mass-deletion.spec.mjs tools/nx-plugins/verify-dist-load/plugin.spec.mjs .githooks/check-no-credentials.spec.mjs .githooks/git-env-leak.spec.mjs tools/nx-plugins/lib/git-env.spec.mjs tools/nx-plugins/test/executors/wiring/check-lane-reachability.spec.mjs tools/nx-plugins/test/executors/wiring/check-test-wiring.spec.mjs tools/nx-plugins/test/executors/wiring/release-dry-clean.spec.mjs tools/nx-plugins/test/executors/wiring/check-test-layout.spec.mjs tools/nx-plugins/test/executors/wiring/check-tier-lane.spec.mjs tools/nx-plugins/test/gates/g1-tests.spec.mjs tools/nx-plugins/assets/bug-nxassets-001-chmod-survives-cache.spec.mjs tools/nx-plugins/build/ci-publish-wiring.spec.mjs tools/nx-plugins/build/test-hashes-dependent-build-outputs.spec.mjs tools/nx-plugins/test/metrics/store.spec.mjs tools/nx-plugins/test/metrics/tiers.spec.mjs tools/nx-plugins/test/metrics/analysis.spec.mjs tools/nx-plugins/test/metrics/reporter.spec.mjs tools/nx-plugins/lib/declared-external-deps.spec.mjs tools/nx-plugins/lint/plugin.spec.mjs tools/nx-plugins/deps/plugin.spec.mjs",
+    "test:build-tools-e2e": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/nx-plugins/test/metrics/node-test-reporter.mjs --test-reporter-destination=stdout .githooks/pre-push.e2e.mjs tools/nx-plugins/test/gates/run-gates.e2e.mjs tools/nx-plugins/test/executors/wiring/check-skip-expiry.e2e.mjs tools/nx-plugins/test/executors/wiring/check-test-headers.e2e.mjs tools/nx-plugins/test/executors/wiring/check-tier-lane.e2e.mjs tools/nx-plugins/test/executors/wiring/entry-guard-symlink.e2e.mjs tools/nx-plugins/test/routing/test-routing.e2e.mjs tools/nx-plugins/build/with-dist-lock-path.e2e.mjs tools/nx-plugins/build/ci-hygiene.e2e.mjs tools/nx-plugins/test/metrics/reporter-api.e2e.mjs tools/nx-plugins/test/metrics/test-report.e2e.mjs tools/nx-plugins/test/metrics/tier-timeout.e2e.mjs tools/nx-plugins/test/metrics/quarantine.e2e.mjs tools/nx-plugins/build/lib/release-pending.e2e.mjs"
   },
   "private": true,
   "dependencies": {
@@ -137,10 +140,12 @@
     "jest-environment-jsdom": "30.0.5",
     "jest-environment-node": "^29.4.1",
     "jest-util": "30.0.5",
+    "jiti": "2.4.2",
     "jsdom": "~22.1.0",
+    "jsonc-eslint-parser": "^2.1.0",
     "module-alias": "^2.2.3",
     "nx": "23.2.1",
-    "prettier": "^2.6.2",
+    "prettier": "~3.6.2",
     "rollup-plugin-copy": "^3.5.0",
     "storybook": "^7.5.3",
     "supertest": "^7.2.2",
@@ -156,22 +161,16 @@
   },
   "pnpm": {
     "overrides": {
-      "estree-walker": "2.0.2"
+      "estree-walker": "2.0.2",
+      "@adhd/sox-store-adapter": "^0.13.3",
+      "@tursodatabase/database": "0.8.2",
+      "@nx/devkit@18.3.4>nx": "18.3.4",
+      "sonic-boom@^4": "5.0.2"
     },
     "packageExtensions": {
       "@nxlv/python@22.2.2": {
         "peerDependencies": {
           "@nx/devkit": "23.1.0"
-        }
-      },
-      "@adhd/agent-generator-plugin@0.1.1": {
-        "dependencies": {
-          "@nx/devkit": "18.3.4"
-        }
-      },
-      "@adhd/apigen-generator-nx@0.1.0": {
-        "dependencies": {
-          "@nx/devkit": "18.3.4"
         }
       }
     }

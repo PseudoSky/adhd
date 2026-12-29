@@ -102,6 +102,35 @@ this package's entry from the dist it **just packed locally** (offline,
 immune to npm's own read-after-write propagation lag. See
 [`executors/publish/impl.js`](executors/publish/impl.js).
 
+### `pnpm-lock.yaml` is relocked by `release:commit` and gated everywhere
+
+`pnpm release` bumps package versions and dependents' ranges but never touches
+`pnpm-lock.yaml`, so the release commit used to leave
+`pnpm install --frozen-lockfile` failing with `ERR_PNPM_OUTDATED_LOCKFILE`
+(backlog e98bb455; `7b85fa37` was repaired by `88b49bf3`). Two pieces close it,
+both in [`lib/lockfile-sync.js`](lib/lockfile-sync.js):
+
+- **`pnpm release:commit` relocks.** When any `package.json` is dirty it first
+  runs the non-mutating probe `corepack pnpm install --frozen-lockfile
+  --lockfile-only`; on drift it runs `corepack pnpm install --lockfile-only
+  --no-frozen-lockfile --prefer-offline` (offline-safe: workspace packages are
+  re-linked from disk, the registry is only consulted for a genuinely new
+  spec), re-probes, and then stages `pnpm-lock.yaml` in the explicit pathspec
+  with the bumps. A failed relock aborts with a non-zero exit and commits
+  nothing. `pnpm release:commit:dry` runs only the probe and lists
+  `pnpm-lock.yaml` among the files it *would* stage; it never writes.
+- **A gate fails on a stale lockfile** (backlog 4f26493e).
+  `nx run @adhd/source:check-lockfile-fresh`
+  ([`executors/lockfile/check-lockfile-fresh.mjs`](executors/lockfile/check-lockfile-fresh.mjs))
+  runs the same probe (~0.4s, writes nothing) and exits 1 naming the offending
+  `package.json` and each drifted specifier (`@adhd/x: lockfile "^1.0.0" vs
+  package.json "^1.0.1"`). It runs unconditionally in `.githooks/pre-push` and
+  in both CI workflows (`ci.yml`, `pull-request.yml`) before the lanes;
+  `lockfile-gate-teeth` (CI `main` job) proves with real pnpm that a drifted
+  range turns it red and that regeneration turns it green.
+
+Repair by hand: `corepack pnpm install --lockfile-only --no-frozen-lockfile`.
+
 ### `published-state.json` is committed
 
 Like a lockfile, this file is source-controlled — it's the durable,
@@ -112,19 +141,19 @@ next contributor/CI run without anyone paying the backfill cost again.
 
 ## `version` — topological dependent-range sync (BUILD-TOOLING-VERSION-SYNC-DEPS-001)
 
-`nx run <project>:version` (executor `@adhd/nx-build:version`, `dependsOn: ["build", "assets", "^version"]`, **not cached**):
+`nx run <project>:version` (executor `@adhd/nx-build:version`, `dependsOn: ["build", "assets", <each runtime dependency>:version]`, **not cached**):
 
 1. **Decides its own bump** — see [`executors/version/impl.js`](executors/version/impl.js) header: now cache-driven (`published-state.json` above) instead of a live tarball fetch, but the DECISION is provably identical (see `compare-published.spec.mjs`'s normalizedHash-equivalence suite). Registry-driven, no git tags.
-2. **`^version` (new):** runs a package's internal `@adhd/*` dependencies' `version` tasks FIRST (Nx topological ordering), so by the time a package's own `version` runs, every dependency it declares has already settled its version for this run.
-3. **Reconciles its own declared internal ranges (every run, regardless of step 1's outcome):** after the bump decision, `version` reconciles THIS package's declared internal `@adhd/*` dependency ranges to the workspace's now-settled versions by reading every declared internal dependency's `package.json` **directly off disk** (`reconcileInternalRangesFromDisk` in `impl.js`). It writes **only this project's own** `package.json`, never a sibling's. **DEBT-BUILD-VERSION-SYNCDEPS-REDUNDANT-001 (b):** this step used to ALSO call `tools/nx-plugins/deps/executors/sync/impl.js` (fix) / `.../check/impl.js` (read-only, `--dryRun`) in-process first — running the full `@nx/dependency-checks` ESLint rule a SECOND time for the same project on every `version` run. That call has been removed: `version`'s own `dependsOn: ["build", "assets", "^version"]` already guarantees `build` → `lint` → `sync-deps` (`nx.json` targetDefaults) ran the real `sync-deps` for this exact project earlier in the same task-graph invocation, so nothing was left for `version` itself to re-check there — only the on-disk reconciliation (correcting for the ESLint rule's project graph going mid-run-stale, see below) is genuinely `version`-specific.
+2. **Runtime-dependency `version` ordering:** not a task-graph edge. `run-release.mjs` runs `version` in topological waves over the pending set (`lib/release-waves.js`), so by the time a package's own `version` runs, every pending dependency it declares has already settled its version on disk for this run. A dependency that is not pending is already published at the version its range resolves to.
+3. **Reconciles its own declared internal ranges (every run, regardless of step 1's outcome):** after the bump decision, `version` reconciles THIS package's declared internal `@adhd/*` dependency ranges (`dependencies`/`peerDependencies`/`optionalDependencies`; `devDependencies` are left to `sync-deps` because no `version` task is ordered before this one for a dev edge) to the workspace's now-settled versions by reading every declared internal dependency's `package.json` **directly off disk** (`reconcileInternalRangesFromDisk` in `impl.js`). It writes **only this project's own** `package.json`, never a sibling's. **DEBT-BUILD-VERSION-SYNCDEPS-REDUNDANT-001 (b):** this step used to ALSO call `tools/nx-plugins/deps/executors/sync/impl.js` (fix) / `.../check/impl.js` (read-only, `--dryRun`) in-process first — running the full `@nx/dependency-checks` ESLint rule a SECOND time for the same project on every `version` run. That call has been removed: `version`'s own `dependsOn: ["build", "assets", <runtime dep version tasks>]` already guarantees `build` → `lint` → `sync-deps` (`nx.json` targetDefaults) ran the real `sync-deps` for this exact project earlier in the same task-graph invocation, so nothing was left for `version` itself to re-check there — only the on-disk reconciliation (correcting for the ESLint rule's project graph going mid-run-stale, see below) is genuinely `version`-specific.
 
-**Why this doesn't cascade a bump through the graph:** `compare-published.js`'s `normalizeManifest` (used by step 1's diff) already strips `version` and every internal `@adhd/*` dependency range from BOTH sides before comparing (see `compare-published.spec.mjs`, `"only an internal @adhd/* dep RANGE differs -> NOT changed"`). So step 3's range-only edit is invisible to the *next* run's change-detector: a package's own version bumps only when ITS code/external deps/metadata actually changed, never merely because a dependency's version moved (a caret range already absorbs that at install time, and `dist-manifest` resolves published ranges from a live snapshot independent of source-side sync order — see the publish-from-dist section below). This also means `^version` never needs a *cascade* re-bump of dependents: it keeps SOURCE ranges consistent, nothing more.
+**Why this doesn't cascade a bump through the graph:** `compare-published.js`'s `normalizeManifest` (used by step 1's diff) already strips `version` and every internal `@adhd/*` dependency range from BOTH sides before comparing (see `compare-published.spec.mjs`, `"only an internal @adhd/* dep RANGE differs -> NOT changed"`). So step 3's range-only edit is invisible to the *next* run's change-detector: a package's own version bumps only when ITS code/external deps/metadata actually changed, never merely because a dependency's version moved (a caret range already absorbs that at install time, and `dist-manifest` resolves published ranges from a live snapshot independent of source-side sync order — see the publish-from-dist section below). This also means the runtime-dependency ordering never needs a *cascade* re-bump of dependents: it keeps SOURCE ranges consistent, nothing more.
 
-**What this replaces:** previously, after a batch of version bumps, dependents' declared internal ranges could drift out of sync with the actual bumped versions until someone ran `sync-deps` manually. `^version`'s topological ordering plus this reconciliation step makes that self-healing as part of `version` itself.
+**What this replaces:** previously, after a batch of version bumps, dependents' declared internal ranges could drift out of sync with the actual bumped versions until someone ran `sync-deps` manually. The runtime-dependency topological ordering plus this reconciliation step makes that self-healing as part of `version` itself.
 
 Tests: `tools/nx-plugins/build/executors/version/impl.spec.mjs` (the orchestration/composition — cache hit/miss, backfill, reuse, dry-run routing, bump/sync independence, failure propagation), `compare-published.spec.mjs` (the pure change-detector + `normalizedHash` equivalence proof), `executors/reconcile/reconcile-core.spec.mjs` (the integrity-gated backfill core), `executors/publish/impl.spec.mjs` (existence-check + write-through + concurrency), and `lib/published-state.spec.mjs` (the cache's concurrency-safe I/O). Run: `pnpm test:build-tools`.
 
-> ⚠️ **`--dryRun` alone does not cover `^version`'s dependency tasks** — see the schema
+> ⚠️ **`--dryRun` alone does not cover the runtime-dependency `version` tasks** — see the schema
 > description on `dryRun` in [`executors/version/schema.json`](executors/version/schema.json)
 > and `PUBLISHING.md`'s "Scoped/single-project `--dryRun`…" callout. Set
 > `ADHD_NX_VERSION_DRY_RUN=1` too whenever you're not running the full, unscoped
@@ -153,4 +182,8 @@ Pure transform tests: `pnpm test:build-tools`.
 
 ## Target chain summary
 
-`build → assets → { version (^version topological) | reconcile | dist-manifest → verify-dist-load → publish-hygiene → publish }` (wired in `plugin.js`). `version` and `reconcile` both read/populate the same `published-state.json` cache; `publish`'s existence-check reads it too, and its write-through keeps it current after every real publish. `reconcile` and `publish`'s write-through are the ONLY tasks that ever pull a tarball from npm — and `reconcile` only for a package whose local dist has actually diverged (integrity gate). `nx-release-publish` is Nx's own native task name, used only by the retired `nx release publish` command — this repo's real pipeline never invokes it (see `PUBLISHING.md`).
+`build → assets → { version (runtime-dep topological) | reconcile | dist-manifest → verify-dist-load → publish-hygiene → publish }` (wired in `plugin.js`). `version` and `reconcile` both read/populate the same `published-state.json` cache; `publish`'s existence-check reads it too, and its write-through keeps it current after every real publish. `reconcile` and `publish`'s write-through are the ONLY tasks that ever pull a tarball from npm — and `reconcile` only for a package whose local dist has actually diverged (integrity gate). `nx-release-publish` is Nx's own native task name, used only by the retired `nx release publish` command — this repo's real pipeline never invokes it (see `PUBLISHING.md`).
+
+### verify-dist-load environment
+
+The load probe runs the built entry in a child process with repo-dev configuration scrubbed from its environment (`REPO_DEV_ENV_PATTERNS` in `verify-dist-load.mjs`, currently `^ADHD_`), because `nx` exports the developer's repo-root `.env` into every task and a real consumer has none of it. `PATH`, `HOME` and every other variable are kept. Extend the pattern list, not the probe.

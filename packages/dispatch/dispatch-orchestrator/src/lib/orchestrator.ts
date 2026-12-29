@@ -1,7 +1,9 @@
 /**
  * orchestrator.ts — the MINIMAL dispatch loop for @adhd/dispatch-orchestrator.
  *
- * One scheduling cycle (`orchestrateCycle`): load dag.json -> optimizer.snapshot()
+ * One scheduling cycle (`orchestrateCycle`): load dag.json -> RECONCILE any
+ * HITL-suspended milestone whose task has since reached a terminal status
+ * (03145a46 follow-up, 48b14ec1) -> optimizer.snapshot()
  * -> optimizer.optimize() -> for each DispatchUnit: resolve provider/max_tokens ->
  * runner.ensureAgent -> runner.fire -> poll until terminal (bounded deadline) ->
  * run every packed milestone's guard (shell exec) -> append ONE dispatch_log entry
@@ -49,7 +51,7 @@ import type {
   OperationStatus,
   Turn,
 } from '@adhd/dispatch-base-spec';
-import type { IDagClient } from '@adhd/dispatch-core-client';
+import { mergeDagChanges, type IDagClient } from '@adhd/dispatch-core-client';
 
 import type {
   DispatchTaskStatus,
@@ -57,6 +59,8 @@ import type {
   IDispatchAgentRunner,
   RealUsageTurn,
 } from './agent-runner.js';
+import { AgentMcpToolError } from './agent-runner.js';
+import { LivenessMonitor, type LivenessConfig } from './liveness.js';
 
 // ---------------------------------------------------------------------------
 // ── DETERMINISM SEAMS ────────────────────────────────────────────────────────
@@ -262,6 +266,14 @@ export interface OrchestratorDeps {
    * aborting the cycle. When `false`, the error propagates up immediately.
    */
   continueOnError?: boolean;
+  /**
+   * OPTIONAL liveness heartbeats (backlog 7ed25125 D-AC2). When set, every
+   * dispatched task is registered with a `LivenessMonitor`; each answered poll is
+   * a heartbeat, and a task whose heartbeat has not been seen within
+   * `deadlineMs` (measured on `nowMs`, injectable) is marked dead and its unit
+   * failed instead of polling until the full `poll.timeoutMs`. Omitted: unchanged.
+   */
+  liveness?: LivenessConfig;
 }
 
 interface ResolvedDeps {
@@ -279,6 +291,7 @@ interface ResolvedDeps {
   guardTimeoutMs: number;
   toolCallExec: ToolCallExecFn;
   continueOnError: boolean;
+  liveness?: LivenessMonitor;
 }
 
 // ---------------------------------------------------------------------------
@@ -809,6 +822,7 @@ async function resolveDeps(deps: OrchestratorDeps): Promise<ResolvedDeps> {
       fsOpPolicy
     ),
     continueOnError: deps.continueOnError ?? true,
+    ...(deps.liveness ? { liveness: new LivenessMonitor(deps.liveness) } : {}),
   };
 }
 
@@ -834,17 +848,29 @@ export interface DispatchedUnitSummary {
   /** `null` when no agent dispatch occurred (guard-only / tool-call-only unit). */
   taskId: string | null;
   taskStatus: DispatchTaskStatus | null;
+  /**
+   * Present iff `taskStatus === 'awaiting_input'`: the suspended agent-mcp task
+   * + its HITL `resumeToken` (also persisted on the dispatch_log entry's
+   * `suspension` so a fresh `dispatch-cli status` process can read it).
+   */
+  suspension: { taskId: string; resumeToken: string } | null;
   dispatchLogEntryId: string;
   guardOutcomes: MilestoneGuardOutcome[];
 }
 
 /** Result of one scheduling cycle (`orchestrateCycle`). */
 export interface CycleResult {
-  /** Every `DispatchUnit` handled this cycle, in dispatch order. */
+  /**
+   * Every `DispatchUnit` handled this cycle, in dispatch order. Reconciled
+   * HITL milestones (48b14ec1) appear first: a resumed task's completion is
+   * reconciled into the DAG before dispatch selection, and its summary is
+   * reported here (with `taskStatus` the resumed task's terminal status and
+   * `suspension: null`).
+   */
   dispatched: DispatchedUnitSummary[];
   /** Slugs of correction milestones injected this cycle (guard failures). */
   injectedMilestones: string[];
-  /** Whether `client.saveDag()` was called at least once this cycle. */
+  /** Whether the run's changes were persisted to dag.json at least once this cycle. */
   persisted: boolean;
   /** True when there is no more work `orchestrate()` can do without external input. */
   terminal: boolean;
@@ -919,9 +945,11 @@ function resolveUnitProviderAndTokens(unit: DispatchUnit, dag: DagJson): void {
 
 /**
  * Statuses that stop polling. `awaiting_input` (agent-mcp's human-in-the-loop
- * state) is treated as terminal-but-unresolved: this minimal loop has no
- * `task_resume` wiring, so it is handled the same as a failure (see
- * `dispatchUnit`) rather than polled forever.
+ * state) is terminal-until-resumed: `dispatchUnit` does NOT treat it as a
+ * failure — it parks the unit and records the suspension (task id +
+ * resumeToken) on the dispatch_log entry so `dispatch-cli status` can surface
+ * it and an operator can `task_resume` it (03145a46). Polling forever would
+ * hang the cycle; treating it as failed would inject a spurious correction.
  */
 export const POLL_TERMINAL_STATUSES: ReadonlySet<DispatchTaskStatus> = new Set([
   'completed',
@@ -934,6 +962,12 @@ export interface PollOutcome {
   status: DispatchTaskStatus;
   usage: DispatchUsageReport | undefined;
   timedOut: boolean;
+  /** Task's recorded failure reason, when present (e.g. a policy violation). */
+  error?: string;
+  /** HITL resume token, present only when `status === 'awaiting_input'`. */
+  resumeToken?: string;
+  /** True when the liveness monitor marked the task dead (heartbeat stopped past its deadline). */
+  dead?: boolean;
 }
 
 /**
@@ -945,16 +979,40 @@ export async function pollUntilTerminal(
   runner: IDispatchAgentRunner,
   taskId: string,
   poll: PollConfig,
-  sleep: SleepFn
+  sleep: SleepFn,
+  liveness?: LivenessMonitor
 ): Promise<PollOutcome> {
   let elapsedMs = 0;
+  liveness?.register(taskId);
   for (;;) {
-    const { status, usage } = await runner.poll(taskId);
+    let polled: Awaited<ReturnType<IDispatchAgentRunner['poll']>>;
+    try {
+      polled = await runner.poll(taskId);
+      liveness?.heartbeat(taskId);
+    } catch (err) {
+      // Without a monitor a failing poll propagates exactly as before. With one,
+      // a poll that cannot reach the task is a MISSED heartbeat: keep waiting
+      // until the liveness deadline marks the task dead (or the poll budget ends).
+      if (!liveness) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      if (liveness.sweep().includes(taskId)) {
+        return { status: 'failed', usage: undefined, timedOut: false, dead: true, error: `liveness deadline (${liveness.deadlineMs}ms) exceeded — last poll error: ${message}` };
+      }
+      if (elapsedMs >= poll.timeoutMs) {
+        return { status: 'failed', usage: undefined, timedOut: true, error: message };
+      }
+      await sleep(poll.intervalMs);
+      elapsedMs += poll.intervalMs;
+      continue;
+    }
+    const { status, usage, error, resumeToken } = polled;
+    const token = resumeToken !== undefined ? { resumeToken } : {};
     if (POLL_TERMINAL_STATUSES.has(status)) {
-      return { status, usage, timedOut: false };
+      liveness?.finish(taskId);
+      return { status, usage, timedOut: false, ...(error !== undefined ? { error } : {}), ...token };
     }
     if (elapsedMs >= poll.timeoutMs) {
-      return { status, usage, timedOut: true };
+      return { status, usage, timedOut: true, ...(error !== undefined ? { error } : {}), ...token };
     }
     await sleep(poll.intervalMs);
     elapsedMs += poll.intervalMs;
@@ -1097,154 +1155,73 @@ function injectFailureCorrection(
 // ── Per-unit dispatch ────────────────────────────────────────────────────────
 // ---------------------------------------------------------------------------
 
+interface UnitGuardRunParams {
+  deps: ResolvedDeps;
+  dag: DagJson;
+  snap: DagSnapshot;
+  /** Owning unit id, for diagnostic notes only. */
+  unitId: string;
+  /** Milestones whose guards this run should evaluate. */
+  milestoneSlugs: string[];
+  /** The unit's own (non-guard) operation ids, in order. */
+  operationIds: string[];
+  dispatchId: string;
+  /** Mutable op results (one per `operationIds`); guard entries are appended. */
+  results: DispatchResult[];
+  notes: DispatchNote[];
+  /**
+   * `true` when the underlying dispatch completed (or is a tool-call/guard-only
+   * unit) so guards should actually execute; `false` when the dispatch never
+   * completed (`opResultStatus === 'failed'`) or a HITL suspension is parked.
+   */
+  runGuards: boolean;
+  /** Non-null only for a parked HITL suspension. */
+  suspension: { taskId: string; resumeToken: string } | null;
+  /** Task status/error for the "guard not run" diagnostic message. */
+  taskStatus: DispatchTaskStatus | null;
+  taskError: string | undefined;
+}
+
 /**
- * Handles one `DispatchUnit`: optionally fires+polls a real agent dispatch,
- * then runs every packed milestone's guard, injects corrections for failures,
- * and appends exactly ONE `DispatchLogEntry` to `dag.dispatch_log` covering
- * both the agent-dispatch outcome and every milestone's guard result.
+ * Executes every guard this unit is responsible for — the per-operation
+ * automated guards (`type:'automated'`/`action:'guard'`) AND each milestone's
+ * synthesized `<slug>.guard` — and (on failure) injects correction milestones.
+ *
+ * Extracted from `dispatchUnit` so the HITL reconciliation path
+ * (`reconcileSuspendedUnits`, 48b14ec1) runs the SAME guard/correction logic on
+ * a resumed unit it never fired itself, rather than reimplementing it.
  */
-async function dispatchUnit(
-  unit: DispatchUnit,
-  dag: DagJson,
-  snap: DagSnapshot,
-  deps: ResolvedDeps
-): Promise<{ summary: DispatchedUnitSummary; injectedSlugs: string[] }> {
-  const dispatchId = deps.idFactory();
-  const startedAt = deps.clock();
-  const notes: DispatchNote[] = [];
+async function runUnitGuards(params: UnitGuardRunParams): Promise<{
+  guardOpIds: string[];
+  guardOutcomes: MilestoneGuardOutcome[];
+  injectedSlugs: string[];
+}> {
+  const {
+    deps,
+    dag,
+    snap,
+    unitId,
+    milestoneSlugs,
+    operationIds,
+    dispatchId,
+    results,
+    notes,
+    runGuards,
+    suspension,
+    taskStatus,
+    taskError,
+  } = params;
 
-  let turns: Turn[] = [];
-  let taskId: string | null = null;
-  let taskStatus: DispatchTaskStatus | null = null;
-  let opResultStatus: OperationStatus;
-  // Previously: `unit.prompt != null` — behaviorally identical, since
-  // assembleUnit() derives execution_mode from that SAME `prompt !== null`
-  // condition (never from `model === null` alone: an all-tool-call batch
-  // can carry a non-null model/agent yet compile to a null prompt). This is
-  // now an explicit signal rather than an inference from compilePrompt's
-  // return-value side effect (DEBT-DISPATCH-005 / BL-102).
-  const hasRealDispatch = unit.execution_mode === 'model-dispatch';
-
-  // Build operation lookup up front — needed both for real tool-call
-  // execution (BUG-DISPATCH-EXEC-001) and for per-operation automated-guard
-  // routing further below, regardless of which dispatch path this unit takes.
+  // Build operation lookup — needed for per-operation automated-guard routing.
   const opLookup = new Map<string, OperationDag>();
   for (const op of dag.operations as OperationDag[]) {
     opLookup.set(op.id, op);
   }
 
-  // Real per-op tool-call outcomes, keyed by op id. Populated below when this
-  // unit has no generative content; consulted while building `results[]` so
-  // each tool-call op's true outcome (never a blanket status) reaches the
-  // dispatch_log — this is the fix for BUG-DISPATCH-EXEC-001.
-  const toolCallOutcomes = new Map<string, ToolCallResult>();
-
-  if (hasRealDispatch) {
-    await deps.runner.ensureAgent(unit);
-    const fired = await deps.runner.fire(unit);
-    taskId = fired.taskId;
-
-    const polled = await pollUntilTerminal(deps.runner, taskId, deps.poll, deps.sleep);
-    taskStatus = polled.status;
-    turns = reconcileTurns(await deps.runner.queryTurns(taskId));
-
-    if (polled.timedOut) {
-      opResultStatus = 'failed';
-      notes.push({
-        level: 'error',
-        text: `dispatch ${dispatchId}: poll deadline (${deps.poll.timeoutMs}ms) exceeded for task '${taskId}' (last status: '${taskStatus}') — marking operations failed, skipping milestone guard(s)`,
-      });
-    } else if (taskStatus === 'completed') {
-      opResultStatus = 'complete';
-    } else {
-      opResultStatus = 'failed';
-      notes.push({
-        level: 'warn',
-        text: `dispatch ${dispatchId}: task '${taskId}' ended with status '${taskStatus}' (not 'completed') — marking operations failed, skipping milestone guard(s)`,
-      });
-    }
-  } else if (unit.operations.length > 0) {
-    // Non-empty operations with no prompt — tool-call ops (D-13 dag-mutation
-    // + fs verbs) are executed for REAL below via `deps.toolCallExec`
-    // (BUG-DISPATCH-EXEC-001 fix). Automated guard ops are executed inline
-    // further down via op-level guard routing. Any OTHER automated action
-    // (dag.inject/dag.wait/non-guard exec) has no registered executor yet
-    // and is honestly marked 'skipped' — never silently claimed complete.
-    let anyUnhandled = false;
-    for (const opId of unit.operations) {
-      const opDag = opLookup.get(opId);
-      if (!opDag) {
-        anyUnhandled = true;
-        continue;
-      }
-      if (opDag.type === 'tool-call') {
-        const outcome = await deps.toolCallExec(opDag, dag);
-        toolCallOutcomes.set(opId, outcome);
-        if (!outcome.ok) {
-          notes.push({
-            level: 'error',
-            text: `unit '${unit.id}': tool-call op '${opId}' (action '${opDag.action}') failed: ${outcome.error ?? 'unknown error'}`,
-          });
-        }
-        continue;
-      }
-      if (opDag.type === 'automated' && opDag.action === 'guard') {
-        continue; // handled by the automated-guard loop below
-      }
-      anyUnhandled = true;
-    }
-
-    if (anyUnhandled) {
-      notes.push({
-        level: 'warn',
-        text: `unit '${unit.id}': one or more operations have no registered executor (only tool-call and automated-guard ops are wired) — marking those 'skipped', proceeding to milestone guard(s)`,
-      });
-    }
-    // Default fill for any op NOT individually resolved above (unhandled
-    // ones only — real tool-call outcomes and automated guards each
-    // overwrite their own entry below, never regressing to a false
-    // 'complete'). Deliberately not 'failed': a tool-call/guard-only unit
-    // still deserves its milestone guard(s) to run (see `shouldRunGuards`).
-    opResultStatus = 'skipped';
-  } else {
-    // True guard-only milestone(s) (D-12): zero operations at all.
-    opResultStatus = 'complete'; // vacuous — results[] below will be empty
-    notes.push({
-      level: 'info',
-      text: `unit '${unit.id}' is guard-only (no operations) — skipping agent dispatch, running milestone guard(s) directly`,
-    });
-  }
-
-  const results: DispatchResult[] = unit.operations.map((opId) => {
-    const toolOutcome = toolCallOutcomes.get(opId);
-    if (toolOutcome) {
-      return {
-        op_id: opId,
-        status: toolOutcome.ok ? 'complete' : 'failed',
-        guard_result: null,
-        guard_output: null,
-        guard_ran_at: null,
-        tool_result: toolOutcome.ok
-          ? (toolOutcome.result ?? null)
-          : { error: toolOutcome.error ?? 'unknown error' },
-      };
-    }
-    return {
-      op_id: opId,
-      status: opResultStatus,
-      guard_result: null,
-      guard_output: null,
-      guard_ran_at: null,
-      tool_result: null,
-    };
-  });
-
-  const shouldRunDispatchedGuards = opResultStatus !== 'failed';
-
   // Execute per-operation automated guards (type:'automated'/action:'guard').
   // These are routed through the same GuardExecFn seam as milestone-level
   // guards, but operate at the operation level.
-  for (const opId of unit.operations) {
+  for (const opId of operationIds) {
     const opDag = opLookup.get(opId);
     if (
       opDag?.type !== 'automated' ||
@@ -1257,11 +1234,19 @@ async function dispatchUnit(
     const resultEntry = results.find((r) => r.op_id === opId);
     if (!resultEntry) continue;
 
-    if (!shouldRunDispatchedGuards) {
+    if (!runGuards) {
       const guardRanAt = deps.clock();
-      resultEntry.status = 'failed';
-      resultEntry.guard_result = 'fail';
-      resultEntry.guard_output = `guard not run: dispatch ${dispatchId} did not complete (task status: ${taskStatus ?? 'n/a'})`;
+      if (suspension) {
+        // Suspended (HITL): not a failure — leave the guard unrun ('skipped',
+        // null result) rather than a misleading 'fail'.
+        resultEntry.status = 'skipped';
+        resultEntry.guard_result = null;
+        resultEntry.guard_output = `guard not run: task '${suspension.taskId}' suspended awaiting human input (awaiting_input) — resume with task_resume, then re-run the cycle`;
+      } else {
+        resultEntry.status = 'failed';
+        resultEntry.guard_result = 'fail';
+        resultEntry.guard_output = `guard not run: dispatch ${dispatchId} did not complete (task status: ${taskStatus ?? 'n/a'})${taskError ? `; task error: ${taskError}` : ''}`;
+      }
       resultEntry.guard_ran_at = guardRanAt;
       continue;
     }
@@ -1278,26 +1263,43 @@ async function dispatchUnit(
   const guardOpIds: string[] = [];
   const guardOutcomes: MilestoneGuardOutcome[] = [];
   const injectedSlugs: string[] = [];
-  // Only skip verification when the underlying dispatch itself never
-  // completed — a 'skipped' (tool-call) or 'complete' (guard-only / real
-  // success) unit still deserves a real guard run.
-  const shouldRunGuards = opResultStatus !== 'failed';
 
-  for (const slug of unit.milestones) {
+  for (const slug of milestoneSlugs) {
     const milestone = dag.milestones[slug];
     if (!milestone) {
       notes.push({
         level: 'error',
-        text: `unit '${unit.id}' references unknown milestone '${slug}' — skipping its guard`,
+        text: `unit '${unitId}' references unknown milestone '${slug}' — skipping its guard`,
       });
       continue;
     }
     const guardOpId = `${slug}.guard`;
     guardOpIds.push(guardOpId);
 
-    if (!shouldRunGuards) {
+    if (!runGuards) {
       const guardRanAt = deps.clock();
-      const failOutput = `guard not run: dispatch ${dispatchId} did not complete (task status: ${taskStatus ?? 'n/a'})`;
+      if (suspension) {
+        // Suspended (HITL): park the milestone guard as unrun and inject NO
+        // correction — the task is paused, not failed. The milestone's derived
+        // status becomes 'awaiting_input' (deriveMilestoneStatus), which
+        // `dispatch-cli status` surfaces.
+        const suspendOutput = `guard not run: task '${suspension.taskId}' suspended awaiting human input (awaiting_input) — resume with task_resume, then re-run the cycle`;
+        results.push({
+          op_id: guardOpId,
+          status: 'skipped',
+          guard_result: null,
+          guard_output: suspendOutput,
+          guard_ran_at: guardRanAt,
+        });
+        guardOutcomes.push({
+          milestone: slug,
+          guardResult: null,
+          guardOutput: suspendOutput,
+          injectedCorrection: null,
+        });
+        continue;
+      }
+      const failOutput = `guard not run: dispatch ${dispatchId} did not complete (task status: ${taskStatus ?? 'n/a'})${taskError ? `; task error: ${taskError}` : ''}`;
       results.push({
         op_id: guardOpId,
         status: 'failed',
@@ -1372,6 +1374,209 @@ async function dispatchUnit(
     });
   }
 
+  return { guardOpIds, guardOutcomes, injectedSlugs };
+}
+
+/**
+ * Handles one `DispatchUnit`: optionally fires+polls a real agent dispatch,
+ * then runs every packed milestone's guard, injects corrections for failures,
+ * and appends exactly ONE `DispatchLogEntry` to `dag.dispatch_log` covering
+ * both the agent-dispatch outcome and every milestone's guard result.
+ */
+async function dispatchUnit(
+  unit: DispatchUnit,
+  dag: DagJson,
+  snap: DagSnapshot,
+  deps: ResolvedDeps
+): Promise<{ summary: DispatchedUnitSummary; injectedSlugs: string[] }> {
+  const dispatchId = deps.idFactory();
+  const startedAt = deps.clock();
+  const notes: DispatchNote[] = [];
+
+  let turns: Turn[] = [];
+  let taskId: string | null = null;
+  let taskStatus: DispatchTaskStatus | null = null;
+  // Task's recorded failure reason (e.g. an agent-mcp policy violation:
+  // `[DELEGATION_NOT_ALLOWED] ...`). Surfaced into `dispatch_log` notes and
+  // guard outputs so a depth/allowlist stop is visible (backlog 4e829a08).
+  let taskError: string | undefined;
+  // HITL suspension (03145a46): set when the agent-mcp task parked at
+  // `awaiting_input` instead of completing. The unit is PAUSED, not failed —
+  // persisted on the dispatch_log entry and surfaced by `dispatch-cli status`.
+  let suspension: { taskId: string; resumeToken: string } | null = null;
+  let opResultStatus: OperationStatus;
+  // Previously: `unit.prompt != null` — behaviorally identical, since
+  // assembleUnit() derives execution_mode from that SAME `prompt !== null`
+  // condition (never from `model === null` alone: an all-tool-call batch
+  // can carry a non-null model/agent yet compile to a null prompt). This is
+  // now an explicit signal rather than an inference from compilePrompt's
+  // return-value side effect (DEBT-DISPATCH-005 / BL-102).
+  const hasRealDispatch = unit.execution_mode === 'model-dispatch';
+
+  // Build operation lookup up front — needed both for real tool-call
+  // execution (BUG-DISPATCH-EXEC-001) and for per-operation automated-guard
+  // routing further below, regardless of which dispatch path this unit takes.
+  const opLookup = new Map<string, OperationDag>();
+  for (const op of dag.operations as OperationDag[]) {
+    opLookup.set(op.id, op);
+  }
+
+  // Real per-op tool-call outcomes, keyed by op id. Populated below when this
+  // unit has no generative content; consulted while building `results[]` so
+  // each tool-call op's true outcome (never a blanket status) reaches the
+  // dispatch_log — this is the fix for BUG-DISPATCH-EXEC-001.
+  const toolCallOutcomes = new Map<string, ToolCallResult>();
+
+  if (hasRealDispatch) {
+    await deps.runner.ensureAgent(unit);
+    const fired = await deps.runner.fire(unit);
+    taskId = fired.taskId;
+
+    const polled = await pollUntilTerminal(deps.runner, taskId, deps.poll, deps.sleep, deps.liveness);
+    taskStatus = polled.status;
+    taskError = polled.error;
+    turns = reconcileTurns(await deps.runner.queryTurns(taskId));
+
+    const errorSuffix = taskError ? `: ${taskError}` : '';
+
+    if (polled.dead) {
+      opResultStatus = 'failed';
+      notes.push({
+        level: 'error',
+        text: `dispatch ${dispatchId}: task '${taskId}' marked DEAD — no heartbeat within the liveness deadline${errorSuffix} — marking operations failed, skipping milestone guard(s)`,
+      });
+    } else if (polled.timedOut) {
+      opResultStatus = 'failed';
+      notes.push({
+        level: 'error',
+        text: `dispatch ${dispatchId}: poll deadline (${deps.poll.timeoutMs}ms) exceeded for task '${taskId}' (last status: '${taskStatus}')${errorSuffix} — marking operations failed, skipping milestone guard(s)`,
+      });
+    } else if (taskStatus === 'completed') {
+      opResultStatus = 'complete';
+    } else if (taskStatus === 'awaiting_input') {
+      // HITL: the task is SUSPENDED awaiting an operator decision, not failed.
+      // Park the unit: record the suspension (task id + resumeToken) on the
+      // dispatch_log entry so `dispatch-cli status` can surface it and an
+      // operator can `task_resume` it. The unit's ops are 'skipped' (never
+      // completed), and guards are deliberately NOT run and NO correction is
+      // injected — verification is meaningless until the task actually
+      // finishes after a resume.
+      suspension = { taskId, resumeToken: polled.resumeToken ?? '' };
+      opResultStatus = 'skipped';
+      notes.push({
+        level: 'info',
+        text:
+          `dispatch ${dispatchId}: task '${taskId}' is awaiting human input (HITL)` +
+          `${polled.resumeToken ? ' — resumeToken recorded' : ' — no resumeToken returned'}` +
+          ' — unit parked (operations skipped, guards not run); resume with `task_resume` then re-run the cycle',
+      });
+    } else {
+      opResultStatus = 'failed';
+      notes.push({
+        level: 'warn',
+        text: `dispatch ${dispatchId}: task '${taskId}' ended with status '${taskStatus}' (not 'completed')${errorSuffix} — marking operations failed, skipping milestone guard(s)`,
+      });
+    }
+  } else if (unit.operations.length > 0) {
+    // Non-empty operations with no prompt — tool-call ops (D-13 dag-mutation
+    // + fs verbs) are executed for REAL below via `deps.toolCallExec`
+    // (BUG-DISPATCH-EXEC-001 fix). Automated guard ops are executed inline
+    // further down via op-level guard routing. Any OTHER automated action
+    // (dag.inject/dag.wait/non-guard exec) has no registered executor yet
+    // and is honestly marked 'skipped' — never silently claimed complete.
+    let anyUnhandled = false;
+    for (const opId of unit.operations) {
+      const opDag = opLookup.get(opId);
+      if (!opDag) {
+        anyUnhandled = true;
+        continue;
+      }
+      if (opDag.type === 'tool-call') {
+        const outcome = await deps.toolCallExec(opDag, dag);
+        toolCallOutcomes.set(opId, outcome);
+        if (!outcome.ok) {
+          notes.push({
+            level: 'error',
+            text: `unit '${unit.id}': tool-call op '${opId}' (action '${opDag.action}') failed: ${outcome.error ?? 'unknown error'}`,
+          });
+        }
+        continue;
+      }
+      if (opDag.type === 'automated' && opDag.action === 'guard') {
+        continue; // handled by the automated-guard loop below
+      }
+      anyUnhandled = true;
+    }
+
+    if (anyUnhandled) {
+      notes.push({
+        level: 'warn',
+        text: `unit '${unit.id}': one or more operations have no registered executor (only tool-call and automated-guard ops are wired) — marking those 'skipped', proceeding to milestone guard(s)`,
+      });
+    }
+    // Default fill for any op NOT individually resolved above (unhandled
+    // ones only — real tool-call outcomes and automated guards each
+    // overwrite their own entry below, never regressing to a false
+    // 'complete'). Deliberately not 'failed': a tool-call/guard-only unit
+    // still deserves its milestone guard(s) to run (see `runGuards` below).
+    opResultStatus = 'skipped';
+  } else {
+    // True guard-only milestone(s) (D-12): zero operations at all.
+    opResultStatus = 'complete'; // vacuous — results[] below will be empty
+    notes.push({
+      level: 'info',
+      text: `unit '${unit.id}' is guard-only (no operations) — skipping agent dispatch, running milestone guard(s) directly`,
+    });
+  }
+
+  const results: DispatchResult[] = unit.operations.map((opId) => {
+    const toolOutcome = toolCallOutcomes.get(opId);
+    if (toolOutcome) {
+      return {
+        op_id: opId,
+        status: toolOutcome.ok ? 'complete' : 'failed',
+        guard_result: null,
+        guard_output: null,
+        guard_ran_at: null,
+        tool_result: toolOutcome.ok
+          ? (toolOutcome.result ?? null)
+          : { error: toolOutcome.error ?? 'unknown error' },
+      };
+    }
+    return {
+      op_id: opId,
+      status: opResultStatus,
+      guard_result: null,
+      guard_output: null,
+      guard_ran_at: null,
+      tool_result: null,
+    };
+  });
+
+  // Only skip verification when the underlying dispatch itself never
+  // completed — a 'skipped' (tool-call) or 'complete' (guard-only / real
+  // success) unit still deserves a real guard run. Shared by the op-level
+  // automated guards AND the milestone guards inside `runUnitGuards`.
+  const runGuards = opResultStatus !== 'failed' && suspension === null;
+
+  const guardRun = await runUnitGuards({
+    deps,
+    dag,
+    snap,
+    unitId: unit.id,
+    milestoneSlugs: unit.milestones,
+    operationIds: unit.operations,
+    dispatchId,
+    results,
+    notes,
+    runGuards,
+    suspension,
+    taskStatus,
+    taskError,
+  });
+
+  const { guardOpIds, guardOutcomes, injectedSlugs } = guardRun;
+
   const completedAt = deps.clock();
   const entry: DispatchLogEntry = {
     id: dispatchId,
@@ -1379,12 +1584,12 @@ async function dispatchUnit(
     // unit.provider.type ('anthropic'|'openai'|'claudecli') is a subset of
     // DispatchLogEntry.provider's union and is already threaded through from
     // dag.providers via resolveUnitProviderAndTokens — use it directly instead
-    // of a blind literal (DEBT-DISPATCH-019). Falls back to 'claudecli' (not
-    // 'anthropic') when no provider was configured at all: that's the exact
-    // default AgentMcpRunner.ensureAgent's toAgentMcpProviderConfig(null)
-    // produces (agent-runner.ts:227, { type: 'claudecli' }), so the fallback
-    // here matches what the real dispatch actually used.
-    provider: hasRealDispatch ? (unit.provider?.type ?? 'claudecli') : 'local',
+    // of a blind literal (DEBT-DISPATCH-019). When the unit configures no
+    // provider the agent is created provider-less and agent-mcp resolves one
+    // from its session/host-default tiers (D-G(2)) — the dispatcher cannot see
+    // which, so 'claudecli' here is only a log LABEL for that case, never a
+    // behavioural default (an unresolved provider fails the task closed).
+    provider: hasRealDispatch ? (unit.provider?.providerType ?? 'claudecli') : 'local',
     model: hasRealDispatch ? unit.model : null,
     agent: hasRealDispatch ? unit.agent_name : GUARD_EXEC_AGENT_LABEL,
     effort: unit.effort,
@@ -1394,6 +1599,7 @@ async function dispatchUnit(
     turns,
     results,
     notes,
+    ...(suspension ? { suspension } : {}),
   };
   dag.dispatch_log.push(entry);
 
@@ -1404,6 +1610,7 @@ async function dispatchUnit(
       agentName: unit.agent_name,
       taskId,
       taskStatus,
+      suspension,
       dispatchLogEntryId: dispatchId,
       guardOutcomes,
     },
@@ -1412,12 +1619,248 @@ async function dispatchUnit(
 }
 
 // ---------------------------------------------------------------------------
+// ── HITL reconciliation (03145a46 follow-up, 48b14ec1) ────────────────────────
+// ---------------------------------------------------------------------------
+
+/**
+ * The MOST RECENT `dispatch_log` entry that touched each milestone. An entry
+ * "touches" a milestone when it carries that milestone's synthesized
+ * `<slug>.guard` op id, or an operation id belonging to the milestone.
+ *
+ * Used by `reconcileSuspendedUnits` to decide which milestones are CURRENTLY
+ * parked at `awaiting_input`: only a suspension entry that is still the latest
+ * entry for its milestone is reconciled (once a completion entry is appended,
+ * it becomes the latest and the milestone is no longer considered parked).
+ */
+function latestEntryByMilestone(dag: DagJson): Map<string, DispatchLogEntry> {
+  const opMilestone = new Map<string, string>();
+  for (const op of dag.operations as OperationDag[]) {
+    opMilestone.set(op.id, op.milestone);
+  }
+  const latest = new Map<string, DispatchLogEntry>();
+  for (const entry of dag.dispatch_log) {
+    const slugs = new Set<string>();
+    for (const opId of entry.operations) {
+      if (opId.endsWith('.guard')) {
+        slugs.add(opId.slice(0, -'.guard'.length));
+      }
+      const milestone = opMilestone.get(opId);
+      if (milestone) slugs.add(milestone);
+    }
+    for (const slug of slugs) latest.set(slug, entry);
+  }
+  return latest;
+}
+
+/**
+ * Reconciles HITL-suspended milestones back into the DAG (03145a46 follow-up,
+ * 48b14ec1). Runs BEFORE snapshot/optimize on every cycle so a resumed task's
+ * completion is reflected in the same cycle's eligibility/completion derivation.
+ *
+ * For each milestone whose MOST RECENT `dispatch_log` entry carries a
+ * `suspension`, polls the recorded task exactly ONCE (never loops — a cycle
+ * must not block on a task that is still parked or in flight):
+ *
+ *   - `completed` → append a completion entry: the unit's operations are marked
+ *     complete and its guards are RUN (via `runUnitGuards`), so the milestone's
+ *     derived status leaves `awaiting_input` and progresses.
+ *   - `failed`/`cancelled` → append a terminal-failure entry: operations failed,
+ *     guards failed, and a correction milestone injected.
+ *   - `awaiting_input`/`pending`/`running`/`waiting` → leave parked; a later
+ *     cycle re-polls.
+ *
+ * Idempotent: once a completion/failure entry is appended it becomes the
+ * milestone's latest entry (no `suspension`), so the next cycle does not
+ * re-reconcile it.
+ */
+async function reconcileSuspendedUnits(
+  dag: DagJson,
+  resolved: ResolvedDeps,
+  optimizerDeps: IOptimizerDeps
+): Promise<{
+  summaries: DispatchedUnitSummary[];
+  injectedMilestones: string[];
+  persisted: boolean;
+}> {
+  const summaries: DispatchedUnitSummary[] = [];
+  const injectedMilestones: string[] = [];
+  let persisted = false;
+
+  const latestByMilestone = latestEntryByMilestone(dag);
+  const opIdsInDag = new Set((dag.operations as OperationDag[]).map((o) => o.id));
+
+  for (const [slug, original] of latestByMilestone) {
+    const suspension = original.suspension;
+    if (!suspension) continue;
+
+    let polled: Awaited<ReturnType<IDispatchAgentRunner['poll']>>;
+    try {
+      polled = await resolved.runner.poll(suspension.taskId);
+    } catch {
+      // A transient MCP/poll failure (e.g. an unknown task id after a store
+      // reset) must not abort the whole cycle and block all other work — leave
+      // the milestone parked and retry on a later cycle.
+      continue;
+    }
+    if (
+      polled.status === 'awaiting_input' ||
+      polled.status === 'pending' ||
+      polled.status === 'running' ||
+      polled.status === 'waiting'
+    ) {
+      // Still parked or in flight — leave it; a later cycle re-polls.
+      continue;
+    }
+
+    // Reconstruct the unit's own operation ids (present in `dag.operations`)
+    // and the milestone(s) it covers (from the synthesized `<slug>.guard`
+    // ids). A packed multi-milestone unit yields every covered slug.
+    const operationIds = original.operations.filter((id) => opIdsInDag.has(id));
+    const milestoneSlugs = original.operations
+      .filter((id) => id.endsWith('.guard'))
+      .map((id) => id.slice(0, -'.guard'.length))
+      .filter((s) => dag.milestones[s] != null);
+    if (milestoneSlugs.length === 0) continue;
+
+    const completed = polled.status === 'completed';
+    const dispatchId = resolved.idFactory();
+    const notes: DispatchNote[] = [];
+    notes.push(
+      completed
+        ? {
+            level: 'info',
+            text: `reconciled dispatch ${dispatchId}: suspended task '${suspension.taskId}' for milestone(s) [${milestoneSlugs.join(', ')}] completed after resume — running guard(s)`,
+          }
+        : {
+            level: 'warn',
+            text: `reconciled dispatch ${dispatchId}: suspended task '${suspension.taskId}' for milestone(s) [${milestoneSlugs.join(', ')}] ended with status '${polled.status}' after resume${polled.error ? `: ${polled.error}` : ''} — marking operations failed, running milestone guard(s)`,
+          }
+    );
+
+    const results: DispatchResult[] = operationIds.map((opId) => ({
+      op_id: opId,
+      status: completed ? 'complete' : 'failed',
+      guard_result: null,
+      guard_output: null,
+      guard_ran_at: null,
+      tool_result: null,
+    }));
+
+    // A usage-query failure is non-fatal: the completion/guard reconciliation
+    // still proceeds with an empty turns[] rather than aborting the cycle.
+    let turns: Turn[] = [];
+    if (completed) {
+      try {
+        turns = reconcileTurns(await resolved.runner.queryTurns(suspension.taskId));
+      } catch {
+        turns = [];
+      }
+    }
+
+    // Snapshot at reconcile time so guard-failure correction injection reads
+    // current artifacts (any earlier reconcile this pass already mutated `dag`).
+    const snap = resolved.optimizer.snapshot(dag, optimizerDeps);
+    const guardRun = await runUnitGuards({
+      deps: resolved,
+      dag,
+      snap,
+      unitId: original.id,
+      milestoneSlugs,
+      operationIds,
+      dispatchId,
+      results,
+      notes,
+      runGuards: completed,
+      suspension: null,
+      taskStatus: polled.status,
+      taskError: polled.error,
+    });
+
+    const entry: DispatchLogEntry = {
+      id: dispatchId,
+      kind: 'execution',
+      provider: original.provider,
+      model: original.model,
+      agent: original.agent,
+      effort: original.effort,
+      started_at: original.started_at,
+      completed_at: resolved.clock(),
+      operations: [...operationIds, ...guardRun.guardOpIds],
+      turns,
+      results,
+      notes,
+    };
+    dag.dispatch_log.push(entry);
+    await persistRunChanges(resolved.client, dag);
+    persisted = true;
+
+    summaries.push({
+      unitId: original.id,
+      milestones: milestoneSlugs,
+      agentName: original.agent,
+      taskId: suspension.taskId,
+      taskStatus: polled.status,
+      suspension: null,
+      dispatchLogEntryId: dispatchId,
+      guardOutcomes: guardRun.guardOutcomes,
+    });
+    injectedMilestones.push(...guardRun.injectedSlugs);
+  }
+
+  return { summaries, injectedMilestones, persisted };
+}
+
+// ---------------------------------------------------------------------------
+// ── Coordinated persistence (19e60859) ───────────────────────────────────────
+// ---------------------------------------------------------------------------
+
+/**
+ * The document as this run last saw it ON DISK, per working copy. A cycle works
+ * on an in-memory copy of dag.json for as long as its dispatched units run
+ * (minutes), so persisting that copy wholesale would overwrite every edit
+ * another writer landed meanwhile. Instead each persist computes the run's own
+ * delta (working copy vs this baseline) and applies it to a freshly re-read
+ * document inside the serializer's write-locked read-modify-write.
+ */
+const diskBaselines = new WeakMap<DagJson, DagJson>();
+
+const cloneDag = (dag: DagJson): DagJson => JSON.parse(JSON.stringify(dag)) as DagJson;
+
+/** Loads the run's private working copy and records what is on disk as its baseline. */
+async function loadWorkingCopy(client: IDagClient): Promise<DagJson> {
+  const onDisk = await client.load();
+  const working = cloneDag(onDisk);
+  diskBaselines.set(working, cloneDag(onDisk));
+  return working;
+}
+
+/**
+ * Persists only the run's own changes to `working` (19e60859). Peer edits made
+ * to dag.json since the last load/persist are kept, not overwritten.
+ */
+async function persistRunChanges(client: IDagClient, working: DagJson): Promise<void> {
+  const base = diskBaselines.get(working);
+  if (!base) {
+    throw new Error(
+      'persistRunChanges: working copy has no disk baseline (it was not created by loadWorkingCopy)'
+    );
+  }
+  // Snapshot first: the delta is computed inside the lock from this frozen copy,
+  // and becomes the next baseline once it is on disk.
+  const sent = cloneDag(working);
+  await client.update((fresh) => mergeDagChanges(base, sent, fresh));
+  diskBaselines.set(working, sent);
+}
+
+// ---------------------------------------------------------------------------
 // ── Public API ───────────────────────────────────────────────────────────────
 // ---------------------------------------------------------------------------
 
 /**
- * Runs exactly one scheduling cycle: snapshot -> optimize -> dispatch every
- * returned unit (with per-unit persistence) -> return a `CycleResult`.
+ * Runs exactly one scheduling cycle: load -> RECONCILE any HITL-suspended
+ * milestone whose task has since reached a terminal status (48b14ec1) ->
+ * snapshot -> optimize -> dispatch every returned unit (with per-unit
+ * persistence) -> return a `CycleResult`.
  *
  * Resumption is free: `client.load()` returns whatever was last persisted
  * (including every prior `dispatch_log` entry), so `snapshot()` derives
@@ -1428,7 +1871,7 @@ async function dispatchUnit(
  */
 export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleResult> {
   const resolved = await resolveDeps(deps);
-  const dag = await resolved.client.load();
+  const dag = await loadWorkingCopy(resolved.client);
 
   const optimizerDeps: IOptimizerDeps = {
     bPerTier: resolved.bPerTier,
@@ -1436,6 +1879,12 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
     fileSizes: resolved.plugins.io?.fileSizes,
     readFiles: resolved.plugins.io?.readFiles,
   };
+
+  // 48b14ec1: reconcile any HITL-suspended milestone whose task has since been
+  // resumed and reached a terminal status, BEFORE snapshot/optimize, so this
+  // same cycle sees the reconciled completion (and the milestone leaves
+  // `awaiting_input`). No-op when nothing is suspended.
+  const reconciled = await reconcileSuspendedUnits(dag, resolved, optimizerDeps);
 
   const snap = resolved.optimizer.snapshot(dag, optimizerDeps);
   const units = resolved.optimizer.optimize(snap, optimizerDeps);
@@ -1445,20 +1894,27 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
       (m) => m.status === 'complete' || m.status === 'skipped'
     );
     return {
-      dispatched: [],
-      injectedMilestones: [],
-      persisted: false,
+      dispatched: reconciled.summaries,
+      injectedMilestones: reconciled.injectedMilestones,
+      persisted: reconciled.persisted,
       terminal: true,
       terminalReason: allComplete ? 'all-complete' : 'no-eligible-work',
     };
   }
 
-  const dispatched: DispatchedUnitSummary[] = [];
-  const injectedMilestones: string[] = [];
-  let persisted = false;
+  const dispatched: DispatchedUnitSummary[] = [...reconciled.summaries];
+  const injectedMilestones: string[] = [...reconciled.injectedMilestones];
+  let persisted = reconciled.persisted;
 
   for (const unit of units) {
     resolveUnitProviderAndTokens(unit, dag);
+    // Session producer (FEAT-DISPATCH-SESSION-001, fa9d3079 / 03145a46): a
+    // top-level `dag.session_id` stamps every unit that does not already carry
+    // one, so `AgentMcpRunner.fire` forwards it and the unit runs as a
+    // SESSIONED (non-ephemeral) task. A per-unit id still wins.
+    if (unit.session_id == null && dag.session_id != null) {
+      unit.session_id = dag.session_id;
+    }
     try {
       const { summary, injectedSlugs } = await dispatchUnit(unit, dag, snap, resolved);
       dispatched.push(summary);
@@ -1466,10 +1922,21 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
 
       // Persist after EVERY unit (not just at cycle end) so a crash mid-cycle
       // never loses an already-completed unit's work on restart.
-      await resolved.client.saveDag(dag);
+      await persistRunChanges(resolved.client, dag);
       persisted = true;
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      // Surface the agent-mcp error CODE (not just its message) when the
+      // boundary rejected the unit — a fire-time policy rejection
+      // (e.g. DELEGATION_NOT_ALLOWED) must be identifiable in dispatch_log
+      // (backlog 4e829a08).
+      let errMsg: string;
+      if (err instanceof AgentMcpToolError) {
+        errMsg = `[${err.code}] ${err.message}`;
+      } else if (err instanceof Error) {
+        errMsg = err.message;
+      } else {
+        errMsg = String(err);
+      }
       const failId = resolved.idFactory();
       const failStartedAt = resolved.clock();
       const failCompletedAt = resolved.clock();
@@ -1515,6 +1982,7 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
         agentName: unit.agent_name,
         taskId: null,
         taskStatus: null,
+        suspension: null,
         dispatchLogEntryId: failId,
         guardOutcomes: unit.milestones.map((slug) => ({
           milestone: slug,
@@ -1525,13 +1993,13 @@ export async function orchestrateCycle(deps: OrchestratorDeps): Promise<CycleRes
       });
 
       // DEBT-DISPATCH-015: persist the failure entry NOW -- the try branch's
-      // saveDag above only runs on success, so without this, a failing unit
+      // persistRunChanges above only runs on success, so without this, a failing unit
       // that is the LAST (or only) unit dispatched this cycle leaves its
       // failEntry sitting only in this function's local `dag` reference,
       // discarded the instant the function returns or throws. Must run
       // unconditionally, before the continueOnError check below, so the
       // forensic trace survives even when we are about to rethrow.
-      await resolved.client.saveDag(dag);
+      await persistRunChanges(resolved.client, dag);
       persisted = true;
 
       if (!resolved.continueOnError) throw err;

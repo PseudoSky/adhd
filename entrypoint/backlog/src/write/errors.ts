@@ -35,7 +35,6 @@ import {
   isUniqueConstraintError,
 } from '@adhd/sox-store-adapter';
 import { log } from '@adhd/sox-telemetry';
-import { displayExternalRoot, toolOwnedCitationRoots } from './citation-path.js';
 
 /** The closed code union every {@link IWriteError} carries (SPEC.md §4c). */
 export type WriteErrorCode =
@@ -385,6 +384,35 @@ export class ClaimHeldError extends BacklogWriteError {
 }
 
 /**
+ * (A-AC11 / `65029970`, S02 AC15) A write verb whose ACTOR does not match the
+ * live claim holder: `transition` by someone other than the holder of a
+ * non-stale claim, or `renew` by a non-holder (or on an unclaimed item). A
+ * caller-identity error, distinct from {@link ClaimHeldError} — the `claim`
+ * verb's own lease race, which keeps `conflict` and its `force` remedy.
+ *
+ * `E_VALIDATION` → `validation` (envelope), carrying
+ * `details.reason === 'actor_mismatch'` plus `verb`, `actor`, `heldBy`,
+ * `heldSince`. Nothing is written.
+ */
+export class ActorMismatchError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly verb: string,
+    public readonly actor: string,
+    public readonly heldBy: string | undefined,
+    public readonly heldSince?: string
+  ) {
+    super(
+      `"${verb}" by "${actor}" refused: the item's live claim is held by ${
+        heldBy ? `"${heldBy}"` : 'nobody'
+      }${heldSince ? ` since ${heldSince}` : ''}`
+    );
+  }
+}
+
+/**
  * `claim` (§6.3.5): the target issue's current status is `terminal` — there
  * is nothing left to lease on an already-closed issue. Re-open via
  * `transition` to a non-terminal status instead (SPEC.md's own `closedAt`
@@ -459,54 +487,47 @@ export class SingleValuedRelationConflictError extends BacklogWriteError {
   }
 }
 
+/** Why a citation has no real sha and `citationRequiresSha` refuses it. */
+export type CitationUnverifiableReason = 'target-missing' | 'revision-unresolved';
+
+const UNVERIFIABLE_REASON_TEXT: Record<CitationUnverifiableReason, string> = {
+  'target-missing': 'the target does not exist',
+  'revision-unresolved': 'the pinned revision does not contain it',
+};
+
 /**
- * A citation's `sha` resolved to the `"unverified"` sentinel (§8.5's
- * two-branch rule) and `project_policy.citation_requires_sha` (default
- * `true`) rejects that. The gate applies only where verification is POSSIBLE:
- * the owning project has a non-empty filesystem `path`, and the cited file is
- * either missing OR resolves (canonically) outside the project root AND every
- * root in `project_policy.citationAllowedExternalRoots` (the carve-out, BUG
- * c6d35272). A PATH-LESS project cannot hash its citations at all, so the
- * gate is waived and `sha:"unverified"` is persisted verbatim —
- * `CitationUnverifiableError` is never thrown for it.
- *
- * The message NAMES the allowed external roots (`~`-anchored via
- * {@link displayExternalRoot}) and the policy field that controls them, so a
- * rejected filer can tell WHY the target was refused and what to add, rather
- * than only that "a real sha" was required.
+ * A citation target does NOT EXIST (or its pinned revision does not contain it)
+ * and `project_policy.citation_requires_sha` (default `true`) rejects
+ * non-existent evidence. EXISTENCE is the gate (ADR-0007 breaking #8): an
+ * existing file anywhere on the machine, an existing directory, a worktree-only
+ * path, an abstract `url:`/`registry:`/`query:` anchor and a target over the
+ * size cap are all PERSISTED `unverified-with-reason`, never refused. A PATH-LESS
+ * project cannot hash its citations at all, so the gate is waived and `sha:"unverified"` is
+ * persisted verbatim — `CitationUnverifiableError` is never thrown for it.
  */
 export class CitationUnverifiableError extends BacklogWriteError {
   readonly code = 'E_VALIDATION' as const;
   readonly retryable = false;
 
+  /**
+   * @param target The cited target as given.
+   * @param reason Why no real sha exists: `'target-missing'` (nothing at that
+   *   path) or `'revision-unresolved'` (the pinned revision does not contain
+   *   it). Existence — never project membership — is what the gate checks
+   *   (breaking #8), so no "allowed roots" advice applies any more.
+   */
   constructor(
     public readonly target: string,
-    public readonly allowedExternalRoots: readonly string[]
+    public readonly reason: CitationUnverifiableReason = 'target-missing',
+    /** For `revision-unresolved`: every repository root the revision was tried in. */
+    public readonly triedRepos: readonly string[] = []
   ) {
-    // An EMPTY allowlist is a distinct, common case (an explicit
-    // `citationAllowedExternalRoots: []` disables the carve-out): rendering it
-    // as the bare `.join(', ')` of nothing left a dangling double space
-    // ("accepted only under:  (project_policy…)"). Say what IS accepted (the
-    // project root) and why there is nothing else.
-    const roots =
-      allowedExternalRoots.length === 0
-        ? 'the project root'
-        : allowedExternalRoots.map(displayExternalRoot).join(', ');
-    const policyNote =
-      allowedExternalRoots.length === 0
-        ? 'project_policy.citationAllowedExternalRoots is empty'
-        : 'project_policy.citationAllowedExternalRoots';
-    // The tool-owned roots are always accepted (C3), so a rejection that
-    // omits them is not actionable — append them to the diagnostic. Appended,
-    // never substituted: the existing prefix (and every assertion on it) is
-    // byte-for-byte preserved.
-    const toolRoots = toolOwnedCitationRoots()
-      .map(displayExternalRoot)
-      .join(', ');
     super(
       `Citation target "${target}" could not be verified and this project requires a real sha — ` +
-        `accepted only under: ${roots} (${policyNote}). ` +
-        `Tool-owned roots are always accepted: ${toolRoots}`
+        UNVERIFIABLE_REASON_TEXT[reason] +
+        (triedRepos.length > 0 ? ` (repos tried: ${triedRepos.join(', ')})` : '') +
+        '. Cite a path that exists (anywhere on this machine — project membership is not required), ' +
+        'or set project_policy.citationRequiresSha to false.'
     );
   }
 }
@@ -900,5 +921,123 @@ export class CitationNotFoundError extends BacklogWriteError {
 
   constructor(public readonly uid: string) {
     super(`No live citation found for uid "${uid}"`);
+  }
+}
+
+/**
+ * (S02 AC14) `restore` was handed a uid that does not name a RESTORABLE
+ * (soft-deleted) issue. `delete` is the only reversible retire; a uid that is
+ * live, missing, superseded, or permanently removed by `remove` cannot be
+ * restored. `E_VALIDATION` → the envelope maps it to `precondition_failed`
+ * (nothing is written; a re-read shows the same state).
+ *
+ * Declared ATTACHED to `errors.ts`'s end so this additive change shifts NO
+ * existing line and leaves `CONTRACT.md`'s `(errors.ts:NNN)` anchors true.
+ */
+export class IssueNotRestorableError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly uid: string,
+    public readonly reason:
+      | 'live'
+      | 'absent'
+      | 'superseded'
+      | 'permanently-removed'
+  ) {
+    super(
+      `Issue "${uid}" is not restorable (${reason}) — only a soft-"delete"d issue can be restored` +
+        (reason === 'permanently-removed'
+          ? '; this item was permanently removed and cannot be un-retired'
+          : '')
+    );
+  }
+}
+
+/**
+ * (S02 AC14) `remove` permanently retires an item and therefore requires the
+ * caller's explicit `confirm: true`; a missing/false `confirm` is refused
+ * before any write runs. `E_VALIDATION` → `precondition_failed`.
+ *
+ * Declared ATTACHED to `errors.ts`'s end (anchors preserved, as above).
+ */
+export class RemoveConfirmationRequiredError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(
+      `Refused: "remove" of "${uid}" permanently retires the item and requires confirm: true`
+    );
+  }
+}
+
+/**
+ * (S02 AC14 / cluster `backlog-lifecycle-model` 0b0df8f3) The production-write
+ * gate: a write against the LIVE production store with no explicit typed
+ * opt-in is refused loudly, so a probe/sandbox or automated caller can never
+ * silently contaminate the store of record. The gate is opened only by an
+ * explicit typed flag/config (`allow_production_write: true` /
+ * `--allow-production-write`) — never an ambient env toggle (ADR-0013), which
+ * is why the refusal message names the explicit input rather than an env var.
+ *
+ * `E_VALIDATION` → `precondition_failed`; nothing is written. Declared
+ * ATTACHED to `errors.ts`'s end (anchors preserved, as above).
+ */
+export class ProductionWriteRefusedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly verb: string) {
+    super(
+      `Refused: "${verb}" would write to the live PRODUCTION store and no explicit ` +
+        'production-write opt-in was passed. Re-run with the typed opt-in — ' +
+        '`--allow-production-write` on the CLI (and in the `serve` server args, ' +
+        'e.g. `.mcp.json`) — or point the command at an isolated store ' +
+        '(--namespace sandbox).'
+    );
+  }
+}
+
+/**
+ * `removeNote` named a uid that is not a LIVE `note` node — absent, already
+ * removed, or a uid naming a node of a DIFFERENT kind. Distinct from
+ * `CitationNotFoundError` so a caller can branch on the missing record kind.
+ * `E_VALIDATION` → `item_not_found` in the envelope, never retryable.
+ *
+ * Declared ATTACHED to `errors.ts`'s end so this additive change shifts NO
+ * existing line and leaves `CONTRACT.md`'s `(errors.ts:NNN)` anchors true.
+ */
+export class NoteNotFoundError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(public readonly uid: string) {
+    super(`No live note found for uid "${uid}"`);
+  }
+}
+
+/**
+ * `removeNote` was called by an actor who is neither the note's author nor
+ * listed in the owning project's `policy.noteRemovers`. Refused before any
+ * write, so the note and its audit trail are untouched. `E_VALIDATION` →
+ * `precondition_failed` in the envelope (a re-read shows the same state),
+ * never retryable.
+ *
+ * Declared ATTACHED to `errors.ts`'s end (anchors preserved, as above).
+ */
+export class NoteRemovalNotPermittedError extends BacklogWriteError {
+  readonly code = 'E_VALIDATION' as const;
+  readonly retryable = false;
+
+  constructor(
+    public readonly noteUid: string,
+    public readonly actor: string
+  ) {
+    super(
+      `Note removal not permitted: actor "${actor}" is neither the author of note "${noteUid}" ` +
+        'nor listed in the project policy noteRemovers'
+    );
   }
 }

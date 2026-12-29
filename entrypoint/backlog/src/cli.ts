@@ -21,10 +21,11 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { Scope } from '@adhd/environment-base-spec';
 import { cliPlugin } from '@adhd/apigen-plugin-cli-output';
 import { batchPlugin } from '@adhd/apigen-plugin-batch';
+import { tracingPlugin } from './tracing.js';
 import type { Descriptor, Operation, Plugin } from '@adhd/apigen-core-client';
 import { project } from '@adhd/apigen-engine-naming';
 import type { BacklogCtx } from './api.js';
@@ -38,11 +39,13 @@ import {
   buildBacklogEnv,
   resolveBacklogDbPath,
   backlogEnvironmentSpec,
+  isLiveProductionStore,
+  nonProductionDbOverrideEscape,
 } from './env.js';
 import {
   buildBacklogApigenPackage,
   requireRun,
-  testSilentLogger,
+  cliLogger,
 } from './server.js';
 import { runInstallSkillCommand } from './install-skill.js';
 import { runInstallCommand } from './install.js';
@@ -56,7 +59,10 @@ import {
 import { errorEnvelope, exitCodeForEnvelope, isOutcomeEnvelope } from './envelope.js';
 import {
   detectCliInputEnvelopeViolation,
+  detectCliPositionalViolation,
   renderCliInputEnvelopeMessage,
+  renderCliPositionalMessage,
+  translateGetPositional,
 } from './cli-input-envelope.js';
 import { buildSearchArgv } from './search-shortcut.js';
 import { suggestClosestCatalogNames } from './query/resolve.js';
@@ -114,7 +120,7 @@ export function resolveCommandPrefix(
  * two can never drift apart (that drift is exactly what made the old
  * hand-maintained `MOUNT_COMMAND_NAMESPACES` constant go stale).
  */
-export const USE_PLUGINS: readonly Plugin[] = [batchPlugin];
+export const USE_PLUGINS: readonly Plugin[] = [tracingPlugin, batchPlugin];
 
 /**
  * Derives the set of top-level command segments reserved by every mount
@@ -252,6 +258,37 @@ export interface RunBacklogCliOpts {
    *  caller's `optsIn.namespace`) sets this directly; a programmatic caller
    *  may also pass it without going through argv at all. */
   namespace?: string;
+  /**
+   * (S02 AC14) The explicit TYPED production-write gate. `true` opens a write
+   * against the LIVE production store; absent/false refuses it loudly. A
+   * parsed `--allow-production-write` (recognized anywhere in argv, like
+   * `--namespace`) sets this. NEVER an env toggle (RSD-18 / ADR-0013).
+   */
+  allowProductionWrite?: boolean;
+}
+
+/**
+ * (S02 AC14) Strips the standalone boolean `--allow-production-write` token
+ * from argv (recognized anywhere, like `--help`/`--namespace`) and reports
+ * whether it was present. A value-less switch: `--allow-production-write=true`
+ * is deliberately NOT accepted (no accidental value parsing), so an unknown
+ * `--allow-production-write=…` is left in argv for the apigen parser to reject
+ * loudly rather than silently interpreted.
+ */
+export function stripAllowProductionWriteFlag(argv: readonly string[]): {
+  argv: string[];
+  allowProductionWrite: boolean;
+} {
+  let allowProductionWrite = false;
+  const rest: string[] = [];
+  for (const arg of argv) {
+    if (arg === '--allow-production-write') {
+      allowProductionWrite = true;
+      continue;
+    }
+    rest.push(arg);
+  }
+  return { argv: rest, allowProductionWrite };
 }
 
 /**
@@ -404,12 +441,30 @@ export async function runBacklogCli(
   optsIn: RunBacklogCliOpts = {}
 ): Promise<void> {
   const {
-    argv: userArgvEarly,
+    argv: namespaceStripped,
     namespace: parsedNamespace,
     missingValue,
     conflicting,
   } = stripNamespaceFlag(argvIn ?? process.argv.slice(2));
+  // S02 AC14: `--allow-production-write` is a typed global switch (never an env
+  // toggle). Strip it before the apigen parser sees argv, exactly like
+  // `--namespace`; a programmatic `optsIn.allowProductionWrite` wins outright.
+  const {
+    argv: userArgvEarly,
+    allowProductionWrite: parsedAllowProductionWrite,
+  } = stripAllowProductionWriteFlag(namespaceStripped);
   const opts: RunBacklogCliOpts = { ...optsIn };
+  const allowProductionWrite =
+    optsIn.allowProductionWrite ?? parsedAllowProductionWrite;
+  // S02 AC14: assign onto `opts` too — the one-shot `getCtx` below reads the
+  // LOCAL `allowProductionWrite`, but `serve` is dispatched with `opts`
+  // (`runServeCommand(userArgvEarly.slice(1), opts)`) and must carry the
+  // opt-in through `RunServeCommandOpts` into `StartOpts`. Without this line
+  // `serve` armed the production-write gate with `allowProductionWrite:false`
+  // unconditionally and refused EVERY write — including `.mcp.json`'s own
+  // configured server, which launches `serve --transport mcp` with no other
+  // way to opt in (the CRITICAL this assignment fixes).
+  opts.allowProductionWrite = allowProductionWrite;
 
   // D1/D3: reject a malformed `--namespace` BEFORE doing anything else with
   // it — never silently fall through to `buildBacklogEnv`'s own default (an
@@ -544,6 +599,28 @@ export async function runBacklogCli(
         'embedding:\n' +
         '  enabled: false\n'
     );
+  }
+  // 8c5a3ba5 (G1): a non-production namespace must never alias another store
+  // through ADHD_BACKLOG_DATABASE_PATH. Checked here, after the sandbox root is
+  // settled and before anything opens or prints a store path, so `sandbox-path`
+  // cannot report an isolated-looking root over a production dbPath.
+  const dbOverrideProbe = buildBacklogEnv({
+    scope: opts.scope,
+    adhdRoot: opts.adhdRoot,
+    namespace,
+  });
+  const escapedDbOverride = nonProductionDbOverrideEscape(dbOverrideProbe);
+  if (escapedDbOverride !== undefined) {
+    const env = errorEnvelope(
+      'invalid_argument',
+      `Invalid argument "ADHD_BACKLOG_DATABASE_PATH": the "${namespace}" namespace ` +
+        `refuses a database path outside its own data directory (${dirname(dbOverrideProbe.files.db)}) ` +
+        `because it would alias another store: ${escapedDbOverride}. ` +
+        'Unset ADHD_BACKLOG_DATABASE_PATH, or point it inside the namespace data directory.'
+    );
+    console.log(JSON.stringify(env));
+    process.exitCode = exitCodeForEnvelope(env);
+    return;
   }
   // BUG-BACKLOG-SANDBOX-IRCACHE-LEAK-001: `--namespace sandbox`'s promise is
   // "diverts the store away from the (fake) production HOME entirely, and
@@ -811,6 +888,21 @@ export async function runBacklogCli(
     searchArgv = outcome.argv;
   }
 
+  // `get <uid>` (4d24f105 AC10.2) is the same kind of argv translation:
+  // `get <uid>` -> `get --input '{"uid":"<uid>"}'`. A malformed positional
+  // form is rejected here with the exact working invocation.
+  if (searchArgv === undefined) {
+    const getOutcome = translateGetPositional(userArgvEarly);
+    if (getOutcome.kind === 'error') {
+      console.error(
+        JSON.stringify({ code: 'invalid_argument', message: getOutcome.message })
+      );
+      process.exitCode = 2;
+      return;
+    }
+    if (getOutcome.kind === 'argv') searchArgv = getOutcome.argv;
+  }
+
   // Opened lazily, at most once, only if `getCtx()` is actually invoked (a
   // dispatched command reaching a real function) — never for `--help`,
   // no-args, an unknown command, or a bad-flag rejection, all of which `run()`
@@ -828,11 +920,31 @@ export async function runBacklogCli(
       // BUG-002: open through `resolveBacklogDbPath` so ADHD_BACKLOG_DATABASE_PATH
       // (→ config.db.path) actually redirects the store; `env.files.db` is only
       // the fallback.
+      const dbPath = resolveBacklogDbPath(env);
       const store = await openGraphBacklogStore(
-        resolveBacklogDbPath(env),
+        dbPath,
         env.config.db.busyTimeoutMs
       );
-      opened = { store, ctx: { store, env } };
+      // S02 AC14: attach the production-write gate ONLY when this invocation
+      // actually resolves the live production store; an isolated run
+      // (`--namespace sandbox`/`test`, an explicit root/db override, a non-global
+      // scope) is left ungated.
+      const productionWrite = isLiveProductionStore({
+        namespace: opts.namespace,
+        scope: opts.scope,
+        adhdRoot: opts.adhdRoot,
+        dbPathOverride: env.config.db.path,
+      })
+        ? { isProductionStore: true, allowProductionWrite }
+        : undefined;
+      opened = {
+        store,
+        ctx: {
+          store,
+          env,
+          ...(productionWrite !== undefined ? { productionWrite } : {}),
+        },
+      };
     }
     return opened.ctx;
   };
@@ -897,6 +1009,24 @@ export async function runBacklogCli(
       return;
     }
 
+    // Any other positional after a verb used to die as the bare `Unexpected
+    // positional argument` with no remedy (4d24f105 AC10.2); name the working
+    // `--input` form instead.
+    const positional = detectCliPositionalViolation(
+      prefixedArgv,
+      operations,
+      pkg.schemas
+    );
+    if (positional) {
+      const env = errorEnvelope(
+        'invalid_argument',
+        renderCliPositionalMessage(positional)
+      );
+      console.error(JSON.stringify(env));
+      process.exitCode = exitCodeForEnvelope(env);
+      return;
+    }
+
     await requireRun(cliPlugin)({
       packages: [pkg],
       operations,
@@ -920,7 +1050,7 @@ export async function runBacklogCli(
           isOutcomeEnvelope(result) ? exitCodeForEnvelope(result) : undefined,
       },
       signal: opts.signal ?? new AbortController().signal,
-      logger: testSilentLogger(),
+      logger: cliLogger(),
     });
 
     // BUG-BACKLOG-BATCH-DISCOVERABILITY-001: a per-verb `--help` (e.g.
@@ -941,7 +1071,7 @@ export async function runBacklogCli(
       console.log(
         'See also: `adhd-backlog batch action` — run this SAME operation over ' +
           'many items in one call instead of N one-at-a-time invocations ' +
-          '(skill/SKILL.md §5).'
+          '(skill/REFERENCE.md §8).'
       );
     }
     // BUG-BACKLOG-QUERY-SIMILAR-ANCHOR-UNDOCUMENTED-001: `query`'s per-verb
@@ -961,7 +1091,7 @@ export async function runBacklogCli(
           'throws invalid_argument.\n' +
           '  - view:"projects" | "components" | "locations" list the project/' +
           'component/location registry (optionally scoped by filter.project/' +
-          'filter.component) — see skill/SKILL.md §3a for worked examples.'
+          'filter.component) — see skill/REFERENCE.md §3a for worked examples.'
       );
     }
   } finally {

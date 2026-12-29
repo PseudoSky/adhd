@@ -26,8 +26,12 @@
 import type { AdapterTransaction, StoreAdapter } from '@adhd/sox-store-adapter';
 import type { TypePolicy } from '@adhd/sox-graph-store';
 import { randomUUID, createHash } from 'node:crypto';
+import { bindTxSession, type ISessionStamp } from './session-stamp.js';
 import {
+  AmbiguousReferenceError,
   BacklogWriteError,
+  IssueNotFoundError,
+  IssueNotRestorableError,
   SingleValuedRelationConflictError,
   StaleSupersedeError,
   WriteContentionError,
@@ -36,12 +40,17 @@ import {
 } from './errors.js';
 import {
   type INodeReadExecutor,
+  type IUidCandidate,
   classifyUidRef,
   missingUidError,
   queryLiveUidPrefixCandidates,
   selectUniqueUidCandidate,
   tooShortUidError,
 } from './uid-prefix.js';
+import {
+  type IProductionWriteGate,
+  assertProductionWriteAllowed,
+} from './production-gate.js';
 
 /**
  * The on-write embedding substrate (§4b, FEAT-021) — the narrow slice of
@@ -97,6 +106,21 @@ export interface IWriteStoreHandle {
    */
   readonly typePolicy: TypePolicy;
   /**
+   * (S02 AC14) OPTIONAL write-verb id — request metadata the caller sets (via
+   * `{ ...handle, verb: '<id>' }`) so the production-write gate names the verb
+   * actually attempted in its refusal. A store handle carries no verb of its
+   * own; {@link executeWriteTransaction} REQUIRES one by type
+   * ({@link IVerbedWriteHandle}), so no generic `'write'` fallback exists.
+   * Not part of the store identity; a per-call decoration.
+   */
+  readonly verb?: string;
+  /**
+   * (B-AC5/B-AC6) The session stamp of THIS call, set by the transport wrapper
+   * from the verb input's `sessionId`/`parentSessionId`. Absent => no session
+   * node and no op-event is written. Per-call decoration, like `verb`.
+   */
+  readonly session?: ISessionStamp;
+  /**
    * §4b's on-write embedding substrate — OPTIONAL, mirroring
    * `IDuplicateScanHandle.search`'s own "never silently go dark, but also
    * never hard-fail when unwired" posture (`create-issue.ts`). Absent →
@@ -109,6 +133,15 @@ export interface IWriteStoreHandle {
    * wiring and the touch-vs-supersede scope decision).
    */
   readonly embedding?: IEmbeddingBackend;
+  /**
+   * (S02 AC14) The explicit production-write gate — OPTIONAL and inert when
+   * absent. Only a transport that has positively established the handle points
+   * at the LIVE production store (`cli.ts`/`server.ts`) attaches one; every
+   * direct-store caller (tests, ETL, the library surface) leaves it off, so
+   * this gate can never fail open into a domain-write outage. See
+   * `production-gate.ts` for the refusal contract.
+   */
+  readonly productionWrite?: IProductionWriteGate;
 }
 
 /** A node row as read back inside a transaction, mapped onto the fields the write layer needs. */
@@ -317,8 +350,104 @@ export async function resolveLiveIssueTx(
   // remains here is the supersession CAS check (see this function's doc).
   const row = await resolveUidPrefixTx(tx, uid, { expectedKind: 'issue' });
   if (row.isSuperseded) {
-    throw new StaleSupersedeError(uid);
+    throw new StaleSupersedeError(uid, await currentUidOfTx(tx, row));
   }
+  return row;
+}
+
+/**
+ * The uid a superseded issue lives under NOW — the head of the `SUPERSEDES`
+ * chain starting at `row`, walked INSIDE the caller's transaction so the
+ * answer is authoritative for that snapshot (an `immediate` write transaction
+ * holds the writer lock, so no other writer can extend the chain mid-walk).
+ * Mirrors the read path's `currentUidOf` (`query/resolve.ts`); `undefined`
+ * means "no live successor found", never "none exists". Cycle-safe.
+ */
+export async function currentUidOfTx(
+  tx: INodeReadExecutor,
+  row: ITxNodeRow
+): Promise<string | undefined> {
+  const seen = new Set<number>([row.rowid]);
+  let cursor = row.rowid;
+  let head: string | undefined;
+  for (;;) {
+    const next = await tx.executeGet<{ src: number }>(
+      "SELECT src FROM edge WHERE rel = 'SUPERSEDES' AND dst = ? AND t_invalid IS NULL ORDER BY rowid DESC LIMIT 1",
+      [cursor]
+    );
+    if (!next || seen.has(next.src)) return head;
+    seen.add(next.src);
+    const successor = await tx.executeGet<IRawNodeRow>(
+      'SELECT * FROM node WHERE rowid = ?',
+      [next.src]
+    );
+    if (successor?.t_invalid !== null) return head;
+    head = successor.uid;
+    if (successor.is_superseded !== 1) return head;
+    cursor = next.src;
+  }
+}
+
+/**
+ * (S02 AC14) uid reference → a SOFT-DELETED (`delete`d) `issue` row, inside a
+ * tx — the resolver `restore` needs.
+ *
+ * The inverse of {@link resolveUidPrefixTx}'s liveness filter, deliberately:
+ * it INCLUDES `t_invalid IS NOT NULL` rows (that is the whole point of a
+ * restore) and REFUSES a live one, so a caller cannot "restore" something that
+ * was never deleted. Exact uid is the fast path; a unique prefix is accepted
+ * with the same too-short / ambiguous rules as the live resolver. A uid naming
+ * a non-`issue` kind is `IssueNotFoundError`, exactly as the live path reports.
+ *
+ * @throws IssueNotFoundError when nothing (live or deleted) matches.
+ * @throws IssueNotRestorableError when the exact uid names a LIVE issue
+ *   (`reason: 'live'`) or a SUPERSEDED one (`reason: 'superseded'`) — the
+ *   caller is expected to restore only something `delete` actually retired.
+ * @throws AmbiguousReferenceError when a prefix matches more than one deleted row.
+ */
+export async function resolveRestorableIssueTx(
+  tx: INodeReadExecutor,
+  ref: string
+): Promise<ITxNodeRow> {
+  const exact = await getNodeByUidTx(tx, ref);
+  if (exact) {
+    if (exact.kind !== 'issue') throw new IssueNotFoundError(ref);
+    // A SUPERSEDED row keeps `t_invalid IS NULL` (update's supersede CAS sets
+    // `is_superseded` ONLY — see `resolveLiveIssueTx`), so without this check
+    // it would be reported as 'live'. It is neither live nor restorable:
+    // restoring it would be a no-op `SET t_invalid = NULL` on an already-live
+    // row. Report the accurate reason.
+    if (exact.isSuperseded) {
+      throw new IssueNotRestorableError(ref, 'superseded');
+    }
+    if (exact.tInvalid === null) {
+      throw new IssueNotRestorableError(ref, 'live');
+    }
+    return exact;
+  }
+
+  const refKind = classifyUidRef(ref);
+  if (refKind === 'too-short') throw tooShortUidError(ref);
+  if (refKind !== 'prefix') throw new IssueNotFoundError(ref);
+
+  const lower = ref.toLowerCase();
+  const { rows } = await tx.executeAll<IRawNodeRow>(
+    'SELECT * FROM node WHERE uid >= ? AND uid < ? AND t_invalid IS NOT NULL',
+    [lower, `${lower}\uffff`]
+  );
+  const deletedIssues: IUidCandidate[] = rows
+    .filter((row) => row.kind === 'issue')
+    .map((row) => ({
+      uid: row.uid,
+      kind: row.kind,
+      name: row.name,
+      isSuperseded: row.is_superseded === 1,
+    }));
+  const chosen = selectUniqueUidCandidate(ref, deletedIssues);
+  if (!chosen) throw new IssueNotFoundError(ref, true);
+
+  const row = await getNodeByUidTx(tx, chosen.uid);
+  if (!row) throw new IssueNotFoundError(ref, true);
   return row;
 }
 
@@ -335,7 +464,7 @@ export async function getNodeByRowidTx(
 }
 
 export interface IWriteNodeTxInput {
-  /** The entity-type discriminator — `project`/`component`/`location`/`issue`/`kind`/`edge_kind`/`status`/`priority`/`agent`/`note`/`citation`/`transition`/`audit`/`attestation`/`obligation`/`SPEC` (§3; the SPEC revision kind is added by C10, DESIGN §12). NEVER validated against a closed vocabulary here — the schema is open by design (§0 anti-antipattern 3); the write layer is the only composer of these literals. */
+  /** The entity-type discriminator — `project`/`component`/`location`/`issue`/`kind`/`edge_kind`/`status`/`priority`/`agent`/`note`/`citation`/`transition`/`audit`/`attestation`/`obligation`/`SPEC`/`session`/`op_event`/`reservation` (§3; the SPEC revision kind is added by C10, DESIGN §12; the last three are the S11 shared persistence, see write/session.ts and write/reservation.ts). NEVER validated against a closed vocabulary here — the schema is open by design (§0 anti-antipattern 3); the write layer is the only composer of these literals. */
   kind: string;
   /** The business name (`issue.title`, a catalog row's name, …). Omit for a node with no name (none currently exist in §3's table, but the column is nullable). */
   name?: string;
@@ -897,6 +1026,14 @@ function resolveTransactionMode(): TxMode {
 }
 
 /**
+ * (A-AC13 / `31b37c54`) A write handle that names the verb it is about to run.
+ * {@link executeWriteTransaction} accepts ONLY this shape, so the production
+ * gate's refusal can never fall back to a generic `'write'`: a caller that
+ * forgets `{ ...handle, verb: '<id>' }` fails to compile.
+ */
+export type IVerbedWriteHandle = IWriteStoreHandle & { readonly verb: string };
+
+/**
  * The one transaction wrapper every write verb calls — `store.adapter.transaction(fn,
  * {mode: resolveTransactionMode()})`, which is `'immediate'` (§4c: `BEGIN
  * IMMEDIATE`, the RESERVED-lock-at-BEGIN "compare-and-swap primitive" every
@@ -932,15 +1069,25 @@ function resolveTransactionMode(): TxMode {
  *   not-actually-specified wrapper class.
  */
 export async function executeWriteTransaction<T>(
-  handle: IWriteStoreHandle,
+  handle: IVerbedWriteHandle,
   fn: (tx: AdapterTransaction) => Promise<T>
 ): Promise<T> {
+  // (S02 AC14) The production-write gate runs BEFORE the retry loop opens any
+  // transaction: a refusal is terminal (never retried) and has no side effect.
+  // The verb is request metadata carried on the handle (`handle.verb`) so the
+  // refusal names the operation the caller actually attempted rather than a
+  // generic 'write'.
+  assertProductionWriteAllowed(handle, handle.verb);
   let attempt = 0;
   for (;;) {
     try {
-      return await handle.adapter.transaction(fn, {
-        mode: resolveTransactionMode(),
-      });
+      return await handle.adapter.transaction(
+        (tx: AdapterTransaction) => {
+          bindTxSession(tx, handle.session);
+          return fn(tx);
+        },
+        { mode: resolveTransactionMode() }
+      );
     } catch (err) {
       if (err instanceof BacklogWriteError) throw err;
 

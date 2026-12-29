@@ -1,3 +1,29 @@
+## 0.1.7 (2026-10-07)
+
+### 🚀 Features
+
+- **dispatch:** lane/grant validation, liveness heartbeats, duplicate-dispatch guard, evidence tooling (7ed25125 d794287f 65788fd8 025d3239 f613472b) ([9f556fd7](https://github.com/PseudoSky/adhd/commit/9f556fd7))
+- **agent-core-provider:** merge provider representations into one registry + shared PartialBinding (d3f1f787 D-G(1)) ([eabd654c](https://github.com/PseudoSky/adhd/commit/eabd654c))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.1.6 (2026-10-06)
+
+### 🚀 Features
+
+- **dispatch-orchestrator:** dag.session_id producer stamps every DispatchUnit (fa9d3079/03145a46) ([e8271d77](https://github.com/PseudoSky/adhd/commit/e8271d77))
+- **dispatch-orchestrator:** thread session_id through DispatchUnit + fire (fa9d3079) ([e3d3aa26](https://github.com/PseudoSky/adhd/commit/e3d3aa26))
+
+### 🩹 Fixes
+
+- **dispatch-orchestrator,dispatch-cli:** make HITL reachable from dispatch ([57f53429](https://github.com/PseudoSky/adhd/commit/57f53429))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.4 (2026-09-26)
 
 ### 🚀 Features

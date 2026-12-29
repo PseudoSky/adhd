@@ -15,6 +15,13 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NX_NO_CLOUD: true
+      # Force the onnxruntime-node bindings to the CPU execution provider on the
+      # CPU-only runner. Without this, onnxruntime-node's install script finds no
+      # `nvcc`, "assumes CUDA 12", and downloads the GPU EP; the real-fastembed
+      # e2e suites then fail at runtime loading libonnxruntime_providers_cuda.so
+      # (`libcublasLt.so.12: cannot open shared object file`). This provisions
+      # the CPU EP — it does NOT skip a test.
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,6 +50,17 @@ jobs:
       - name: Enable Corepack (pnpm)
         run: corepack enable
 
+      # The e2e lane runs the real `srt` sandbox (bubblewrap + socat + ripgrep on Linux) and the real
+      # `uvx`-launched shell server. Ubuntu 24.04 also restricts unprivileged user namespaces via
+      # AppArmor, which bubblewrap needs. This provisions them; it does not skip a test.
+      - name: Install sandbox prerequisites (srt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install uv (uvx)
+        uses: astral-sh/setup-uv@v6
+
       - name: Install dependencies
         run: pnpm install
 
@@ -50,17 +68,79 @@ jobs:
       - run: git branch --track main origin/main
         if: ${{ github.event_name == 'pull_request' }}
 
-      - run: npx nx format:check
+      # `format:check` is range-scoped. On a PUSH the base must be the previous
+      # tip (`github.event.before`), NOT the `NX_BASE` that `nx-set-shas` pins to
+      # the last SUCCESSFUL run: once main is red the base freezes, the range
+      # grows on every push, and the gate can never recover on its own (backlog
+      # f1ddfb0c). On a PR, nx-set-shas already supplies the correct merge-base.
+      - name: Format check (push to main)
+        if: github.event_name != 'pull_request'
+        run: npx nx format:check --base=${{ github.event.before }} --head=${{ github.sha }}
+      - name: Format check (pull request)
+        if: github.event_name == 'pull_request'
+        run: npx nx format:check
       # Lane-reachability gate — UNCONDITIONAL, before the lanes (same as
       # .github/workflows/pull-request.yml): proves every gate file invokes
       # every target in GATE_TARGETS (tools/gate/lane-gate.mjs), that no
       # `test.dependsOn` re-couples `e2e`, that every `e2e` lane is cached, and
       # that `publish` reaches every declared `e2e`.
       - run: node tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs
+      # G12 planning record (595965cc T43) over the pushed range; a new branch or a first push has no
+      # usable "before", so it checks the head commit alone.
+      - name: Planning record check (G12, advisory)
+        continue-on-error: true
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          before="$BEFORE_SHA"
+          case "$before" in ""|0000000000000000000000000000000000000000) before="HEAD~1" ;; esac
+          node tools/nx-plugins/test/routing/test-routing.mjs check --range "$before..HEAD"
+      # G4 skip/todo expiry (595965cc T32): every marker names a tracking item and an unexpired date, or is in
+      # the legacy baseline, which only shrinks.
+      - name: Skip and todo expiry check (G4)
+        run: node tools/nx-plugins/test/executors/wiring/check-skip-expiry.mjs
+      # G9 header lint (595965cc T34): a test's tier is judged against its code, P/H/X carry a fidelity-gap statement,
+      # and a new test has a header; legacy files are baselined and the baseline only shrinks.
+      - name: Test header and tier check (G9)
+        run: node tools/nx-plugins/test/executors/wiring/check-test-headers.mjs
+      # Lockfile freshness (backlog 4f26493e AC2): pnpm-lock.yaml must match every
+      # package.json. `pnpm install` above is already frozen under CI, but this
+      # step names the offending package.json/specifier, and the teeth step proves
+      # the gate goes red on a drifted fixture and regenerates green.
+      - run: npx nx run @adhd/source:check-lockfile-fresh
+      - run: npx nx run @adhd/source:lockfile-gate-teeth
+      # Declared-dependency hash teeth (fbbb1464 AC3/AC4): the e2e proof that a bumped
+      # installed version flips the lint/sync-deps-check hashes. Lane e2e (ADR-0009).
+      - run: npx nx run @adhd/source:declared-deps-hash-teeth
+      # Evidence tooling (backlog 65788fd8): check-suite-tree-state, commit-mine and
+      # audit-closed-items, each with a negative control; the exit code gates.
+      - name: Evidence tooling gates
+        run: npx nx run @adhd/source:evidence-gates
+      # Published-vs-source parity (backlog 420a7051): no publishable project's
+      # source version may be behind its published-state.json version.
+      - name: Published-vs-source version parity
+        run: npx nx run @adhd/source:check-published-parity
       - run: npx nx affected -t lint test build verify-dist-load
       # `e2e` is the resource-heavy lane (2026-09-28, backlog-e2e-cache-separation;
       # canonical list: tools/gate/lane-gate.mjs — GATE_TARGETS = ['test','e2e']).
       # It binds real ports and spawns real servers/processes, so it runs in its
       # OWN step at --parallel=1, never mixed into the --parallel run above. A
       # regression in these suites must not ship green.
+      - name: Prepare the backlog embedding model
+        run: bash .github/scripts/prepare-backlog-e2e-model.sh
       - run: npx nx affected -t e2e --parallel=1
+        env:
+          # The Vitest reporter contract asserts the plain summary text.
+          FORCE_COLOR: '0'
+      # Actionable Store demo acceptance (backlog ddceb069): drives every DEMO
+      # beat and the R1-R7 refusal controls through the BUILT backlog CLI; the
+      # exit code gates. The second target proves a broken R-control turns the
+      # runner red, so the gate cannot go vacuous.
+      - name: Demo acceptance (actionable-store)
+        run: npx nx run @adhd/source:demo-acceptance
+      - name: Demo acceptance teeth (broken control must fail)
+        run: npx nx run @adhd/source:demo-acceptance-teeth
+      # Tree-clean gate — LAST step (backlog e92e2b92): any tracked-file change or
+      # stray untracked file produced by the commands above fails the job.
+      - name: Tree-clean gate
+        run: npx nx run @adhd/source:check-tree-clean

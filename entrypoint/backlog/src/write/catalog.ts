@@ -22,6 +22,7 @@
  *   script in this task's scope.
  */
 
+import type { ISessionStamp } from './session-stamp.js';
 import type { AdapterTransaction } from '@adhd/sox-store-adapter';
 import {
   CaseVariantNameError,
@@ -44,7 +45,6 @@ import {
   writeNodeTx,
 } from './tx.js';
 import { writeAudit } from './audit.js';
-import { defaultCitationAllowedExternalRoots } from './citation-path.js';
 import type {
   IComponentSummary,
   ILocationSummary,
@@ -655,6 +655,39 @@ export const EDGE_KIND_TABLE: readonly IEdgeKindRule[] = [
     multiplicity: '1:n',
   },
   {
+    // A-AC5 / e54bd58b (S02.S2): the n:m MEMBERSHIP join — an issue belongs to
+    // every component its primary placement or its citations reach. INTERNAL:
+    // not on `relate`'s public rel union (ADR-0007 D4). `owns_component`
+    // remains the single primary owner; see `write/membership.ts`.
+    rel: 'in_component',
+    sourceKind: 'issue',
+    targetKind: 'component',
+    multiplicity: 'n:m',
+  },
+  {
+    // B-AC5 / 91a8c640 (S11.S2): an append-only op-event belongs to exactly one
+    // session. INTERNAL (not on `relate`'s rel union); see `write/session.ts`.
+    rel: 'in_session',
+    sourceKind: 'op_event',
+    targetKind: 'session',
+    multiplicity: 'n:1',
+  },
+  {
+    // B-AC5: a session has at most one parent session (S1.1 under S1).
+    rel: 'child_of_session',
+    sourceKind: 'session',
+    targetKind: 'session',
+    multiplicity: 'n:1',
+  },
+  {
+    // B-AC1 / 46cf1086 (S11.R1): an issue's claim reservations — the live one
+    // and the ended history. INTERNAL; see `write/reservation.ts`.
+    rel: 'has_reservation',
+    sourceKind: 'issue',
+    targetKind: 'reservation',
+    multiplicity: '1:n',
+  },
+  {
     rel: 'has_kind',
     sourceKind: 'issue',
     targetKind: 'kind',
@@ -897,15 +930,20 @@ export interface IProjectPolicy {
    * rejected, and an arbitrary absolute path outside every root is never
    * readable. Only the resulting `sha` is persisted — never file content.
    *
-   * This layer defaults to the EMPTY array, and {@link resolveProjectPolicy}'s
-   * injected runtime default (`defaultCitationAllowedExternalRoots()`) is ALSO
-   * empty — there is NO machine-global default root (BUG 62059b57 follow-up:
+   * This layer defaults to the EMPTY array — there is NO machine-global default root (BUG 62059b57 follow-up:
    * the store's `~/.adhd/backlog` data home is not citable). A project opts
    * into the external carve-out by naming roots here; an empty array (the
    * default, or an explicit `[]`) leaves it disabled. This is TYPED,
    * per-project config — deliberately never an environment toggle.
    */
   readonly citationAllowedExternalRoots: readonly string[];
+  /**
+   * Actors (beyond a note's own author) permitted to soft-remove a note via
+   * `removeNote`. Typed per-project config, never a caller-supplied list: a
+   * caller who could name their own allowance would bypass the gate. Empty
+   * (the default) means author-only.
+   */
+  readonly noteRemovers: readonly string[];
   readonly defaultStatus?: string;
   readonly defaultKind?: string;
   readonly dedupeScanEnabled: boolean;
@@ -962,12 +1000,10 @@ const DEFAULT_PROJECT_POLICY: IProjectPolicy = Object.freeze({
   transitionRequiresNote: true,
   citationRequired: false,
   citationRequiresSha: true,
-  // Frozen empty PLACEHOLDER, not the real default: `resolveProjectPolicy`
-  // injects `defaultCitationAllowedExternalRoots()` on every resolve rather
-  // than baking it into this module-load constant. The runtime default is also
-  // empty (no machine-global root), so an explicitly-empty policy array and the
-  // default coincide — both mean "no external roots".
+  // No machine-global default root: absent/malformed/empty all mean "no external roots".
   citationAllowedExternalRoots: Object.freeze([]),
+  // Author-only note removal unless a project names extra removers (§2).
+  noteRemovers: Object.freeze([]),
   dedupeScanEnabled: true,
   dedupeThreshold: 0.8,
   claimStaleAfterMin: 30,
@@ -995,10 +1031,7 @@ export function resolveProjectPolicy(
 ): IProjectPolicy {
   const raw = project.metadata?.policy;
   if (raw === null || typeof raw !== 'object')
-    return {
-      ...DEFAULT_PROJECT_POLICY,
-      citationAllowedExternalRoots: defaultCitationAllowedExternalRoots(),
-    };
+    return { ...DEFAULT_PROJECT_POLICY };
   const policy = raw as Partial<IProjectPolicy>;
   return {
     transitionRequiresNote:
@@ -1008,11 +1041,9 @@ export function resolveProjectPolicy(
       policy.citationRequired ?? DEFAULT_PROJECT_POLICY.citationRequired,
     citationRequiresSha:
       policy.citationRequiresSha ?? DEFAULT_PROJECT_POLICY.citationRequiresSha,
-    // Validated then injected on both branches (this one and the no-`policy`
-    // object branch above): a malformed value falls back to the runtime default
-    // rather than being spread, and `defaultCitationAllowedExternalRoots()` is
-    // read at CALL time, never frozen at module load.
+    // Validated: a malformed value falls back to the empty array rather than being spread.
     citationAllowedExternalRoots: resolveCitationAllowedExternalRoots(policy),
+    noteRemovers: resolveNoteRemovers(policy),
     defaultStatus: policy.defaultStatus,
     defaultKind: policy.defaultKind,
     dedupeScanEnabled:
@@ -1062,9 +1093,24 @@ function resolveCitationAllowedExternalRoots(
   // type is a LIE at runtime — the value comes from parsed JSON — and this
   // guard is exactly what makes the runtime match the type.
   const raw: unknown = policy.citationAllowedExternalRoots;
-  if (raw === undefined) return defaultCitationAllowedExternalRoots();
+  if (raw === undefined) return [];
   if (!Array.isArray(raw) || !raw.every((root) => typeof root === 'string')) {
-    return defaultCitationAllowedExternalRoots();
+    return [];
+  }
+  return raw;
+}
+
+/**
+ * Validate `project_policy.noteRemovers` (the `removeNote` allow-list). Same
+ * contract as {@link resolveCitationAllowedExternalRoots}: the blob is parsed
+ * JSON, so any non-`string[]` value falls back to the empty array (author-only),
+ * the narrowest possible surface, rather than spreading a string into characters.
+ */
+function resolveNoteRemovers(policy: Partial<IProjectPolicy>): readonly string[] {
+  const raw: unknown = policy.noteRemovers;
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.every((actor) => typeof actor === 'string')) {
+    return [];
   }
   return raw;
 }
@@ -1123,7 +1169,7 @@ function mergeBusinessFields(
   return merged;
 }
 
-export interface IUpsertProjectInput {
+export interface IUpsertProjectInput extends ISessionStamp {
   /** The business key `project` is upserted by (§3a, §4). */
   name: string;
   path?: string;
@@ -1172,7 +1218,7 @@ export async function upsertProject(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, (tx) =>
+  return executeWriteTransaction({ ...handle, verb: 'upsert-project' }, (tx) =>
     upsertProjectTx(tx, handle, input)
   );
 }
@@ -1362,7 +1408,7 @@ export async function upsertProjectTx(
   };
 }
 
-export interface IUpsertComponentInput {
+export interface IUpsertComponentInput extends ISessionStamp {
   /** `project` reference — `uid` or `name` (§6.1's disambiguation-by-shape rule), resolved-ONLY, never minted. */
   project: string;
   /** The business key `component` is upserted by, scoped to `project` (§3a, §4: "upsert by `(project, name)`"). */
@@ -1408,7 +1454,7 @@ export async function upsertComponent(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, (tx) =>
+  return executeWriteTransaction({ ...handle, verb: 'upsert-component' }, (tx) =>
     upsertComponentTx(tx, handle, input)
   );
 }
@@ -1528,7 +1574,7 @@ export const VALID_LOCATION_TYPES: readonly ILocationType[] = [
   'tool',
 ];
 
-export interface IUpsertLocationInput {
+export interface IUpsertLocationInput extends ISessionStamp {
   /**
    * `component` reference — `uid` or `name` (§6.1's disambiguation-by-shape
    * rule). A bare NAME is ambiguous on its own (component names are unique
@@ -1594,7 +1640,7 @@ export async function upsertLocation(
     );
   }
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'upsert-location' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
 
     let component: IResolvedCatalogRow;
@@ -1688,7 +1734,7 @@ export async function upsertLocation(
   });
 }
 
-export interface IRmLocationInput {
+export interface IRmLocationInput extends ISessionStamp {
   uid: string;
   /** The acting agent's or person's identity (§6.3's opening rule). REQUIRED. */
   by: string;
@@ -1734,7 +1780,7 @@ export async function rmLocation(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'rm-location' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
     const row = await resolveByUidTx(tx, 'location', input.uid);
 

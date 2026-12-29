@@ -32,7 +32,7 @@ resolved by name or `uid`. File the project first — `create` never mints one.
 File every issue with the correct project **and component**: a component-less
 item lands on the project's reserved `(root)` component and is invisible to
 component-scoped queries. The agent-facing filing rules and the real misfiling
-hazards live in [`skill/SKILL.md` §4](skill/SKILL.md).
+hazards live in [`skill/REFERENCE.md` §4](skill/REFERENCE.md).
 
 ```bash
 adhd-backlog upsert-project --input '{
@@ -73,7 +73,7 @@ adhd-backlog create --input '{
 > (`"no-search-backend"` / `"no-embed-query"` / `"no-vector-scores"`) when the
 > pre-write dedupe scan could not run a calibrated comparison; both are absent
 > on a healthy scan and never imply the write failed. Full field notes are in
-> [`skill/SKILL.md` §3](skill/SKILL.md).
+> [`skill/REFERENCE.md` §3](skill/REFERENCE.md).
 
 Query for it:
 
@@ -142,8 +142,11 @@ adhd-backlog claim --input '{"uid":"b3b2da0e-…","by":"agent:worker-1","action"
 
 A citation is `{ file, lines?, context?, symbol? }`, not hand-typed markdown.
 When a project enforces citations, a terminal transition is rejected with
-`precondition_failed` unless every cited file resolves inside the project's own
-registered path. Name a `symbol` and the store shells out to
+`precondition_failed` unless every cited file exists. A revision-pinned citation
+(`revision`) is verified in the repo that actually contains the path: the item's
+own project repo, the git repo enclosing an absolute path, or another registered
+project's repo, so an item can cite a file in a different repo at that repo's
+sha. Name a `symbol` and the store shells out to
 `gitnexus impact <symbol>` at write time to stamp a best-effort `blastRadius`
 on the citation.
 
@@ -230,7 +233,7 @@ writing nothing:
 `actionable` is tri-state (`true` / `false` / `"unknown"`) — `"unknown"` is
 never a green light. The full declare → read → refuse → attest → close
 workflow, the closed predicate grammar, and the permitted-override path are in
-[`skill/SKILL.md` §4](skill/SKILL.md).
+[`skill/REFERENCE.md` §4](skill/REFERENCE.md).
 
 ### 9. Compare-and-swap spec revisions
 
@@ -250,7 +253,7 @@ adhd-backlog spec-check --input '{"uid":"c79b52b0-…"}'
 { "ok": true, "data": { "current_revision": "58b5dfd8-…", "current_token": "sha256:d0bcba4a…", "state": "stale", "method": "none", "reason": "no-token-supplied" } }
 ```
 
-See [`skill/SKILL.md` §5](skill/SKILL.md) for the append/check worked example.
+See [`skill/REFERENCE.md` §5](skill/REFERENCE.md) for the append/check worked example.
 
 ### 10. Live catalogs and dependency-ordered plans
 
@@ -270,7 +273,7 @@ returns a plan's members topologically ordered by their `blocks` edges. Note
 the trap: the `catalog` selector is honoured only with `view:"catalogs"` —
 `{"catalog":"status"}` without it silently returns the ordinary `list` view
 (never catalog `terms`). See
-[`skill/SKILL.md` §6](skill/SKILL.md).
+[`skill/REFERENCE.md` §6](skill/REFERENCE.md).
 
 ## Command surface
 
@@ -282,8 +285,8 @@ and `Unknown option: --<field>. Available: --input`. (`--help` prints a
 "per-field flags are also accepted" footer line; it is generated boilerplate
 that does not hold for these commands — `--input` is the only option they
 accept. The special commands `serve`, `install-skill`, and `search` are the
-exception: they take argv flags and no `--input`.) Thirty operations (the
-29 verbs plus `batch`):
+exception: they take argv flags and no `--input`.) Thirty-three operations (the
+33 verbs plus `batch`):
 
 | Verb              | CLI                             | MCP tool                   |
 | ----------------- | ------------------------------- | -------------------------- |
@@ -299,6 +302,8 @@ exception: they take argv flags and no `--input`.) Thirty operations (the
 | `update`          | `adhd-backlog update`           | `backlog_update`           |
 | `addCitation`     | `adhd-backlog add-citation`     | `backlog_add_citation`     |
 | `removeCitation`  | `adhd-backlog remove-citation`  | `backlog_remove_citation`  |
+| `removeNote`      | `adhd-backlog remove-note`      | `backlog_remove_note`      |
+| `timeline`        | `adhd-backlog timeline`         | `backlog_timeline`         |
 | `transition`      | `adhd-backlog transition`       | `backlog_transition`       |
 | `attest`          | `adhd-backlog attest`           | `backlog_attest`           |
 | `recheck`         | `adhd-backlog recheck`          | `backlog_recheck`          |
@@ -310,6 +315,8 @@ exception: they take argv flags and no `--input`.) Thirty operations (the
 | `relate`          | `adhd-backlog relate`           | `backlog_relate`           |
 | `move`            | `adhd-backlog move`             | `backlog_move`             |
 | `delete`          | `adhd-backlog delete`           | `backlog_delete`           |
+| `remove`          | `adhd-backlog remove`           | `backlog_remove`           |
+| `restore`         | `adhd-backlog restore`          | `backlog_restore`          |
 | `upsertProject`   | `adhd-backlog upsert-project`   | `backlog_upsert_project`   |
 | `upsertComponent` | `adhd-backlog upsert-component` | `backlog_upsert_component` |
 | `upsertLocation`  | `adhd-backlog upsert-location`  | `backlog_upsert_location`  |
@@ -322,13 +329,14 @@ exception: they take argv flags and no `--input`.) Thirty operations (the
 `adhd-backlog <verb>` form shown above, and accepts the explicit namespace
 prefix at any position. `get`/`query`/`lookup`/`embedding-status` and the four
 stats/rollup ops are reads. `create`/`update`/`add-citation`/`remove-citation`/
-`transition`/`claim`/`relate`/`move`/`delete` mutate one issue;
+`remove-note`/`transition`/`claim`/`relate`/`move`/`delete` mutate one issue (`remove`
+permanently retires one, `restore` reverses a `delete`);
 `attest`/`recheck` record anchored evidence,
 and `obligate`/`unobligate` declare or retire a typed requirement that gates a
-transition ([SKILL.md §4](skill/SKILL.md)); `specAppend`/`specCheck` advance
+transition ([REFERENCE.md §4](skill/REFERENCE.md)); `specAppend`/`specCheck` advance
 and verify a ticket's spec revisions, and a revision is annotated through
-`attest` with a `SPEC` subject + a `revision:` anchor ([SKILL.md
-§5](skill/SKILL.md)). The
+`attest` with a `SPEC` subject + a `revision:` anchor ([REFERENCE.md
+§5](skill/REFERENCE.md)). The
 `upsert*`/`rmLocation` verbs manage the **registry** (projects, components,
 locations), and `mergeProject`/`rmProject` collapse or retire project rows.
 `batch action` fans any one of them out over many items.
@@ -370,7 +378,7 @@ none of them is a filtered row set with an honest "how many matched" count.
 > or evidence. An item with an unsatisfied `block`-severity obligation
 > (`fields:["verdict"]` reports `actionable:false`) still appears in `ready`.
 > To find actionable work, read `fields:["verdict"]`; do not use `ready`.
-> Full definition: [`skill/SKILL.md` §3](skill/SKILL.md).
+> Full definition: [`skill/REFERENCE.md` §3](skill/REFERENCE.md).
 
 A derived `_score` always carries its provenance: `_score_kind` is `'rrf'`
 (the fused text+vec rank `view:'similar'` and semantic list reads use),
@@ -423,7 +431,12 @@ directory target is rejected as a non-retryable `validation` error.
 Pin a citation to a git revision with `revision` (a branch, tag, or sha) to cite
 a file that exists **only on an unmerged branch** — the target is read from
 `git show <revision>:<path>` rather than the working tree, so the sha is a real
-content hash even though the file is not checked out.
+content hash even though the file is not checked out. The revision is tried in
+the item's own project repo first, then (for an absolute `file`) the git repo
+that encloses it, then the repos of the other registered projects; a repo-relative
+`file` can therefore resolve in a sibling project's repo. The citation is refused
+only when no repo contains the file at that revision, and the error lists every
+repo tried.
 
 The item-level **`gitContext`** is separate from a citation's own `context`:
 it records the repo disclosure contract's `<active git context>` — the first
@@ -435,7 +448,7 @@ the item's `Citations:` block. Omit it and nothing is stored.
 ### Which build these docs describe
 
 These docs describe `entrypoint/backlog/dist/index.js` built from the revision
-captured here, which mounts 29 verbs — including the citation
+captured here, which mounts 31 verbs — including the citation
 (`add-citation`/`remove-citation`), obligation
 (`obligate`/`unobligate`), spec-pointer (`spec-append`/`spec-check`),
 and catalog (`query --input '{"view":"catalogs"}'`) surfaces. A **globally
@@ -444,7 +457,20 @@ published/installed); on such a build `gitContext` may be rejected with
 `invalid_argument`, and the stats/rollup ops (`priority-matrix` /
 `part-of-rollup` / `open-curve` / `report`) and the obligation/spec verbs may be
 absent. Run `adhd-backlog --help` and compare it against
-[§1 of SKILL.md](skill/SKILL.md) if a documented field or verb is refused.
+[§1 of REFERENCE.md](skill/REFERENCE.md) if a documented field or verb is refused.
+
+### Output streams (CLI)
+
+stdout carries the outcome envelope: `{"ok":true,"data":…}` on success, or
+`{"ok":false,"error":{code,message,details}}` when the verb reports a failure. A reported
+failure exits with the code for its error (for example 1 for `item_not_found`, 2 for
+`validation`); the full mapping is `CLI_EXIT_CODE` in `src/envelope.ts`. An invocation the CLI cannot
+dispatch, such as a required `--input` that is missing, exits 2 with a `{code,message}`
+error on stderr instead. The per-call trace (`→ backlog <verb>`, with `command` and `ms`)
+is written to the sox durable log, `~/.adhd/sox-ecosystem/backlog/logs`, or to a
+`backlog-sandbox-logs-*` temp directory under `--namespace sandbox`. Set
+`ADHD_BACKLOG_LOG_LEVEL` to `trace|debug|info|warn|error|fatal` to change the threshold
+(default `info`), or `silent` to drop trace records.
 
 ## Build & startup
 
@@ -512,7 +538,7 @@ into a narrower scope.
 
 | Setting            | Env var                                               | Default                       | Notes                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------ | ----------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Database path      | `ADHD_BACKLOG_DATABASE_PATH`                          | resolved under the scope root | Where the graph store's data file lives                                                                                                                                                                                                                                                                                                                                                                 |
+| Database path      | `ADHD_BACKLOG_DATABASE_PATH`                          | resolved under the scope root | Where the graph store's data file lives. A `--namespace sandbox` or `--namespace test` run refuses (`invalid_argument`, non-zero exit) a path outside its own data directory, so it never aliases the production store |
 | Write busy timeout | `ADHD_BACKLOG_DATABASE_BUSY_TIMEOUT_MS`               | `5000`                        | How long a write waits on a contended lock before giving up                                                                                                                                                                                                                                                                                                                                             |
 | Log level          | `ADHD_BACKLOG_LOG_LEVEL`                              | `info`                        | `trace`\|`debug`\|`info`\|`warn`\|`error`\|`fatal`\|`silent`                                                                                                                                                                                                                                                                                                                                            |
 | Scope              | `ADHD_BACKLOG_SCOPE` (falls back to `ADHD_ENV_SCOPE`) | `global`                      | Which store root to resolve against                                                                                                                                                                                                                                                                                                                                                                     |
@@ -535,7 +561,8 @@ semantic search unconfigured rather than failing to start.
 
 ## Further docs
 
-- [`skill/SKILL.md`](skill/SKILL.md) — the full agent-facing command surface, worked examples, and filing rules.
+- [`skill/SKILL.md`](skill/SKILL.md) — the one-screen agent quick reference (the verbs with exact `--input` forms; ≤ 6 KB, test-enforced).
+- [`skill/REFERENCE.md`](skill/REFERENCE.md) — the full agent-facing command surface, worked examples, and filing rules.
 - [`SPEC.md`](SPEC.md) — the functional specification: operation surface, status vocabulary, acceptance criteria.
 - [`DATA_MODEL.md`](DATA_MODEL.md) — the node/edge model this package reads and writes.
 - [`CHANGELOG.md`](CHANGELOG.md) — version history.
@@ -544,3 +571,19 @@ semantic search unconfigured rather than failing to start.
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md). This package is MIT-licensed under
 [`LICENSE`](LICENSE); security policy: [`SECURITY.md`](../../SECURITY.md).
+
+
+## Sessions, reservations, timeline and the joined evidence model
+
+Mutating verbs accept `sessionId`/`parentSessionId`; each such call appends one
+append-only op-event, `claim`/`renew`/`release` persist a reservation, and
+`timeline {sessionId}` reconstructs what a session (and its child sessions) did; `timeline` with no `sessionId` lists every session's ops from the last 7 days
+(`since` widens or narrows the window).
+`query {view:"reservations"|"sessions"|"orphaned-parents"|"registry-orphans"}` and
+`query {projection:"byCitationPath", path}` are the store-wide reads. Placement is n:m with
+one primary owner (`get {fields:["primaryOwner","memberships"]}`); citations check that
+the evidence exists, recording `unverified-with-reason` rather than dropping it; `transition`
+to SUPERSEDED takes an optional closed `reason` and `supersededBy`. See `skill/REFERENCE.md` §13
+and `SPEC.md`'s S02/S11 appendix. The membership backfill is
+`tools/backfill/membership-backfill.ts` (dry-run by default; `--apply`, `--reverse <journal>`;
+a path under `~/.adhd/backlog/production/` additionally requires `--allow-production-write`).

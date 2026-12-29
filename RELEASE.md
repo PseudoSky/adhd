@@ -3,6 +3,8 @@
 > **Status:** Pre-release draft — the changes below are committed to `main` but not yet published
 > as a tagged release. See [CHANGELOG.md](./CHANGELOG.md) for the full line-by-line record.
 
+> Pipeline definition (commit → published artifact): [docs/PIPELINE.md](./docs/PIPELINE.md).
+
 **54 packages published to npm** across 7 domains (agent, apigen, backlog, data, dispatch, environment, workspace). **42 shipped capabilities** verified, 1 roadmap, 1 deprecated. **All 54 published packages** now have capability documentation.
 
 ---
@@ -58,7 +60,7 @@ The monorepo's release pipeline is now built on 5 custom Nx plugins with 10+ exe
 | Plugin                 | Executors                                                                            | Purpose                                |
 | ---------------------- | ------------------------------------------------------------------------------------ | -------------------------------------- |
 | `@adhd/nx-build`       | `version`, `publish`, `reconcile`, `manifest`, `verify-dist-load`, `hygiene`, `link` | Full release lifecycle                 |
-| `@adhd/nx-deps`        | `sync-deps`, `sync-deps-check`                                                       | Dependency range reconciliation        |
+| `@adhd/nx-deps`        | `sync-deps`                                                                        | Dependency range reconciliation        |
 | `@adhd/nx-assets`      | `copy`                                                                               | README/CHANGELOG to dist               |
 | `@adhd/nx-secret-scan` | `scan`                                                                               | Credential detection (whole-repo task) |
 | `@adhd/nx-test`        | `wiring`                                                                             | Test configuration verification        |
@@ -139,7 +141,7 @@ The code-first API generation framework reaches a new level of maturity:
 
 - **Package scaffolding**: Must use `npx nx g @adhd/workspace-codegen-nx:<tier>` — the old `scripts/generate-lib.sh` exits 1 with a deprecation message. Pass the **bare name** (the generator composes the full `<domain>-<tier>-<name>`).
 - **Build**: Run `pnpm run build` — never `tsc` directly. The build pipeline is `build → dist-manifest → verify-dist-load → publish-hygiene → publish`, all via Nx targets.
-- **Release**: `pnpm release` (= `build` + `version` + `publish`). Use `pnpm release:dry` for preview. The `version` task uses `published-state.json` for cache — run `npx nx run-many -t reconcile` to refetch if the cache diverges from reality.
+- **Release**: `pnpm release` (the pending set from `pnpm release:pending`, then test gate, `build`, `version` waves, `publish` waves, in dependency order). `pnpm release:pending` lists what needs a release in ~1–2 s with no build. Use `pnpm release:dry` for preview. The `version` task uses `published-state.json` for cache — run `npx nx run-many -t reconcile` to refetch if the cache diverges from reality.
 - **Pre-commit hook**: Runs `nx affected -t lint` with `CI=true`. If lint auto-fixes a dependency range (via `sync-deps`), the commit is FAILED — review the diff, `git add` the fixed `package.json`, and retry.
 - **Nx cache**: Never use `--skip-nx-cache` — it creates a stale cached entry that can overwrite your fresh dist. Use `npx nx reset` instead of a clean rebuild.
 

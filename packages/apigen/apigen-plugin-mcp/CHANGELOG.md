@@ -1,3 +1,77 @@
+## 0.3.8 (2026-12-27)
+
+### 🩹 Fixes
+
+- **apigen-plugin-mcp:** a stdio server now exits on SIGTERM while its client keeps stdin open ([aa34c2469](https://github.com/PseudoSky/adhd/commit/aa34c2469))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.3.7 (2026-12-26)
+
+### 🩹 Fixes
+
+- **deps:** require sox-telemetry 0.4.4 ([3c58801c3](https://github.com/PseudoSky/adhd/commit/3c58801c3)). sonic-boom is not changed for installers: pino 10.3.1 still resolves sonic-boom 4.x (4.2.1); the stderr hang is fixed in `@adhd/apigen-engine-runtime` 0.3.7.
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.3.6 (2026-10-27)
+
+This was a version bump only for apigen-plugin-mcp to align it with other projects, there were no code changes.
+
+## Unreleased
+
+### 🚀 Features
+
+- `options.terminal`: serve `RunInput.operations` through a dispatch terminal (gateway or proxy routes) with flat `arguments`, the `--use` Layer stack around the terminal, and `CallToolResult` results passed through unchanged.
+- `options.hostTransport`: serve `stdio` mode over a caller-supplied MCP SDK `Transport`.
+- `options.serverInfo`: override the identity advertised in the `initialize` response.
+
+## 0.3.5 (2026-10-21)
+
+### 🩹 Fixes
+
+- **apigen-plugin-mcp:** route generateIndex literals through the shared engine-naming escapers ([933992e0](https://github.com/PseudoSky/adhd/commit/933992e0))
+- **apigen-plugin-mcp:** update generate ([754f49fd](https://github.com/PseudoSky/adhd/commit/754f49fd))
+- **apigen-plugin-mcp:** sanitise generated identifiers from package ids in generate ([a286b457](https://github.com/PseudoSky/adhd/commit/a286b457))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.3.4 (2026-10-15)
+
+This was a version bump only for apigen-plugin-mcp to align it with other projects, there were no code changes.
+
+## 0.3.3 (2026-10-09)
+
+### 🩹 Fixes
+
+- **agent-mcp:** bind loopback 127.0.0.1 by default; apigen hosts and generated servers too (5989ed90) ([c079e826](https://github.com/PseudoSky/adhd/commit/c079e826))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.3.2 (2026-10-03)
+
+### 🚀 Features
+
+- **backlog:** rewire onto @adhd/sox-telemetry 0.4.1 and prove the six tracing tags on one record ([580399a7](https://github.com/PseudoSky/adhd/commit/580399a7))
+- **apigen-plugin-tracing:** require serviceName and namespace backlog tracing as adhd ([8d18a082](https://github.com/PseudoSky/adhd/commit/8d18a082))
+
+### 🩹 Fixes
+
+- **apigen:** engine-supplied Call.transport + real-transport tracing e2e ([509ee4c7](https://github.com/PseudoSky/adhd/commit/509ee4c7))
+- **workspace:** restore the publish gate's heavy lane and canonicalise the gate ([45532731](https://github.com/PseudoSky/adhd/commit/45532731))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.3.0 (2026-09-26)
 
 ### 🚀 Features

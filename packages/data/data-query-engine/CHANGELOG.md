@@ -1,3 +1,75 @@
+## 2.3.10 (2026-10-06)
+
+### 🩹 Fixes
+
+- **data-query-engine:** make canon iterative so deep queries cannot overflow the stack (dqe-canonical-b7d4) ([80054103](https://github.com/PseudoSky/adhd/commit/80054103))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 2.3.9 (2026-10-06)
+
+### 🚀 Features
+
+- **data-query-engine:** fluent `.scan(...)` builder; no `_window` token survives ([6099196c](https://github.com/PseudoSky/adhd/commit/6099196c))
+- ⚠️  **data-query-engine:** implement `_scan` (fold-mode) and retire `_window` ([baffd556](https://github.com/PseudoSky/adhd/commit/baffd556))
+- **data-query-engine:** fluent rollup()/cube() and complete fluent surface ([cd44a542](https://github.com/PseudoSky/adhd/commit/cd44a542))
+- **data-query-engine:** v2 query model, index structures, rule-based planner ([16b0809e](https://github.com/PseudoSky/adhd/commit/16b0809e))
+
+### 🩹 Fixes
+
+- **data-query-engine,data-core-structures:** clear 5 test-audit findings ([ae07b40b](https://github.com/PseudoSky/adhd/commit/ae07b40b))
+- **data-query-engine:** clear all open query-engine findings ([ec2f266c](https://github.com/PseudoSky/adhd/commit/ec2f266c))
+- **data-query-engine:** access/index/order audit fixes (range-index soundness, B+ rank O(log n), roaring bit-31, fenwick/lsm/order_by) + Big-O specs ([f214713d](https://github.com/PseudoSky/adhd/commit/f214713d))
+
+### 🔥 Performance
+
+- **data-query-engine:** O(partition) window fast path (prefix sums + monotonic deque) — resolves unbounded-frame O(n^2) ([a661d8e5](https://github.com/PseudoSky/adhd/commit/a661d8e5))
+
+### ⚠️  Breaking Changes
+
+- **data-query-engine:** implement `_scan` (fold-mode) and retire `_window`  ([baffd556](https://github.com/PseudoSky/adhd/commit/baffd556))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 2.3.8 (2026-10-04)
+
+### 🔥 Performance
+
+- **data-query-engine:** skip no-op sort when order_by is absent/empty (defect 24948077) ([fff48630](https://github.com/PseudoSky/adhd/commit/fff48630))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 2.3.7 (2026-10-03)
+
+### 🚀 Features
+
+- **data-query-engine:** select projection, nested group-by, path-notation parity, date-range ops (SPEC 49a62647) ([e720ce9b](https://github.com/PseudoSky/adhd/commit/e720ce9b))
+- **data-query-engine:** group_by/aggregate/having + window/output/top_n (SPEC 49a62647) ([afe3fdec](https://github.com/PseudoSky/adhd/commit/afe3fdec))
+
+### 🔥 Performance
+
+- **data-query-engine:** hoist parseOrderBy out of the order_by comparator ([79438073](https://github.com/PseudoSky/adhd/commit/79438073))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 2.3.5 (2026-10-03)
+
+### 🚀 Features
+
+- **data-query-engine:** ISO-8601 duration period filtering via the _period operator ([a2e69dd6](https://github.com/PseudoSky/adhd/commit/a2e69dd6))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 2.3.4 (2026-09-30)
 
 ### 🩹 Fixes

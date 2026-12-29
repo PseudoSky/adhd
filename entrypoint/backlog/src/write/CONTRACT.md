@@ -11,9 +11,9 @@ files to make its own verb easier is silently changing semantics under the
 other eight agents building in parallel.
 
 Every export below was read directly out of the current file (paths and line
-numbers are cited per-export). Nothing here is guessed. Counts: `tx.ts` — 26
-exports, `catalog.ts` — 17 exports, `errors.ts` — 21 exports, `audit.ts` — 3
-exports. **Total: 67 exports.** (C10 added `updateNodeMetaTx` to `tx.ts`;
+numbers are cited per-export). Nothing here is guessed. Counts: `tx.ts` — 27
+exports, `catalog.ts` — 17 exports, `errors.ts` — 25 exports, `audit.ts` — 3
+exports. **Total: 72 exports.** (C10 added `updateNodeMetaTx` to `tx.ts`;
 Wave 2 (C4–C6) added `InvalidPredicateError`, `ObligationNotFoundError`,
 `ObligationUnsatisfiedError`, `OverrideNotPermittedError` and
 `PreconditionRefusedError`, and C10 added `SpecRevisionConflictError` to
@@ -78,9 +78,9 @@ catalog surface with `lifecycle:"deprecated"` + `replacedBy`.
 
 ---
 
-## `tx.ts` (26 exports)
+## `tx.ts` (27 exports)
 
-### `IWriteStoreHandle` — interface (`tx.ts:89`)
+### `IWriteStoreHandle` — interface (`tx.ts:98`)
 
 ```ts
 export interface IWriteStoreHandle {
@@ -95,7 +95,7 @@ Guarantees: the two dependencies every write verb needs — the raw
 `GraphBackend` was constructed with. Constructed once at store-open time and
 threaded through every write verb.
 
-### `ITxNodeRow` — interface (`tx.ts:115`)
+### `ITxNodeRow` — interface (`tx.ts:148`)
 
 ```ts
 export interface ITxNodeRow {
@@ -114,7 +114,7 @@ Guarantees: the shape every node row read back inside a transaction is mapped
 onto — `metadata` is always either a parsed object or `undefined` (never a
 raw JSON string, never a thrown parse error).
 
-### `nowISO()` — function (`tx.ts:168`)
+### `nowISO()` — function (`tx.ts:201`)
 
 ```ts
 export function nowISO(): string;
@@ -123,7 +123,7 @@ export function nowISO(): string;
 Guarantees: returns the current UTC timestamp in the exact ISO-8601 shape
 `@adhd/sox-graph-store` stamps every row with.
 
-### `sha256Hex(input)` — function (`tx.ts:173`)
+### `sha256Hex(input)` — function (`tx.ts:206`)
 
 ```ts
 export function sha256Hex(input: string | Buffer): string;
@@ -133,7 +133,7 @@ Guarantees: `sha256` hex digest of the given content — used for citation and
 audit content-addressing; NEVER the library's own dedupe hash (that is
 trim+lowercase, computed separately inside `writeNodeTx`).
 
-### `canonicalJSONStringify(value)` — function (`tx.ts:185`)
+### `canonicalJSONStringify(value)` — function (`tx.ts:218`)
 
 ```ts
 export function canonicalJSONStringify(value: Record<string, unknown>): string;
@@ -144,7 +144,7 @@ nesting level and `undefined` values omitted (never serialized as `null`) —
 the one canonical form both `audit.sha` and `transition.sha` are computed
 over.
 
-### `getNodeByUidTx(tx, uid)` — function (`tx.ts:208`)
+### `getNodeByUidTx(tx, uid)` — function (`tx.ts:241`)
 
 ```ts
 export async function getNodeByUidTx(tx: INodeReadExecutor, uid: string): Promise<ITxNodeRow | null>;
@@ -158,7 +158,7 @@ that need "live only" check `row.tInvalid === null` themselves). The
 — an `AdapterTransaction`, a `StoreAdapter`, or graph-store's
 `GraphTransaction`.
 
-### `resolveUidPrefixTx(exec, ref, opts?)` — function (`tx.ts:237`)
+### `resolveUidPrefixTx(exec, ref, opts?)` — function (`tx.ts:270`)
 
 ```ts
 export async function resolveUidPrefixTx(
@@ -177,7 +177,21 @@ a prefix matching ≥2 live rows of the expected kind throws
 `resolveLiveIssueTx` and `catalog.ts`'s `resolveByUidTx` both delegate here,
 so every issue verb and `rm-location` share ONE prefix contract.
 
-### `getNodeByRowidTx(tx, rowid)` — function (`tx.ts:326`)
+### `resolveRestorableIssueTx(tx, ref)` — function (`tx.ts:408`)
+
+```ts
+export async function resolveRestorableIssueTx(tx: INodeReadExecutor, ref: string): Promise<ITxNodeRow>;
+```
+
+Guarantees (S02 AC14): the `restore` inverse of `resolveUidPrefixTx` — `ref` →
+a SOFT-DELETED (`delete`d) `issue` row inside `tx`. It INCLUDES
+`t_invalid IS NOT NULL` rows (the whole point of a restore) and REFUSES a live
+or SUPERSEDED one with `IssueNotRestorableError` (`reason: 'live'` /
+`'superseded'`). Exact uid is the fast path; a unique prefix is accepted with
+the same too-short/ambiguous rules. `IssueNotFoundError` when nothing matches;
+`AmbiguousReferenceError` when a prefix matches more than one deleted row.
+
+### `getNodeByRowidTx(tx, rowid)` — function (`tx.ts:455`)
 
 ```ts
 export async function getNodeByRowidTx(tx: AdapterTransaction, rowid: number): Promise<ITxNodeRow | null>;
@@ -186,7 +200,7 @@ export async function getNodeByRowidTx(tx: AdapterTransaction, rowid: number): P
 Guarantees: same as `getNodeByUidTx`, keyed by internal `rowid` instead —
 used to resolve an edge endpoint's kind without a redundant round trip.
 
-### `IWriteNodeTxInput` — interface (`tx.ts:337`)
+### `IWriteNodeTxInput` — interface (`tx.ts:466`)
 
 ```ts
 export interface IWriteNodeTxInput {
@@ -208,7 +222,7 @@ atomic instant. `skipDedupe` is typed `never` — declaring it on an input
 object literal is a compile error; see `writeNodeTx`'s own guarantee below
 for why.
 
-### `writeNodeTx(tx, input)` — function (`tx.ts:480`)
+### `writeNodeTx(tx, input)` — function (`tx.ts:609`)
 
 ```ts
 export async function writeNodeTx(tx: AdapterTransaction, input: IWriteNodeTxInput): Promise<{ rowid: number; uid: string }>;
@@ -223,7 +237,7 @@ the library's content-hash-SELECT-then-maybe-insert behavior. SPEC.md §1/§4
 this function never runs that SELECT for any kind at all: always a fresh
 INSERT, always a fresh `crypto.randomUUID()` uid.
 
-### `EdgeMultiplicity` — type (`tx.ts:558`)
+### `EdgeMultiplicity` — type (`tx.ts:687`)
 
 ```ts
 export type EdgeMultiplicity = 'n:1' | '1:n' | 'n:m';
@@ -233,7 +247,7 @@ Guarantees: the closed set of multiplicity values every `edge_kind` rule
 declares. `n:1` caps the edge's SOURCE out-degree at one; `1:n` caps the
 TARGET in-degree at one; `n:m` is uncapped on both sides.
 
-### `IEdgeKindRule` — interface (`tx.ts:560`)
+### `IEdgeKindRule` — interface (`tx.ts:689`)
 
 ```ts
 export interface IEdgeKindRule {
@@ -250,7 +264,7 @@ source-kind match — now used by TWO rels: `audits` (a subject of any kind) and
 since C10, `attests` (an attestation may be keyed to an `issue` OR a `SPEC`
 revision).
 
-### `IWriteEdgeTxInput` — interface (`tx.ts:568`)
+### `IWriteEdgeTxInput` — interface (`tx.ts:697`)
 
 ```ts
 export interface IWriteEdgeTxInput {
@@ -275,7 +289,7 @@ one call — `rule` must be the caller's own already-resolved `edge_kind` rule
 follows the same one-logical-write-one-timestamp rule as
 `IWriteNodeTxInput.at`.
 
-### `writeEdgeTx(tx, input)` — function (`tx.ts:672`)
+### `writeEdgeTx(tx, input)` — function (`tx.ts:801`)
 
 ```ts
 export async function writeEdgeTx(tx: AdapterTransaction, input: IWriteEdgeTxInput): Promise<void>;
@@ -289,7 +303,7 @@ mismatch), enforces `checkMultiplicityTx`'s capped-side conflict check
 CONFLICT(src, dst, rel) DO UPDATE` / re-livening (`t_invalid = NULL`) as the
 library's own `writeEdgeInternal`, issued against `tx`.
 
-### `BacklogEdgeKindMismatchError` — class (`tx.ts:735`)
+### `BacklogEdgeKindMismatchError` — class (`tx.ts:864`)
 
 ```ts
 export class BacklogEdgeKindMismatchError extends BacklogWriteError {
@@ -304,7 +318,7 @@ does not match the actual endpoint being written — a write-layer composition
 defect, expected to be unreachable in practice; fails loudly rather than
 writing a mismatched edge.
 
-### `IInvalidateEdgeTxInput` — interface (`tx.ts:751`)
+### `IInvalidateEdgeTxInput` — interface (`tx.ts:880`)
 
 ```ts
 export interface IInvalidateEdgeTxInput {
@@ -319,7 +333,7 @@ export interface IInvalidateEdgeTxInput {
 Guarantees: everything `invalidateEdgeTx` needs to invalidate one live edge,
 with an optional human-readable `reason` merged into the edge's `meta`.
 
-### `invalidateEdgeTx(tx, input)` — function (`tx.ts:770`)
+### `invalidateEdgeTx(tx, input)` — function (`tx.ts:899`)
 
 ```ts
 export async function invalidateEdgeTx(tx: AdapterTransaction, input: IInvalidateEdgeTxInput): Promise<void>;
@@ -330,7 +344,7 @@ no-op if the edge is already invalidated or absent; otherwise sets
 `t_invalid` and merges `invalidatedAt`/`invalidatedReason` into `meta`,
 issued against `tx`.
 
-### `updateNodeMetaTx(tx, uid, patch, expectedRevision)` — function (`tx.ts:811`)
+### `updateNodeMetaTx(tx, uid, patch, expectedRevision)` — function (`tx.ts:940`)
 
 ```ts
 export async function updateNodeMetaTx(tx: AdapterTransaction, uid: string, patch: Record<string, unknown>, expectedRevision: number): Promise<number | null>;
@@ -347,14 +361,17 @@ per-node CAS, DESIGN §2 Primitive 1) and exists solely for C10's spec pointer
 (`meta.spec_revision`); no other verb may adopt it without a new decision. A
 node with no `meta.revision` reads as revision `0`.
 
-### `executeWriteTransaction(handle, fn)` — function (`tx.ts:934`)
+### `executeWriteTransaction(handle, fn)` — function (`tx.ts:1071`)
 
 ```ts
 export async function executeWriteTransaction<T>(handle: IWriteStoreHandle, fn: (tx: AdapterTransaction) => Promise<T>): Promise<T>;
 ```
 
-Guarantees: the ONE transaction wrapper every write verb calls. Opens
-`handle.adapter.transaction(fn, { mode: <resolved mode> })` where the mode is
+Guarantees: the ONE transaction wrapper every write verb calls. Before opening
+any transaction it runs the S02 AC14 production-write gate, naming the verb
+from `handle.verb` (request metadata the caller sets via `{ ...handle, verb:
+'<id>' }`; absent ⇒ `'write'`) — a refusal is terminal and side-effect-free.
+Then opens `handle.adapter.transaction(fn, { mode: <resolved mode> })` where the mode is
 `'immediate'` in every normal run (see the `ADHD_BACKLOG_UNSAFE_TX_MODE`
 contract below) and layers the retry contract on top: a thrown
 `BacklogWriteError` is rethrown untouched (already-decided, terminal);
@@ -548,7 +565,7 @@ export function deprecatedKindReplacement(name: string): string | undefined;
 Guarantees: the case-folded in-code replacement for a deprecated `kind` name,
 or `undefined` when the name is not one of `DEPRECATED_KIND_NAMES`.
 
-### `VALID_LOCATION_TYPES` — const (`catalog.ts:1525`)
+### `VALID_LOCATION_TYPES` — const (`catalog.ts:1571`)
 
 ```ts
 export const VALID_LOCATION_TYPES: readonly ILocationType[];
@@ -631,7 +648,7 @@ gate `supersedes`/`duplicate_of` use, with no `part_of`-specific code path.
 Re-adding the SAME parent is a no-op (`noop: true`). A multi-parent model would
 require changing this row's multiplicity, not special-casing `part_of`.
 
-### `resolveEdgeKindTx(tx, rel)` — function (`catalog.ts:819`)
+### `resolveEdgeKindTx(tx, rel)` — function (`catalog.ts:852`)
 
 ```ts
 export async function resolveEdgeKindTx(tx: AdapterTransaction, rel: string): Promise<IEdgeKindRule>;
@@ -646,7 +663,7 @@ row (corrupt or missing `meta` keys) is invalidated and replaced in the SAME
 `CatalogNotFoundError('edge_kind', rel)` if `rel` isn't in
 `EDGE_KIND_TABLE` at all.
 
-### `IProjectPolicy` — interface (`catalog.ts:887`)
+### `IProjectPolicy` — interface (`catalog.ts:920`)
 
 ```ts
 export interface IProjectPolicy {
@@ -654,6 +671,7 @@ export interface IProjectPolicy {
   readonly citationRequired: boolean;
   readonly citationRequiresSha: boolean;
   readonly citationAllowedExternalRoots: readonly string[];
+  readonly noteRemovers: readonly string[];
   readonly defaultStatus?: string;
   readonly defaultKind?: string;
   readonly dedupeScanEnabled: boolean;
@@ -671,7 +689,9 @@ export interface IProjectPolicy {
 ```
 
 Guarantees: every field is `readonly` at the type level. `allowedStatuses`/
-`allowedKinds` empty means "no restriction." `citationAllowedExternalRoots`
+`allowedKinds` empty means "no restriction." `noteRemovers` is the actor list,
+beyond a note's own author, permitted to run `remove-note`; empty (the default)
+means author-only, and a malformed value falls back to empty. `citationAllowedExternalRoots`
 is external absolute roots a citation may be read from, IN ADDITION to the
 project's own `metadata.path` root (BUG c6d35272): a citation target is
 accepted iff its canonical (symlink-resolved) path lies within the project
@@ -700,7 +720,7 @@ minimum title-token Jaccard for the SECOND independent signal — cosine alone i
 never sufficient cross-project. All four are data (never env toggles) resolved
 by `resolveProjectPolicy` over `DEFAULT_PROJECT_POLICY`.
 
-### `resolveProjectPolicy(project)` — function (`catalog.ts:993`)
+### `resolveProjectPolicy(project)` — function (`catalog.ts:1029`)
 
 ```ts
 export function resolveProjectPolicy(project: IResolvedProjectRow): IProjectPolicy;
@@ -740,25 +760,15 @@ behind `IProjectPolicy.citationAllowedExternalRoots`. Pure path resolution:
 no file CONTENT is ever read here; only canonical (`realpath`) paths are
 computed and compared.
 
-### `defaultCitationAllowedExternalRoots()` — function (`citation-path.ts:78`)
+There is NO machine-global default external root (and no always-empty
+default-roots function — 82e2c109 removed that indirection). The runtime's own
+data home `~/.adhd/backlog` is the STORE's home, not an evidence tree: it
+contains only the machine-global backlog database and its `backup-*`/`backups/`
+snapshots, so granting it would let a citation resolve INTO the shared backlog
+graph (BUG 62059b57 follow-up). Projects opt into specific external roots via
+`citationAllowedExternalRoots`; an absent or malformed value means none.
 
-```ts
-export function defaultCitationAllowedExternalRoots(): string[];
-```
-
-Returns `[]` — there is NO machine-global default root. The runtime's own data
-home `~/.adhd/backlog` is the STORE's home, not an evidence tree: it contains
-only the machine-global backlog database
-(`production/data/backlog-v2.db`) and its `backup-*`/`backups/` snapshots
-(plus a `test/` store), so granting it would let a citation resolve INTO the
-shared backlog graph (BUG 62059b57 follow-up — the earlier narrowing from
-`~/.adhd` stopped one directory too high). Projects opt into specific external
-roots via `citationAllowedExternalRoots`; the carve-out mechanism is
-unchanged. Read LAZILY on every `resolveProjectPolicy` call (never a
-module-load constant), so the call surface stays stable if a legitimate
-machine-global root is ever re-introduced.
-
-### `displayExternalRoot(root)` — function (`citation-path.ts:89`)
+### `displayExternalRoot(root)` — function (`citation-path.ts:67`)
 
 ```ts
 export function displayExternalRoot(root: string): string;
@@ -767,7 +777,7 @@ export function displayExternalRoot(root: string): string;
 `~`-anchors a root under the current home directory; returns the absolute path
 otherwise. Used only to render `CitationUnverifiableError` messages.
 
-### `isPathWithin(root, candidate)` — function (`citation-path.ts:106`)
+### `isPathWithin(root, candidate)` — function (`citation-path.ts:84`)
 
 ```ts
 export function isPathWithin(root: string, candidate: string): boolean;
@@ -776,7 +786,7 @@ export function isPathWithin(root: string, candidate: string): boolean;
 Lexical containment via `path.relative` — never a bare `startsWith`, which a
 name-prefix sibling (`/repo` vs `/repo-evil`) would defeat.
 
-### `isMissingPathError(err)` — function (`citation-path.ts:132`)
+### `isMissingPathError(err)` — function (`citation-path.ts:110`)
 
 ```ts
 export function isMissingPathError(err: unknown): boolean;
@@ -789,7 +799,7 @@ other code (`EACCES`, `EISDIR`, `ELOOP`, …) is a real I/O failure. Shared by
 follow-up) so the taxonomy cannot drift. NOT used by `tools/etl/citation.ts`,
 which deliberately also exempts `EISDIR`.
 
-### `canonicalizePath(p)` — function (`citation-path.ts:150`)
+### `canonicalizePath(p)` — function (`citation-path.ts:128`)
 
 ```ts
 export async function canonicalizePath(p: string): Promise<string>;
@@ -798,7 +808,7 @@ export async function canonicalizePath(p: string): Promise<string>;
 `realpath` of `p`; on ENOENT/ENOTDIR, realpaths the nearest EXISTING ancestor
 and re-joins the non-existent tail. Any other errno propagates untouched.
 
-### `IResolvedCitationTarget` — interface (`citation-path.ts:166`)
+### `IResolvedCitationTarget` — interface (`citation-path.ts:144`)
 
 ```ts
 export interface IResolvedCitationTarget {
@@ -807,7 +817,7 @@ export interface IResolvedCitationTarget {
 }
 ```
 
-### `resolveCitationTarget(projectRoot, file, allowedRoots)` — function (`citation-path.ts:184`)
+### `resolveCitationTarget(projectRoot, file, allowedRoots)` — function (`citation-path.ts:166`)
 
 ```ts
 export async function resolveCitationTarget(
@@ -832,7 +842,7 @@ The ONE copy of §8.5's citation-sha rule (`create`/`transition`/`update`/
 by a `has_citation` edge; the ONE contract lives in the `citation.ts` leaf
 (`src/citation.ts`), which this module encodes to / decodes from.
 
-### `computeCitationSha(project, file, revision, allowedExternalRoots, siblingRoots?)` — function (`citation.ts:248`)
+### `computeCitationSha(project, file, revision, allowedExternalRoots, siblingRoots?)` — function (`citation.ts:412`)
 
 ```ts
 export async function computeCitationSha(
@@ -846,44 +856,50 @@ export async function computeCitationSha(
 
 §8.5's two-branch rule. Branch 1: a path-less project degrades to the
 `"unverified"` sentinel. Branch 2a: a `revision` resolves the target from
-`git show <revision>:<path>` (so a branch-only file is citable). Branch 2b: the
+`git show <revision>:<path>` (so a branch-only file is citable), tried in the
+item's project repo, then (absolute path) the git repo enclosing the file, then
+every other registered project's repo (`siblingRoots`); the first that resolves
+wins and an unresolved revision records every repo tried
+(`ICitationVerification.triedRepos`, echoed by `CitationUnverifiableError`). Branch 2b: the
 working-tree read, canonical containment against the project root ∪
 `allowedExternalRoots`.
 
-### `computeCitationShas(project, citations, allowedExternalRoots, siblingRoots?)` — function (`citation.ts:287`)
+### `computeCitationShas(project, citations, allowedExternalRoots, siblingRoots?)` — function (`citation.ts:458`)
 
 The filesystem/git half of the pre-resolve, with NO policy gate — callable on
 its own by `update`'s diff-emitter, which defers the gate until it knows which
 citations are actually being added.
 
-### `assertCitationShasVerifiable(project, policy, citations, shas, verb)` — function (`citation.ts:322`)
+### `assertCitationShasVerifiable(project, policy, citations, shas, verb)` — function (`citation.ts:493`)
 
-Enforce `citationRequiresSha` over an already-computed sha list. Only where
-verification is possible (a known project `path`) is an `"unverified"` sha a
-hard `CitationUnverifiableError`; a path-less project records `sha:"unverified"`
-and logs the waiver.
+Enforce `citationRequiresSha` over an already-computed sha list. Only a MISSING
+target or an unresolvable pinned revision, in a project with a known `path`, is
+a hard `CitationUnverifiableError`; every other unverified outcome (abstract
+anchor, over-cap target, directory, path-less project) is persisted with its
+recorded reason — a path-less project records `sha:"unverified"` and logs the
+waiver.
 
-### `resolveCitationShas(project, policy, citations, siblingRoots, verb)` — function (`citation.ts:350`)
+### `resolveCitationShas(project, policy, citations, siblingRoots, verb)` — function (`citation.ts:533`)
 
 `computeCitationShas` + `assertCitationShasVerifiable` — compute AND gate every
 citation, in order.
 
-### `appendCitationTx(tx, handle, params)` — function (`citation.ts:372`)
+### `appendCitationTx(tx, handle, params)` — function (`citation.ts:555`)
 
 Mint ONE `citation` node + its `has_citation` edge against the issue, inside the
 caller's open `tx`. Never writes an audit row (the calling verb owns it).
 
-### `readLiveCitationsTx(tx, issueRowid)` — function (`citation.ts:421`)
+### `readLiveCitationsTx(tx, issueRowid)` — function (`citation.ts:633`)
 
 The LIVE citations currently attached to an issue, each with its `citationKey`
 (`file` + `lines`) — the "live set" `update`'s diff compares a desired set to.
 
-### `removeCitationTx(tx, params)` — function (`citation.ts:452`)
+### `removeCitationTx(tx, params)` — function (`citation.ts:664`)
 
 Bi-temporally invalidate ONE citation: its node (merged `invalidatedAt` /
 `invalidatedReason`) AND its `has_citation` edge. Never writes an audit row.
 
-### `IAddCitationInput` — interface (`citation.ts:521`)
+### `IAddCitationInput` — interface (`citation.ts:743`)
 
 ```ts
 export interface IAddCitationInput {
@@ -893,12 +909,12 @@ export interface IAddCitationInput {
 }
 ```
 
-### `addCitation(handle, input)` — function (`citation.ts:554`)
+### `addCitation(handle, input)` — function (`citation.ts:776`)
 
 One `immediate` transaction: resolve the issue → mint the citation node + edge →
 audit. The sha is computed before the transaction opens.
 
-### `IRemoveCitationInput` — interface (`citation.ts:626`)
+### `IRemoveCitationInput` — interface (`citation.ts:852`)
 
 ```ts
 export interface IRemoveCitationInput {
@@ -908,7 +924,7 @@ export interface IRemoveCitationInput {
 }
 ```
 
-### `removeCitation(handle, input)` — function (`citation.ts:653`)
+### `removeCitation(handle, input)` — function (`citation.ts:879`)
 
 One `immediate` transaction: resolve the citation by its OWN uid → invalidate
 the node + edge → audit. `CitationNotFoundError` when the uid is not a live
@@ -916,9 +932,9 @@ citation (absent, already removed, or a foreign kind).
 
 ---
 
-## `errors.ts` (22 exports)
+## `errors.ts` (25 exports)
 
-### `WriteErrorCode` — type (`errors.ts:41`)
+### `WriteErrorCode` — type (`errors.ts:40`)
 
 ```ts
 export type WriteErrorCode = 'E_CONTENTION' | 'E_CONSTRAINT' | 'E_VALIDATION' | 'E_IO';
@@ -926,7 +942,7 @@ export type WriteErrorCode = 'E_CONTENTION' | 'E_CONSTRAINT' | 'E_VALIDATION' | 
 
 Guarantees: the closed code union every `IWriteError` carries.
 
-### `IWriteError` — interface (`errors.ts:55`)
+### `IWriteError` — interface (`errors.ts:54`)
 
 ```ts
 export interface IWriteError {
@@ -943,7 +959,7 @@ failure — never the shape a caller of a write verb receives directly (they
 only ever catch a named `BacklogWriteError` subclass). `cause` is never
 swallowed.
 
-### `BacklogWriteError` — abstract class (`errors.ts:71`)
+### `BacklogWriteError` — abstract class (`errors.ts:70`)
 
 ```ts
 export abstract class BacklogWriteError extends Error implements IWriteError {
@@ -959,7 +975,7 @@ Guarantees: common base for every transport-facing error the write layer
 throws. `tx.ts`'s retry loop uses `instanceof BacklogWriteError` to recognize
 an already-decided, terminal failure and rethrow it untouched.
 
-### `WriteContentionError` — class (`errors.ts:97`)
+### `WriteContentionError` — class (`errors.ts:96`)
 
 ```ts
 export class WriteContentionError extends BacklogWriteError {
@@ -973,7 +989,7 @@ Guarantees: thrown after `E_CONTENTION` exhausts the retry budget (3 total
 attempts). `retryable` stays `true` even on exhaustion — the caller, not the
 write layer, owns any retry beyond this bound.
 
-### `WriteIOError` — class (`errors.ts:126`)
+### `WriteIOError` — class (`errors.ts:125`)
 
 ```ts
 export class WriteIOError extends BacklogWriteError {
@@ -998,7 +1014,7 @@ the `backlog.write.io_failure` telemetry event with `origin`
 (`transaction`|`citation_sha`), `retryable`, `error`, `error_code` and
 `stack`.
 
-### `StaleSupersedeError` — class (`errors.ts:215`)
+### `StaleSupersedeError` — class (`errors.ts:214`)
 
 ```ts
 export class StaleSupersedeError extends BacklogWriteError {
@@ -1012,7 +1028,7 @@ Guarantees: the one deliberate `E_CONSTRAINT` this spec's own CAS raises —
 thrown when `supersede`'s `is_superseded` guard affects zero rows (a
 concurrent writer already superseded the same target). Never retryable.
 
-### `CatalogNotFoundError` — class (`errors.ts:248`)
+### `CatalogNotFoundError` — class (`errors.ts:247`)
 
 ```ts
 export class CatalogNotFoundError extends BacklogWriteError {
@@ -1026,7 +1042,7 @@ Guarantees: thrown when a `project`/`component`/`kind`/`status`/`priority`/
 `agent`/`edge_kind` reference did not resolve — a uid-shaped ref with no live
 row, or a `project`/`component` name (neither is ever mint-on-miss).
 
-### `AmbiguousReferenceError` — class (`errors.ts:274`)
+### `AmbiguousReferenceError` — class (`errors.ts:273`)
 
 ```ts
 export class AmbiguousReferenceError extends BacklogWriteError {
@@ -1045,7 +1061,7 @@ disambiguate; the resolver NEVER auto-selects. Maps to the distinct envelope
 code `ambiguous_reference` (exit 1) — not `item_not_found` — so a caller can
 branch: a short reference is actionable, an absent uid is not.
 
-### `InvalidArgumentError` — class (`errors.ts:335`)
+### `InvalidArgumentError` — class (`errors.ts:334`)
 
 ```ts
 export class InvalidArgumentError extends BacklogWriteError {
@@ -1058,7 +1074,7 @@ export class InvalidArgumentError extends BacklogWriteError {
 Guarantees: thrown when a caller-supplied argument is missing, blank, or
 fails a project-declared invariant.
 
-### `IssueNotFoundError` — class (`errors.ts:349`)
+### `IssueNotFoundError` — class (`errors.ts:348`)
 
 ```ts
 export class IssueNotFoundError extends BacklogWriteError {
@@ -1070,7 +1086,7 @@ export class IssueNotFoundError extends BacklogWriteError {
 
 Guarantees: thrown when no live `issue` node carries the given `uid`.
 
-### `ClaimHeldError` — class (`errors.ts:375`)
+### `ClaimHeldError` — class (`errors.ts:374`)
 
 ```ts
 export class ClaimHeldError extends BacklogWriteError {
@@ -1083,7 +1099,7 @@ export class ClaimHeldError extends BacklogWriteError {
 Guarantees: thrown by `claim` when the lease is held by someone else, not yet
 stale, and the caller did not pass `force: true`.
 
-### `SingleValuedRelationConflictError` — class (`errors.ts:432`)
+### `SingleValuedRelationConflictError` — class (`errors.ts:460`)
 
 ```ts
 export class SingleValuedRelationConflictError extends BacklogWriteError {
@@ -1104,31 +1120,33 @@ resolve `cappedUid`/`conflictingUid` via different SQL joins, and named
 fields make a source/target field swap a compile error instead of a silent
 message-text bug.
 
-### `CitationUnverifiableError` — class (`errors.ts:478`)
+### `CitationUnverifiableError` — class (`errors.ts:508`)
 
 ```ts
+export type CitationUnverifiableReason = 'target-missing' | 'revision-unresolved';
 export class CitationUnverifiableError extends BacklogWriteError {
   readonly code: 'E_VALIDATION';
   readonly retryable: false;
   constructor(
     public readonly target: string,
-    public readonly allowedExternalRoots: readonly string[]
+    public readonly reason?: CitationUnverifiableReason // default 'target-missing'
   );
 }
 ```
 
-Guarantees: thrown when a citation's `sha` resolves to the `"unverified"`
-sentinel and `project_policy.citationRequiresSha` (default `true`) rejects
-that. Applies only where verification is possible — a project with a non-empty
-`path` whose citation target is missing OR whose canonical path lies outside
-the project root AND every `citationAllowedExternalRoots` entry (BUG
-c6d35272); a path-less project records `sha:"unverified"` verbatim instead.
-The message names the allowed external roots (`~`-anchored) and the
-`project_policy.citationAllowedExternalRoots` field that controls them, so the
-rejection is actionable; with an empty allowlist (the default, or an explicit
-`[]`) it instead names the project root and says the policy array is empty.
+Guarantees: thrown ONLY when the evidence does not exist and
+`project_policy.citationRequiresSha` (default `true`) rejects that — the target
+is missing, or the pinned revision does not contain it — and only where
+verification is possible (the project has a non-empty `path`). Every other
+unverifiable citation is PERSISTED `unverified-with-reason`, never a hard
+refusal (ADR-0007 #8; SPEC-SET S02.C2 "never drop, never abort"): an abstract
+`url:`/`registry:`/`query:` anchor (`abstract-anchor-unchecked`), a target over
+`MAX_CITATION_BYTES` (64 MiB, hashed as a stream, never loaded whole;
+`target-too-large`), a directory, a non-file target and a path-less project
+(`sha:"unverified"` verbatim, waiver logged). A persisted unverified citation
+reads back with `verification:'unverified-with-reason'` and its `unverifiedReason`.
 
-### `CitationTargetIsDirectoryError` — class (`errors.ts:524`)
+### `CitationTargetIsDirectoryError` — class (`errors.ts:545`)
 
 ```ts
 export class CitationTargetIsDirectoryError extends BacklogWriteError {
@@ -1144,7 +1162,7 @@ has no content to hash, so the payload can never succeed as-is; nothing is
 written. The mapping from a citation read error to this class or to
 `WriteIOError` lives in `errors.ts`'s `citationReadError` (56a2133e).
 
-### `NoteRequiredError` — class (`errors.ts:554`)
+### `NoteRequiredError` — class (`errors.ts:575`)
 
 ```ts
 export class NoteRequiredError extends BacklogWriteError {
@@ -1157,7 +1175,7 @@ export class NoteRequiredError extends BacklogWriteError {
 Guarantees: thrown by `transition` when `project_policy.transitionRequiresNote`
 (default `true`) is set and no `note` was given.
 
-### `CitationRequiredError` — class (`errors.ts:566`)
+### `CitationRequiredError` — class (`errors.ts:587`)
 
 ```ts
 export class CitationRequiredError extends BacklogWriteError {
@@ -1171,7 +1189,7 @@ Guarantees: thrown by `transition` when `project_policy.citationRequired`
 (default `false`) is set, the target status is terminal, and no citation was
 given.
 
-### `BacklogValidationError` — class (`errors.ts:589`)
+### `BacklogValidationError` — class (`errors.ts:610`)
 
 ```ts
 export class BacklogValidationError extends BacklogWriteError {
@@ -1186,7 +1204,7 @@ or an out-of-range/non-integral `limit`) — deliberately the SAME
 `E_VALIDATION`-class member of this same error union, not a parallel one, so
 a `query`/`get` caller catches it identically to any write-verb error.
 
-### `AnchorLocatorInvalidError` — class (`errors.ts:604`)
+### `AnchorLocatorInvalidError` — class (`errors.ts:625`)
 
 ```ts
 export class AnchorLocatorInvalidError extends BacklogWriteError {
@@ -1201,7 +1219,7 @@ Guarantees: a supplied anchor locator is outside the closed grammar
 is a bare `path:line` with no `digest`. A caller-input mistake — `E_VALIDATION`,
 never retryable; nothing is written.
 
-### `AttestationNotFoundError` — class (`errors.ts:623`)
+### `AttestationNotFoundError` — class (`errors.ts:644`)
 
 ```ts
 export class AttestationNotFoundError extends BacklogWriteError {
@@ -1216,7 +1234,7 @@ node. Distinct from `IssueNotFoundError` (an `issue` uid) and
 `CatalogNotFoundError`, so a caller can branch on the missing record kind;
 `E_VALIDATION`, never retryable.
 
-### `InvalidPredicateError` — class (`errors.ts:645`)
+### `InvalidPredicateError` — class (`errors.ts:666`)
 
 ```ts
 export class InvalidPredicateError extends BacklogWriteError {
@@ -1231,7 +1249,7 @@ predicate core — an unknown `op`, a missing/ill-typed leaf, an unexpected extr
 key, or `evidence.min < 1`. Raised before any transaction opens, so an invalid
 predicate never holds a write lock; `E_VALIDATION`, never retryable.
 
-### `ObligationNotFoundError` — class (`errors.ts:660`)
+### `ObligationNotFoundError` — class (`errors.ts:681`)
 
 ```ts
 export class ObligationNotFoundError extends BacklogWriteError {
@@ -1245,7 +1263,7 @@ Guarantees: thrown by `unobligate` when the named uid is not a live `obligation`
 node. Distinct from `IssueNotFoundError` / `AttestationNotFoundError`, so a
 caller can branch on the missing record kind; `E_VALIDATION`, never retryable.
 
-### `SpecRevisionConflictError` — class (`errors.ts:682`)
+### `SpecRevisionConflictError` — class (`errors.ts:703`)
 
 ```ts
 export class SpecRevisionConflictError extends BacklogWriteError {
@@ -1261,7 +1279,7 @@ EXPLICITLY to the envelope code `precondition_failed` in `api.ts`'s
 `ERROR_CLASS_TO_ENVELOPE_CODE` (AC6); the `E_VALIDATION` fallthrough would
 otherwise return `validation`. No write runs.
 
-### `classifyDriverError(err)` — function (`errors.ts:733`)
+### `classifyDriverError(err)` — function (`errors.ts:754`)
 
 ```ts
 export function classifyDriverError(err: unknown): IWriteError;
@@ -1276,7 +1294,7 @@ distinguishes a recognized-but-unclassified database error (`E_IO`,
 (`E_IO`, `retryable: false` — never retried, since it never even reached the
 driver).
 
-### `ObligationUnsatisfiedError(refusal)` — class (`errors.ts:815`)
+### `ObligationUnsatisfiedError(refusal)` — class (`errors.ts:836`)
 
 ```ts
 export class ObligationUnsatisfiedError extends BacklogWriteError {
@@ -1294,7 +1312,7 @@ envelope code `precondition_failed` (exit 1), with the structured refusal in
 a re-read shows the status unchanged. Never retryable. **Additive (C5)** —
 appended after every pre-existing export so no `CONTRACT.md` anchor shifted.
 
-### `OverrideNotPermittedError(obligationUid, actor)` — class (`errors.ts:835`)
+### `OverrideNotPermittedError(obligationUid, actor)` — class (`errors.ts:856`)
 
 ```ts
 export class OverrideNotPermittedError extends BacklogWriteError {
@@ -1311,7 +1329,7 @@ recorded reason (DESIGN §2 Primitive 3), never a configurable boolean. Maps to
 `precondition_failed`; never retryable. **Additive (C5)** — appended after every
 pre-existing export so no `CONTRACT.md` anchor shifted.
 
-### `CitationNotFoundError(uid)` — class (`errors.ts:897`)
+### `CitationNotFoundError(uid)` — class (`errors.ts:918`)
 
 ```ts
 export class CitationNotFoundError extends BacklogWriteError {
@@ -1327,11 +1345,121 @@ node — absent, already removed, or a uid naming a node of a different kind (th
 **Additive** — appended after every pre-existing export so no existing
 `CONTRACT.md` anchor shifted.
 
+### `IssueNotRestorableError(uid, reason)` — class (`errors.ts:937`)
+
+```ts
+export class IssueNotRestorableError extends BacklogWriteError {
+  readonly code: 'E_VALIDATION';
+  readonly retryable: false;
+  constructor(uid: string, reason: 'live' | 'absent' | 'superseded' | 'permanently-removed');
+}
+```
+
+Guarantees (S02 AC14): thrown by `restore` when the uid does not name a
+RESTORABLE (soft-`delete`d) issue — the row is still live (`reason: 'live'`),
+superseded (`reason: 'superseded'`), or permanently `remove`d
+(`reason: 'permanently-removed'`). Maps to `precondition_failed`; nothing is
+written. **Additive** — appended after every pre-existing export.
+
+### `RemoveConfirmationRequiredError(uid)` — class (`errors.ts:965`)
+
+```ts
+export class RemoveConfirmationRequiredError extends BacklogWriteError {
+  readonly code: 'E_VALIDATION';
+  readonly retryable: false;
+  constructor(uid: string);
+}
+```
+
+Guarantees (S02 AC14): thrown by `remove` when `confirm !== true` — the
+irreversible retire requires the explicit typed confirmation, refused before
+any write. Maps to `precondition_failed`. **Additive** — appended after every
+pre-existing export.
+
+### `ProductionWriteRefusedError(verb)` — class (`errors.ts:988`)
+
+```ts
+export class ProductionWriteRefusedError extends BacklogWriteError {
+  readonly code: 'E_VALIDATION';
+  readonly retryable: false;
+  constructor(verb: string);
+}
+```
+
+Guarantees (S02 AC14): thrown by `executeWriteTransaction` when a write targets
+the LIVE production store and no explicit typed opt-in was passed. The gate is
+opened ONLY by a typed opt-in — `--allow-production-write` on the CLI (and in
+the `serve` server args, e.g. `.mcp.json`) — never an ambient env toggle
+(ADR-0013). Maps to `precondition_failed`; refused before any transaction opens,
+so it has no side effect. **Additive** — appended after every pre-existing export.
+
+### `NoteNotFoundError(uid)` — class (`errors.ts:1012`)
+
+```ts
+export class NoteNotFoundError extends BacklogWriteError {
+  readonly code: 'E_VALIDATION';
+  readonly retryable: false;
+  constructor(uid: string);
+}
+```
+
+Guarantees: thrown by `removeNote` when `uid` is not a LIVE `note` node, is
+already removed, names a node of another kind, or has no live owning issue.
+Maps to `item_not_found`. **Additive** — appended after every pre-existing export.
+
+### `NoteRemovalNotPermittedError(noteUid, actor)` — class (`errors.ts:1030`)
+
+```ts
+export class NoteRemovalNotPermittedError extends BacklogWriteError {
+  readonly code: 'E_VALIDATION';
+  readonly retryable: false;
+  constructor(noteUid: string, actor: string);
+}
+```
+
+Guarantees: thrown by `removeNote` before any write when the actor is neither
+the note's recorded author nor listed in the owning project's `noteRemovers`.
+Maps to `precondition_failed`. **Additive** — appended after every pre-existing export.
+
+---
+
+## `note.ts` (4 exports)
+
+### `IRemoveNoteInput` / `IRemoveNoteOutcome` — interfaces (`note.ts:53`, `note.ts:69`)
+
+`IRemoveNoteInput` is `{ uid, by, reason }` (`reason` REQUIRED) plus the session
+stamp. `IRemoveNoteOutcome` is `{ uid, issueUid, invalidated: true }`.
+
+### `mayRemoveNote(policy, author, actor)` — function (`note.ts:155`)
+
+Pure authorization rule: the author always may; anyone else only when listed in
+`policy.noteRemovers`.
+
+### `removeNote(handle, input)` — function (`note.ts:178`)
+
+Guarantees: one `immediate` transaction. Resolves the live `note` by `uid`,
+finds its live owning issue via `has_note`, authorizes against the owning
+project's policy, then bi-temporally invalidates the note node and its
+`has_note` edge (merging `invalidatedReason`/`invalidatedAt`, never replacing
+`meta`). Writes one `note-removed` audit row whose subject is the OWNING ISSUE,
+so the removal appears in that issue's `auditTrail`. Nothing is written on any
+refusal. Rejects `InvalidArgumentError` (blank `uid`/`by`/`reason`, bare role
+`by`), `NoteNotFoundError`, `NoteRemovalNotPermittedError`.
+
+**Identity model.** The removal gate is attribution against the asserted `by`
+(SPEC.md §6.3), not authentication: `removeNote` compares the caller's `by` to
+the note's recorded author and the project's `noteRemovers`, and does not verify
+`by` against a server-side identity. Binding `by` to a server-side identity is a
+tracked follow-up.
+
+`noteRemovers` is store-seeded only today: no write verb sets it, so it takes
+effect only when it is present in the project's stored policy.
+
 ---
 
 ## `audit.ts` (3 exports)
 
-### `IWriteAuditInput` — interface (`audit.ts:45`)
+### `IWriteAuditInput` — interface (`audit.ts:47`)
 
 ```ts
 export interface IWriteAuditInput {
@@ -1355,7 +1483,7 @@ write already opened — there is no other way to call `writeAudit`.
 sentinel. `at` defaults to `nowISO()` but should be reused from the caller's
 own already-computed `now`.
 
-### `IAuditWriteResult` — interface (`audit.ts:63`)
+### `IAuditWriteResult` — interface (`audit.ts:65`)
 
 ```ts
 export interface IAuditWriteResult {
@@ -1368,7 +1496,7 @@ export interface IAuditWriteResult {
 Guarantees: the rowid/uid of the newly-written `audit` node plus its computed
 content-addressing `sha`.
 
-### `writeAudit(input)` — function (`audit.ts:79`)
+### `writeAudit(input)` — function (`audit.ts:81`)
 
 ```ts
 export async function writeAudit(input: IWriteAuditInput): Promise<IAuditWriteResult>;
@@ -1536,3 +1664,15 @@ logical-id resolver: one redirect hop, then the `SUPERSEDES` chain to its head
 THROWS `StaleSupersedeError` on a superseded uid — the split is deliberate:
 `get`/`card`/`stats` want the stale-reference signal, while an attestation
 subject wants the same logical item back.
+
+
+## Additions after the freeze (additive; not part of the frozen export count)
+
+- `IVerbedWriteHandle` — `IWriteStoreHandle & { readonly verb: string }`; `executeWriteTransaction` requires it by type, so the production-write gate always names the real verb (no `'write'` fallback).
+- `currentUidOfTx(tx, row)` — the head of a superseded issue's `SUPERSEDES` chain, walked inside the caller's transaction; `StaleSupersedeError` names it.
+- `ActorMismatchError(verb, actor, heldBy, heldSince?)` — a `transition`/`renew` by a non-holder; envelope code `validation`, `details.reason:"actor_mismatch"`.
+- `membership.ts` — `in_component` n:m membership: `findComponentsForPathTx`, `reconcileMembershipTx` (idempotent; returns its write count), `readMembershipsTx`; `membership-backfill.ts` — `planMembershipBackfill` / `applyMembershipBackfill` / `reverseMembershipBackfill` / `measureMembership`.
+- `session-stamp.ts` / `session.ts` — `ISessionStamp {sessionId?, parentSessionId?}` (extended by every mutating verb input), `bindTxSession`/`sessionOfTx`, `ensureSessionTx`, `appendOpEventTx`; `IWriteStoreHandle.session` carries the call's stamp and `writeAudit` appends the op-event.
+- `reservation.ts` — `collectReservationPathsTx`, `recordReservationTx`, `endReservationsTx`; `claim-lease.ts` — `leaseExpiryOf(claimedAt, staleAfterMin)`.
+- Internal edge kinds (not on `relate`): `in_component`, `in_session`, `child_of_session`, `has_reservation`; internal node kinds: `session`, `op_event`, `reservation`.
+- `transition.ts` — `SUPERSEDE_REASONS`, `SupersedeReason`, `SUPERSEDED_WITHOUT_REASON_WARNING`; `ITransitionInput.supersededBy?`/`reason?`; `ITransitionOutcome.warnings?`.
