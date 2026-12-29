@@ -22,7 +22,7 @@ entrypoint/backlog/
 │   ├── env.ts             # @adhd/environment spec + scope resolution (§6 below)
 │   ├── server.ts          # apigen mount: extract() -> composeSchemas() -> plugin.run() (HTTP/MCP)
 │   ├── cli.ts             # apigen mount: THIRD transport, @adhd/apigen-plugin-cli-output (§7a)
-│   ├── serve.ts           # `backlog serve` host command (singleton-locked, §12)
+│   ├── serve.ts           # `backlog serve` host command (no lock — any number of concurrent instances, §12)
 │   ├── install.ts / install-skill.ts   # scaffolding commands for consumers of the CLI
 │   ├── search-shortcut.ts # `backlog search <text>` convenience argv rewrite
 │   ├── version-info.ts
@@ -43,16 +43,15 @@ entrypoint/backlog/
 │       ├── delete.ts        # delete — invalidate(), never a hard row delete
 │       ├── catalog.ts       # upsertProject/upsertComponent/upsertLocation/rmLocation
 │       ├── audit.ts         # writeAudit — the audit-trail node written by every mutating verb
+│       ├── bootstrap.ts     # bootstrapSemanticStoreMembers — THE per-adapter semantic seam (§9)
+│       ├── embedding-observer.ts   # scheduleIssueEmbedding — post-commit embed/delete round-trip (§9)
 │       ├── errors.ts        # the named E_VALIDATION/E_CONSTRAINT/E_CONTENTION/E_IO error classes
 │       └── tx.ts            # hand-composed, transaction-scoped SQL primitives (§3/§4.3 below)
 │   └── store/
 │       ├── graph-backlog-store.ts  # opens the store via @adhd/sox-store-adapter + createGraphBackend()
 │       ├── type-policy.ts          # the one open-vocabulary TypePolicy every store is opened with
-│       ├── mutate-metadata.ts      # the read-modify-write metadata primitive (§4.3)
 │       ├── immediate-retry.ts      # bounded, jittered retry around a busy/locked `.immediate()` call
-│       ├── embed-queue.ts          # RAG write path — schedules embeds after commit, off the write lock
-│       ├── semantic-search.ts      # the RAG seam — injectable SemanticBackend (§9)
-│       ├── serve-lock.ts           # singleton PID-file lock for `backlog serve` (§12)
+│       ├── vocabulary-guard.ts     # refuse an unrecognized-vocabulary store at open (read-only)
 │       └── signal-cleanup.ts       # SIGINT/SIGTERM store teardown for long-running hosts
 ├── SPEC.md
 ├── DESIGN.md
@@ -182,14 +181,13 @@ export interface GraphBacklogStore {
   readonly adapter: StoreAdapter; // ONLY for the CAS transaction wrapper
   readonly graph: GraphBackend; // all non-CAS reads/writes go through this
   readonly typePolicy: TypePolicy; // the SAME instance graph was constructed with
-  flushEmbeds(): Promise<void>; // RAG durability backstop (§9)
 }
 
 export async function openGraphBacklogStore(dbPath: string, busyTimeoutMs = 5000): Promise<GraphBacklogStore> {
   const adapter = await createStoreAdapter({ dbPath });
   await adapter.pragmaSet('busy_timeout', busyTimeoutMs); // AFTER graph construction — see the gotcha in §12
   const graph = createGraphBackend(adapter, { typePolicy: OPEN_TYPE_POLICY });
-  return { adapter, graph, typePolicy: OPEN_TYPE_POLICY, flushEmbeds: /* ... */ async () => {} };
+  return { adapter, graph, typePolicy: OPEN_TYPE_POLICY };
 }
 ```
 
@@ -244,16 +242,17 @@ Two distinct primitives now cover this, not one:
    same `uid` therefore serialize through the transaction's write lock: the loser
    blocks until the winner commits, then its own read executes against the
    winner's already-committed state.
-2. **`store/mutate-metadata.ts`'s `mutateMetadata`** — a read-full-compute-full-
-   write helper over the library's own (autocommitting) `touch()`, still used
-   where a caller does not need the hand-composed `tx.ts` machinery (e.g. the
-   embedding pipeline's post-commit `embedModel` bookkeeping, §9). It exists
-   because of an unresolved-by-contract ambiguity: whether `touch(id,
-Partial<NodeMeta>)` merges into the existing `metadata` JSON blob or replaces
-   it wholesale. It is confirmed (by reading `@adhd/sox-graph-store`'s published
-   `dist/`) to be a wholesale REPLACE, not a merge — so every caller of `touch`
-   must read the CURRENT full node, compute a full new metadata object, and pass
-   the COMPLETE object, regardless of which primitive it goes through.
+2. **Every metadata mutation now goes through `write/tx.ts`.** The former
+   read-full-compute-full-write `mutateMetadata` helper
+   (`store/mutate-metadata.ts`) is deleted — its last consumer was the dead RAG
+   write path. Where a caller previously used it, the verb's own
+   `executeWriteTransaction` re-fetches the node inside the transaction and
+   writes the complete metadata object through the tx-scoped primitives. The
+   reason it existed still holds and is recorded here: `touch(id,
+   Partial<NodeMeta>)` is a wholesale REPLACE, not a merge (verified against
+   `@adhd/sox-graph-store`'s published `dist/`), so any caller that does go
+   through `touch` must read the CURRENT full node, compute a full new metadata
+   object, and pass the COMPLETE object.
 
 Both primitives are wrapped in `withImmediateRetry` (`store/immediate-retry.ts`)
 — a bounded, jittered exponential backoff that retries only a busy/locked
@@ -460,7 +459,7 @@ layer returns `json`, and a markdown projection is expected to compose that JSON
 result with a separate renderer. There is no markdown parsing/rendering module in
 this package today, and no porting relationship to any external script.
 
-## 9. The RAG seam (embeddings — opt-in, decoupled by default)
+## 9. The RAG seam (embeddings — opt-in, lazy, decoupled by default)
 
 The embedding/vector pipeline is a real, shipping seam, off by default
 (`embedding.enabled`, §6). An unconfigured build has zero hard dependency on an
@@ -468,25 +467,44 @@ embedding/vector substrate: every semantic query input (`filter.semantic`,
 `filter.anchor`, a `similar` view, relevance sort, a `_vector` field) answers a
 typed "not configured" error, never a silently-wrong keyword substitute.
 
-- **`store/semantic-search.ts`** defines `SemanticBackend`, the narrow interface
-  the write layer (post-commit) and the read layer (`query/query.ts`,
-  `query/get.ts`) consult, and `bootstrapSemanticBackend`, which constructs the
-  real backend from the `optionalDependencies` `@adhd/sox-vector-store` +
-  `@adhd/sox-embedding-provider` — never installed unless a host opts in. Every
-  method on the interface is async because the backing store-adapter substrate's
-  entire API is async.
-- **Write-side (`store/embed-queue.ts`):** `createIssue`/`updateIssue` write the
-  node inside its own CAS transaction with NO embedding call inside it — the node
-  is FTS-searchable the instant that transaction commits. `scheduleEmbed` runs
-  strictly AFTER that commit, off the write lock, because an embedding call is a
-  network/inference round trip that must never hold the single write lock every
-  mutation in this store serializes through. A failed embed degrades that one
-  item to FTS-only reachability; it never fails the write that already
-  committed, and the returned promise never rejects into the caller.
-  `GraphBacklogStore.flushEmbeds()` is the durability backstop for a short-lived
-  process: it awaits every embed currently in flight so a CLI process that exits
-  right after a write does not lose a vector that was never given the chance to
-  finish.
+- **`write/bootstrap.ts` — `bootstrapSemanticStoreMembers`** is THE per-adapter
+  semantic path. Given the store's already-open `StoreAdapter`/`GraphBackend`
+  pair, it constructs the real stack from the `optionalDependencies`
+  `@adhd/sox-vector-store` + `@adhd/sox-embedding-provider` (loaded through a
+  non-literal dynamic `import()`, so neither is required at build time) and
+  returns two members:
+  - `embedding: IEmbeddingBackend` (`embedDocument` / `upsertVector` /
+    `deleteVector`) — the write-side handle, keyed on the graph node's rowid.
+  - `search: { backend: StoreSearchBackend, embedQuery, spacePopulated }` — the
+    read-side handle. `spacePopulated()` is a **bounded** `hasVectors` probe
+    (`SELECT 1 … LIMIT 1`), per-query truth read from the durable vector table —
+    never a process-lifetime latch (BUG e19bc9d0).
+
+  The derive is memoized per `StoreAdapter` (only a successful, member-ful
+  result is retained), so a process pays the cold model load once. Absent
+  members are the honest degrade: `scanForDuplicates` reports "scan unavailable"
+  and semantic reads report as unconfigured, never a stub returning empty.
+- **`api.ts` — `ensureSemanticReady`** is the sole call site: `writeHandle` /
+  `queryHandle` invoke it only under their `needsSemantic` gate, so a plain
+  `claim`/`transition`/`query` never pays the cold load (SPEC.md §5b). A bare
+  `text:` query additionally resolves `search.spacePopulated()` and snapshots it
+  onto the handle, because `resolveTextInput` is synchronous.
+- **Write-side (`write/embedding-observer.ts` — `scheduleIssueEmbedding`):**
+  `createIssue`/`updateIssue`/`deleteIssue` write the node inside their own CAS
+  transaction with NO embedding call inside it — the node is FTS-searchable the
+  instant that transaction commits. `scheduleIssueEmbedding` runs strictly AFTER
+  that commit, off the write lock, and writes its own
+  `embedding_upserted`/`embedding_deleted`/`embedding_failed` audit row in a
+  follow-up `immediate` transaction. A failed embed degrades that one item to
+  FTS-only reachability; it never fails the write that already committed, and
+  the returned promise never rejects into the caller. `awaitEmbed: true` awaits
+  that promise before the verb returns — the durability guarantee for a
+  short-lived process. `closeGraphBacklogStore` also runs a bounded close-time
+  drain (`GraphBacklogStore.flushEmbeds()`, backed by `write/embed-drain.ts`'s
+  per-adapter in-flight registry) BEFORE closing the adapter, so a
+  fire-and-forget embed still lands — or, if it cannot settle before the bound,
+  is recorded as a durable `embedding_failed` audit row while the connection is
+  still open. An unrecorded death warns loudly and sets `process.exitCode = 1`.
 - **Dedupe (§2.4):** once embeddings are enabled, `createIssue`'s dedupe scan
   gains a nearest-neighbor candidate source over `content` embeddings, ranked
   against the project's `dedupe_threshold` policy value — `force` still lets a
@@ -563,15 +581,21 @@ back the RAG seam (§9) and are never installed unless a host opts in.
   processes hold concurrent write connections to the same store, serialized
   through the store adapter's own locking (WAL + `busy_timeout` + `BEGIN
 IMMEDIATE`), which is exactly what makes the CAS design in §3/§4 correct. This
-  package additionally enforces one singleton constraint at a narrower scope:
-  **`backlog serve`** (the long-running HTTP/MCP host) takes an
-  `[inv:singleton]` PID-file lock (`store/serve-lock.ts`), keyed on the
-  canonical, realpath'd database path, so two concurrently-running `serve`
-  processes can never both bind the same backing file — a real incident this
-  guard closes. That lock is about one **server process** owning one **serve
-  port/host binding**, never about restricting how many processes may hold write
-  connections to the store itself; ad-hoc CLI/MCP-tool callers continue to write
-  concurrently exactly as §3/§4 describe.
+  applies to `backlog serve` (the long-running HTTP/MCP host) exactly as it
+  applies to any other caller: any number of `serve` processes may run
+  concurrently against the SAME store, with no singleton guard of any kind —
+  a hard requirement for this rewrite (never a PID-file lock, port lock, or any other
+  serialization gate on `serve` itself). An earlier PID-file mutex
+  (`store/serve-lock.ts`) briefly existed after a real incident where two
+  stray concurrent `serve` processes corrupted a production store; deeper
+  investigation found the actual root cause was a since-fixed store-adapter
+  bug (non-canonicalized quiescence check racing a TRUNCATE checkpoint — see
+  STATE.md A16/A17) reachable with no real concurrency hazard at all, and
+  that lock was removed once that was proven and re-verified empirically
+  (three real two-process sustained-write trials, zero failures — STATE.md
+  A17; durable coverage in `src/serve.singleton.e2e.ts`). Ad-hoc CLI/MCP-tool
+  callers and `serve` processes all write concurrently exactly as §3/§4
+  describe, with no special case for `serve`.
 - **The embedding pipeline never shares the store's write-lock transaction** —
   every embed call happens strictly after the subject write has committed (§9),
   so an embedding backend's own thread/process model is never this package's
@@ -587,15 +611,36 @@ IMMEDIATE`), which is exactly what makes the CAS design in §3/§4 correct. This
 
 | DoD clause                 | Test location                                                                                           | Real components exercised                                                                                                                                                                                             |
 | -------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CAS claim race             | `src/write/claim.spec.ts`                                                                               | Concurrent `claim` calls against one real store, driven through a barrier so both are in-flight before either commits — never a `sleep`.                                                                              |
-| Cross-process write safety | `src/write/cross-process-write-safety.spec.ts`, `src/test/fixtures/cross-process-*.ts`                  | Real separate Node processes writing/claiming against one shared temp store file.                                                                                                                                     |
-| Live HTTP mount            | `src/server.spec.ts`                                                                                    | `startBacklogServer({transport:'http', signal})` against a real temp store file, then a real `fetch()` call — unflagged/default-running per `AGENTS.md`'s "Live testing is mandatory" (no paid third party involved). |
-| Live MCP mount             | `src/server.mcp.spec.ts`                                                                                | `startBacklogServer({transport:'mcp', signal})`, driven by a real MCP SDK client over stdio.                                                                                                                          |
+| CAS claim race             | `src/write/claim.e2e.ts`                                                                               | Concurrent `claim` calls against one real store, driven through a barrier so both are in-flight before either commits — never a `sleep`.                                                                              |
+| Cross-process write safety | `src/write/cross-process-write-safety.e2e.ts`, `src/test/fixtures/cross-process-*.ts`                  | Real separate Node processes writing/claiming against one shared temp store file.                                                                                                                                     |
+| Live HTTP mount            | `src/server.e2e.ts`                                                                                     | `startBacklogServer({transport:'http', signal})` against a real temp store file, then a real `fetch()` call — resource-consuming (binds a real port), so it moved to the explicitly-invoked `e2e` resource lane (this package's `e2e` target; `nx run backlog:e2e`), which has **no automatic CI runner** and is deliberately not part of `nx affected -t test`; run it per the big-release checklist in [`PUBLISHING.md`](../../PUBLISHING.md).                  |
+| Live MCP mount             | `src/server.mcp.e2e.ts`                                                                                | `startBacklogServer({transport:'mcp', signal})`, driven by a real MCP SDK client over stdio.                                                                                                                          |
 | Scope isolation            | `src/env.spec.ts`                                                                                       | Real `Environment` instances at `project` scope over temp `.git` dirs and at `global` scope over a temp `HOME`.                                                                                                       |
 | Ready/blocked view         | `src/query/query.ready.spec.ts`                                                                         | Real `blocks` edges written via `relate`, `view:'ready'` asserted against the real store.                                                                                                                             |
-| RAG opt-in / opt-out       | `src/store/rag-optional-deps.spec.ts`, `src/store/rag-e2e.spec.ts`, `src/store/semantic-search.spec.ts` | The default-disabled path answers the typed "not configured" error; the opted-in path drives a real (or injected fake, per test) `SemanticBackend` end to end.                                                        |
-| Singleton serve lock       | `src/serve.singleton.spec.ts`                                                                           | Two real `backlog serve` invocations against one store file — the second is refused the lock, never silently corrupting the first.                                                                                    |
+| RAG opt-in / opt-out       | `src/write/rag-optional-deps.spec.ts`, `src/api.semantic-production-seam.e2e.ts`, `src/api.semantic-laziness.spec.ts`, `src/query/views/semantic.spec.ts` | The default-disabled path answers the typed "not configured" error; the opted-in path drives a real (or injected fake, per test) embedding member end to end. |
+| Semantic dedup paraphrase  | `src/api.semantic-production-seam.e2e.ts` (duplicate-gate block)                                        | Real fastembed through the production `create` seam: a paraphrase that shares no meaningful token with an original is caught (suppressed, the original ranked FIRST), while an unrelated item is not — the distinguishing-power proof the deterministic fake cannot honestly make. |
+| Concurrent serve (no lock) | `src/serve.singleton.e2e.ts`                                                                           | Two real, simultaneously-live `backlog serve` invocations against one store file, driven by real MCP clients issuing sustained concurrent writes — no lock coordinates them, and a fresh reopen finds exactly what was reported `ok:true`. |
 | Dist-load                  | `nx run backlog:verify-dist-load`                                                                       | Builds real `dist/`, imports it, calls a real verb against a real temp store — not source resolution.                                                                                                                 |
+
+The `*.e2e.ts` paths above are the RESOURCE-CONSUMING suites — every test that
+spawns a subprocess (`child_process`/`StdioClientTransport`/`tsx` workers),
+loads the real fastembed embedding model, or is a CPU/memory hog (a large
+real-store fixture, a repeated ts-morph extraction, or a measured benchmark;
+e.g. `src/query/views/registry.e2e.ts`'s 1,000-node fixture and
+`src/api.surface.e2e.ts`'s three ts-morph passes over `dist/api.d.ts`, which
+peaks at ~1 GB RSS). They were extracted out of the default `test` target (a
+cheap `*.spec.ts` STUB is left at each original path) so
+`nx affected -t test` and therefore the pre-commit/pre-push hooks no longer
+pay for them; they are not matched by the test target's vitest `include`
+(`src/**/*.spec.ts`) and run only under the explicitly-invoked `e2e` resource
+lane (`nx run backlog:e2e`), which has **no automatic CI runner** and is
+deliberately absent from `nx.json` `targetDefaults` and from every target's
+`dependsOn`. It is run as the big-release pre-flight step in
+[`PUBLISHING.md`](../../PUBLISHING.md), never automatically. Each
+stub header carries a `Resource lane:` tag (`cpu`/`mem`/`disk`/`io`/`proc`/
+`embed`) naming why its sibling is separated, so the lane can be filtered
+later. Rows still citing a `*.spec.ts` path are the cheap, in-process (or
+explicitly faked-embedding) suites that remain in the default run.
 
 Every test above uses a real store under `tmp/backlog/<test-name>/` per
 `AGENTS.md` §10, removed on teardown.
@@ -604,9 +649,9 @@ Every test above uses a real store under `tmp/backlog/<test-name>/` per
 
 - **`touch()` metadata merge is a wholesale REPLACE**, not a deep merge
   (verified against `@adhd/sox-graph-store`'s published `dist/`). Every caller
-  that goes through `touch` (directly, or via `mutateMetadata`, §4.3) must
-  therefore always pass the complete metadata object — passing a partial object
-  would silently drop every other field.
+  that goes through `touch` (§4.3) must therefore always pass the complete
+  metadata object — passing a partial object would silently drop every other
+  field.
 - **`invalidate()` (nodes) and `invalidateEdgeTx` (edges) merge, rather than
   replace**, the invalidation fields (`invalidatedAt`/`invalidatedReason`) into
   the existing metadata — a different, narrower primitive than `touch()`, used

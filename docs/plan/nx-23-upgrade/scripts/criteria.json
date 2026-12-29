@@ -1,0 +1,1058 @@
+{
+  "schema_version": 1,
+  "criteria": [
+    {
+      "id": "upgrade-baseline.1",
+      "phase": "intake",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx --version",
+      "expect": "marker",
+      "marker": "23.2.1"
+    },
+    {
+      "id": "upgrade-baseline.2",
+      "phase": "intake",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"const d=require(\\\"./package.json\\\").devDependencies;process.exit(d.nx===\\\"23.2.1\\\"&&d.vite===\\\"^8.3.0\\\"&&d.vitest===\\\"4.1.9\\\"?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "upgrade-baseline.3",
+      "phase": "intake",
+      "tier": 0,
+      "kind": "command",
+      "cmd": "node -e \"const v=require(\\\"./package.json\\\").devDependencies.vite;process.exit(/^[^0-9]*5\\./.test(v)?1:0)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "upgrade-baseline.4",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/BASELINE.md"
+    },
+    {
+      "id": "gate-triage-absorbed.1",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md"
+    },
+    {
+      "id": "gate-triage-absorbed.2",
+      "phase": "intake",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "apigen-cli",
+      "paths": [
+        "docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md"
+      ]
+    },
+    {
+      "id": "gate-triage-absorbed.3",
+      "phase": "intake",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "apigen-plugin-java-javalin",
+      "paths": [
+        "docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md"
+      ]
+    },
+    {
+      "id": "gate-triage-absorbed.4",
+      "phase": "intake",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "backlog",
+      "paths": [
+        "docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md"
+      ]
+    },
+    {
+      "id": "gate-triage-absorbed.5",
+      "phase": "intake",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show projects",
+      "expect": "marker",
+      "marker": "backlog"
+    },
+    {
+      "id": "config-repair-absorbed.1",
+      "phase": "reconcile",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"const d=require(\\\"./nx.json\\\").targetDefaults.test.dependsOn;process.exit(d.includes(\\\"lint\\\")&&d.includes(\\\"^build\\\")?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "config-repair-absorbed.2",
+      "phase": "reconcile",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "\"build\":",
+      "paths": [
+        "packages/agent/agent-core-env/package.json",
+        "packages/agent/agent-core-policy/package.json",
+        "packages/agent/agent-core-provider/package.json",
+        "packages/agent/agent-engine-compiler/package.json",
+        "packages/agent/agent-engine-orchestrator/package.json",
+        "packages/agent/agent-store-prompts/package.json",
+        "packages/agent/agent-store-runtime/package.json",
+        "packages/agent/agent-store-tools/package.json",
+        "entrypoint/decompile-cli/package.json"
+      ]
+    },
+    {
+      "id": "config-repair-absorbed.3",
+      "phase": "reconcile",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show project agent-core-env --json",
+      "expect": "marker",
+      "marker": "\"build\""
+    },
+    {
+      "id": "config-repair-absorbed.4",
+      "phase": "reconcile",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build agent-core-env",
+      "expect": "exit0"
+    },
+    {
+      "id": "test-resolution-absorbed.1",
+      "phase": "reconcile",
+      "tier": 1,
+      "kind": "exists",
+      "path": "tools/vite-plugins/source-resolution.mjs"
+    },
+    {
+      "id": "test-resolution-absorbed.2",
+      "phase": "reconcile",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "nxViteTsPathsPre",
+      "paths": [
+        "tools/vite-plugins/source-resolution.mjs",
+        "entrypoint/agent-mcp/vite.config.ts",
+        "entrypoint/apigen-cli/vite.config.ts",
+        "entrypoint/backlog/vite.config.ts",
+        "entrypoint/decompile-cli/vite.config.ts",
+        "entrypoint/dispatch-cli/vite.config.ts",
+        "entrypoint/environment-cli/vite.config.ts",
+        "packages/agent/agent-engine-compiler/vite.config.ts",
+        "packages/apigen/apigen-engine-conformance/vite.config.ts"
+      ]
+    },
+    {
+      "id": "test-resolution-absorbed.3",
+      "phase": "reconcile",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"process.exit(require(\\\"./nx.json\\\").namedInputs.sharedGlobals.join(\\\"|\\\").includes(\\\"source-resolution.mjs\\\")?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "test-resolution-absorbed.4",
+      "phase": "reconcile",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "rg -q nxViteTsPathsPre packages/workspace/workspace-codegen-nx/src/generators/shared/generator.ts",
+      "expect": "exit0"
+    },
+    {
+      "id": "audit-reconcile.1",
+      "phase": "reconcile",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/scripts/guard_audit_reconcile.py"
+    },
+    {
+      "id": "audit-reconcile.2",
+      "phase": "reconcile",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "--criteria",
+      "paths": [
+        "docs/plan/nx-23-upgrade/scripts/guard_audit_reconcile.py"
+      ]
+    },
+    {
+      "id": "tsconfig-shim-removal.1",
+      "phase": "config",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "\"strict\"",
+      "paths": [
+        "tsconfig.base.json"
+      ]
+    },
+    {
+      "id": "tsconfig-shim-removal.2",
+      "phase": "config",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "\"types\":",
+      "paths": [
+        "tsconfig.base.json"
+      ]
+    },
+    {
+      "id": "tsconfig-shim-removal.3",
+      "phase": "config",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "ignoreDeprecations",
+      "paths": [
+        "tsconfig.base.json"
+      ]
+    },
+    {
+      "id": "tsconfig-shim-removal.4",
+      "phase": "config",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx run-many -t build --projects=agent-base-types,data-query-engine,agent-core-policy",
+      "expect": "exit0"
+    },
+    {
+      "id": "tsconfig-shim-removal.5",
+      "phase": "config",
+      "tier": 3,
+      "kind": "negative-control",
+      "positive": "./node_modules/.bin/nx build agent-base-types",
+      "mutate": "printf '\\n\\nexport const __shimProbe: number = \"not a number\";\\n' >> packages/agent/agent-base-types/src/index.ts",
+      "restore": "git restore packages/agent/agent-base-types/src/index.ts",
+      "expect": "exit0"
+    },
+    {
+      "id": "tsconfig-shim-removal.6",
+      "phase": "config",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/SHIM-REMOVAL.md"
+    },
+    {
+      "id": "cache-isolation.1",
+      "phase": "config",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"process.exit(require(\\\"./nx.json\\\").cacheDirectory===\\\".nx/cache\\\"?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "cache-isolation.2",
+      "phase": "config",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"const p=require(\\\"path\\\");const r=process.cwd();process.exit(p.resolve(r,require(\\\"./nx.json\\\").cacheDirectory).startsWith(r+require(\\\"path\\\").sep)?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "cache-isolation.3",
+      "phase": "config",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show projects",
+      "expect": "marker",
+      "marker": "backlog"
+    },
+    {
+      "id": "cache-isolation.4",
+      "phase": "config",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/CACHE-ISOLATION.md"
+    },
+    {
+      "id": "audit-config.1",
+      "phase": "config",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/scripts/guard_audit_config.py"
+    },
+    {
+      "id": "audit-config.2",
+      "phase": "config",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "--criteria",
+      "paths": [
+        "docs/plan/nx-23-upgrade/scripts/guard_audit_config.py"
+      ]
+    },
+    {
+      "id": "graph-test-build-inferred.1",
+      "phase": "graph",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "@nx/vitest:test",
+      "paths": [
+        "entrypoint/agent-mcp/project.json",
+        "entrypoint/apigen-cli/project.json",
+        "entrypoint/backlog/project.json",
+        "entrypoint/decompile-cli/project.json",
+        "entrypoint/dispatch-cli/project.json",
+        "entrypoint/environment-cli/project.json",
+        "packages/agent/agent-base-types/project.json",
+        "packages/agent/agent-core-env/project.json",
+        "packages/agent/agent-core-policy/project.json",
+        "packages/agent/agent-core-provider/project.json",
+        "packages/agent/agent-engine-compiler/project.json",
+        "packages/agent/agent-engine-orchestrator/project.json",
+        "packages/agent/agent-generator-plugin/project.json",
+        "packages/agent/agent-plugin-budget/project.json",
+        "packages/agent/agent-plugin-sanitize/project.json",
+        "packages/agent/agent-store-prompts/project.json",
+        "packages/agent/agent-store-runtime/project.json",
+        "packages/agent/agent-store-tools/project.json",
+        "packages/apigen/apigen-base-errors/project.json",
+        "packages/apigen/apigen-base-logical/project.json",
+        "packages/apigen/apigen-base-schema/project.json",
+        "packages/apigen/apigen-base-types/project.json",
+        "packages/apigen/apigen-core-client/project.json",
+        "packages/apigen/apigen-engine-conformance/project.json",
+        "packages/apigen/apigen-engine-gateway/project.json",
+        "packages/apigen/apigen-engine-naming/project.json",
+        "packages/apigen/apigen-engine-runtime/project.json",
+        "packages/apigen/apigen-generator-nx/project.json",
+        "packages/apigen/apigen-plugin-api-express/project.json",
+        "packages/apigen/apigen-plugin-api-fastify/project.json",
+        "packages/apigen/apigen-plugin-batch/project.json",
+        "packages/apigen/apigen-plugin-cli-output/project.json",
+        "packages/apigen/apigen-plugin-health/project.json",
+        "packages/apigen/apigen-plugin-ir-cache/project.json",
+        "packages/apigen/apigen-plugin-java-javalin/project.json",
+        "packages/apigen/apigen-plugin-jsonschema/project.json",
+        "packages/apigen/apigen-plugin-logger/project.json",
+        "packages/apigen/apigen-plugin-mcp/project.json",
+        "packages/apigen/apigen-plugin-openapi/project.json",
+        "packages/apigen/apigen-plugin-py-flask/project.json",
+        "packages/apigen/apigen-plugin-py-grpc/project.json",
+        "packages/apigen/apigen-plugin-ts-types/project.json",
+        "packages/apigen/codegen/openapi/project.json",
+        "packages/apigen/python-env/project.json",
+        "packages/data/data-base-transforms/project.json",
+        "packages/data/data-core-structures/project.json",
+        "packages/data/data-query-engine/project.json",
+        "packages/dispatch/dispatch-base-spec/project.json",
+        "packages/dispatch/dispatch-base-types/project.json",
+        "packages/dispatch/dispatch-core-client/project.json",
+        "packages/dispatch/dispatch-core-optimizer/project.json",
+        "packages/dispatch/dispatch-orchestrator/project.json",
+        "packages/dispatch/dispatch-serializer-json/project.json",
+        "packages/environment/environment-base-spec/project.json",
+        "packages/environment/environment-builder/project.json",
+        "packages/environment/environment-core-node/project.json",
+        "packages/ui-react/ui-react-base-hooks/project.json",
+        "packages/ui-react/ui-react-base-storybook/project.json",
+        "packages/workspace/workspace-base-standard/project.json",
+        "packages/workspace/workspace-base-tools/project.json",
+        "packages/workspace/workspace-base-vite-paths/project.json",
+        "packages/workspace/workspace-codegen-nx/project.json",
+        "project.json"
+      ]
+    },
+    {
+      "id": "graph-test-build-inferred.2",
+      "phase": "graph",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "@nx/vite:build",
+      "paths": [
+        "entrypoint/agent-mcp/project.json",
+        "entrypoint/apigen-cli/project.json",
+        "entrypoint/backlog/project.json",
+        "entrypoint/decompile-cli/project.json",
+        "entrypoint/dispatch-cli/project.json",
+        "entrypoint/environment-cli/project.json",
+        "packages/agent/agent-base-types/project.json",
+        "packages/agent/agent-core-env/project.json",
+        "packages/agent/agent-core-policy/project.json",
+        "packages/agent/agent-core-provider/project.json",
+        "packages/agent/agent-engine-compiler/project.json",
+        "packages/agent/agent-engine-orchestrator/project.json",
+        "packages/agent/agent-generator-plugin/project.json",
+        "packages/agent/agent-plugin-budget/project.json",
+        "packages/agent/agent-plugin-sanitize/project.json",
+        "packages/agent/agent-store-prompts/project.json",
+        "packages/agent/agent-store-runtime/project.json",
+        "packages/agent/agent-store-tools/project.json",
+        "packages/apigen/apigen-base-errors/project.json",
+        "packages/apigen/apigen-base-logical/project.json",
+        "packages/apigen/apigen-base-schema/project.json",
+        "packages/apigen/apigen-base-types/project.json",
+        "packages/apigen/apigen-core-client/project.json",
+        "packages/apigen/apigen-engine-conformance/project.json",
+        "packages/apigen/apigen-engine-gateway/project.json",
+        "packages/apigen/apigen-engine-naming/project.json",
+        "packages/apigen/apigen-engine-runtime/project.json",
+        "packages/apigen/apigen-generator-nx/project.json",
+        "packages/apigen/apigen-plugin-api-express/project.json",
+        "packages/apigen/apigen-plugin-api-fastify/project.json",
+        "packages/apigen/apigen-plugin-batch/project.json",
+        "packages/apigen/apigen-plugin-cli-output/project.json",
+        "packages/apigen/apigen-plugin-health/project.json",
+        "packages/apigen/apigen-plugin-ir-cache/project.json",
+        "packages/apigen/apigen-plugin-java-javalin/project.json",
+        "packages/apigen/apigen-plugin-jsonschema/project.json",
+        "packages/apigen/apigen-plugin-logger/project.json",
+        "packages/apigen/apigen-plugin-mcp/project.json",
+        "packages/apigen/apigen-plugin-openapi/project.json",
+        "packages/apigen/apigen-plugin-py-flask/project.json",
+        "packages/apigen/apigen-plugin-py-grpc/project.json",
+        "packages/apigen/apigen-plugin-ts-types/project.json",
+        "packages/apigen/codegen/openapi/project.json",
+        "packages/apigen/python-env/project.json",
+        "packages/data/data-base-transforms/project.json",
+        "packages/data/data-core-structures/project.json",
+        "packages/data/data-query-engine/project.json",
+        "packages/dispatch/dispatch-base-spec/project.json",
+        "packages/dispatch/dispatch-base-types/project.json",
+        "packages/dispatch/dispatch-core-client/project.json",
+        "packages/dispatch/dispatch-core-optimizer/project.json",
+        "packages/dispatch/dispatch-orchestrator/project.json",
+        "packages/dispatch/dispatch-serializer-json/project.json",
+        "packages/environment/environment-base-spec/project.json",
+        "packages/environment/environment-builder/project.json",
+        "packages/environment/environment-core-node/project.json",
+        "packages/ui-react/ui-react-base-hooks/project.json",
+        "packages/ui-react/ui-react-base-storybook/project.json",
+        "packages/workspace/workspace-base-standard/project.json",
+        "packages/workspace/workspace-base-tools/project.json",
+        "packages/workspace/workspace-base-vite-paths/project.json",
+        "packages/workspace/workspace-codegen-nx/project.json",
+        "project.json"
+      ]
+    },
+    {
+      "id": "graph-test-build-inferred.3",
+      "phase": "graph",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show project data-query-engine --json",
+      "expect": "marker",
+      "marker": "\"test\""
+    },
+    {
+      "id": "graph-test-build-inferred.4",
+      "phase": "graph",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show project data-base-transforms --json",
+      "expect": "marker",
+      "marker": "\"build\""
+    },
+    {
+      "id": "graph-test-build-inferred.5",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx run data-base-transforms:test",
+      "expect": "exit0"
+    },
+    {
+      "id": "graph-test-build-inferred.6",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build data-query-engine",
+      "expect": "exit0"
+    },
+    {
+      "id": "graph-js-tsc-inferred.1",
+      "phase": "graph",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "@nx/js:tsc",
+      "paths": [
+        "entrypoint/agent-mcp/project.json",
+        "entrypoint/decompile-cli/project.json",
+        "entrypoint/dispatch-cli/project.json",
+        "entrypoint/environment-cli/project.json",
+        "packages/agent/agent-core-policy/project.json",
+        "packages/agent/agent-core-provider/project.json",
+        "packages/agent/agent-engine-compiler/project.json",
+        "packages/agent/agent-engine-orchestrator/project.json",
+        "packages/agent/agent-generator-plugin/project.json",
+        "packages/agent/agent-store-prompts/project.json",
+        "packages/agent/agent-store-runtime/project.json",
+        "packages/agent/agent-store-tools/project.json",
+        "packages/apigen/apigen-generator-nx/project.json",
+        "packages/workspace/workspace-base-tools/project.json",
+        "packages/workspace/workspace-codegen-nx/project.json"
+      ]
+    },
+    {
+      "id": "graph-js-tsc-inferred.2",
+      "phase": "graph",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"const p=require('./nx.json').plugins;process.exit(p.some(x=>x.plugin==='@nx/js/typescript')?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "graph-js-tsc-inferred.3",
+      "phase": "graph",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show project agent-core-policy --json",
+      "expect": "marker",
+      "marker": "\"build\""
+    },
+    {
+      "id": "graph-js-tsc-inferred.4",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build agent-core-policy",
+      "expect": "exit0"
+    },
+    {
+      "id": "graph-js-tsc-inferred.5",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx run dispatch-cli:build-bin",
+      "expect": "exit0"
+    },
+    {
+      "id": "graph-release-eslint-inferred.1",
+      "phase": "graph",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "@nx/js:release-publish",
+      "paths": [
+        "packages/apigen/apigen-plugin-api-express/project.json",
+        "packages/apigen/apigen-plugin-api-fastify/project.json",
+        "packages/apigen/apigen-plugin-batch/project.json",
+        "packages/apigen/apigen-plugin-cli-output/project.json",
+        "packages/apigen/apigen-plugin-health/project.json",
+        "packages/apigen/apigen-plugin-java-javalin/project.json",
+        "packages/apigen/apigen-plugin-jsonschema/project.json",
+        "packages/apigen/apigen-plugin-logger/project.json",
+        "packages/apigen/apigen-plugin-mcp/project.json",
+        "packages/apigen/apigen-plugin-openapi/project.json",
+        "packages/apigen/apigen-plugin-py-flask/project.json",
+        "packages/apigen/apigen-plugin-py-grpc/project.json"
+      ]
+    },
+    {
+      "id": "graph-release-eslint-inferred.2",
+      "phase": "graph",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "@nx/eslint:lint",
+      "paths": [
+        "packages/apigen/apigen-plugin-batch/project.json",
+        "packages/apigen/apigen-plugin-ir-cache/project.json",
+        "packages/apigen/apigen-plugin-ts-types/project.json",
+        "packages/workspace/workspace-base-standard/project.json",
+        "packages/workspace/workspace-base-vite-paths/project.json"
+      ]
+    },
+    {
+      "id": "graph-release-eslint-inferred.3",
+      "phase": "graph",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx show project apigen-plugin-jsonschema --json",
+      "expect": "marker",
+      "marker": "nx-release-publish"
+    },
+    {
+      "id": "graph-release-eslint-inferred.4",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx run apigen-plugin-ts-types:lint",
+      "expect": "exit0"
+    },
+    {
+      "id": "graph-release-eslint-inferred.5",
+      "phase": "graph",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"process.exit((require(\\\"./nx.json\\\").targetDefaults.lint.dependsOn||[]).includes(\\\"sync-deps-check\\\")?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "test-selection-revalidated.1",
+      "phase": "tests",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md"
+    },
+    {
+      "id": "test-selection-revalidated.2",
+      "phase": "tests",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "D1",
+      "paths": [
+        "docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md"
+      ]
+    },
+    {
+      "id": "test-selection-revalidated.3",
+      "phase": "tests",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "D2",
+      "paths": [
+        "docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md"
+      ]
+    },
+    {
+      "id": "test-selection-revalidated.4",
+      "phase": "tests",
+      "tier": 0,
+      "kind": "present",
+      "pattern": "D3",
+      "paths": [
+        "docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md"
+      ]
+    },
+    {
+      "id": "test-selection-revalidated.5",
+      "phase": "tests",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx --version",
+      "expect": "marker",
+      "marker": "23.2.1"
+    },
+    {
+      "id": "test-changed-optin.1",
+      "phase": "tests",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"process.exit(require(\\\"./package.json\\\").scripts[\\\"test:changed\\\"]?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "test-changed-optin.2",
+      "phase": "tests",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"process.exit(require(\\\"./package.json\\\").scripts[\\\"test:related\\\"]?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "test-changed-optin.3",
+      "phase": "tests",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "node -e \"const d=require(\\\"./nx.json\\\").targetDefaults.test;process.exit(d.dependsOn.includes(\\\"lint\\\")&&d.dependsOn.includes(\\\"^build\\\")&&!(d.options&&\\\"changed\\\" in d.options)?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "test-changed-optin.4",
+      "phase": "tests",
+      "tier": 3,
+      "kind": "custom",
+      "script": "docs/plan/nx-23-upgrade/scripts/check-zero-selection.mjs"
+    },
+    {
+      "id": "test-changed-optin.5",
+      "phase": "tests",
+      "tier": 3,
+      "kind": "custom",
+      "script": "docs/plan/nx-23-upgrade/scripts/check-cross-package-selection.mjs"
+    },
+    {
+      "id": "test-changed-optin.6",
+      "phase": "tests",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/TEST-SELECTION.md"
+    },
+    {
+      "phase": "final",
+      "id": "dod.1",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "./node_modules/.bin/nx --version",
+      "expect": "marker",
+      "marker": "23.2.1"
+    },
+    {
+      "phase": "final",
+      "id": "dod.2",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "node -e \"const p=require('@nx/vitest/package.json');process.exit(p.peerDependencies.vitest.includes('^4.0.0')?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.3",
+      "kind": "command",
+      "tier": 3,
+      "cmd": "./node_modules/.bin/nx run-many -t build --projects=agent-base-types,data-query-engine,agent-core-policy && echo BUILD_PASS",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.4",
+      "kind": "absent",
+      "tier": 0,
+      "pattern": "\"strict\"",
+      "paths": [
+        "tsconfig.base.json"
+      ]
+    },
+    {
+      "phase": "final",
+      "id": "dod.5",
+      "kind": "command",
+      "tier": 3,
+      "cmd": "pnpm run test:related -- packages/data/data-base-transforms/src/lib/date.ts > /tmp/nx-sel.txt; grep -q \"selected=\" /tmp/nx-sel.txt && node -e \"const t=require('fs').readFileSync('/tmp/nx-sel.txt','utf8');const m=t.match(/selected=(\\d+)\\/(\\d+)/);process.exit(m&&Number(m[1])<Number(m[2])?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.6",
+      "kind": "command",
+      "tier": 3,
+      "cmd": "pnpm run test:related -- packages/data/data-base-transforms/README.md > /tmp/nx-zero.txt 2>&1; test $? -ne 0 && grep -q \"no tests selected\" /tmp/nx-zero.txt",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.7",
+      "kind": "command",
+      "tier": 3,
+      "cmd": "pnpm run test:related -- packages/data/data-base-transforms/src/lib/date.ts | grep -q \"data-query-engine\"",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.8",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "rg -q \"nx affected --target=test\" .githooks/pre-commit",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.9",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "node -e \"const fs=require('fs'),p=require('path');function w(d,o=[]){for(const e of fs.readdirSync(d,{withFileTypes:true})){if(['node_modules','.git','dist','.nx'].includes(e.name))continue;const q=p.join(d,e.name);if(e.isDirectory())w(q,o);else if(e.name==='project.json')o.push(q);}return o;}const bad=w('.').filter(f=>/@nx\\/(vitest:test|vite:build|js:tsc|js:release-publish|eslint:lint)/.test(fs.readFileSync(f,'utf8')));if(bad.length){console.error(bad.join('\\n'));process.exit(1)}console.log('REMODEL_CLEAN')\"",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.10",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "node -e \"process.exit(require('./nx.json').cacheDirectory==='.nx/cache'?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.11",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "test \"$(git rev-parse --abbrev-ref HEAD)\" = \"perf/nx-upgraded\" && echo ON_UPGRADE_BRANCH",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.12",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "test -f tools/vite-plugins/source-resolution.mjs && node -e \"process.exit((require('./nx.json').targetDefaults.test.dependsOn||[]).includes('lint')?0:1)\" && echo ABSORBED",
+      "expect": "exit0"
+    },
+    {
+      "phase": "final",
+      "id": "dod.13",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "node -e \"const fs=require('fs');const d=require('./docs/plan/nx-23-upgrade/dag.json');const a=Object.entries(d.nodes).filter(([,n])=>n.kind==='audit').map(([s])=>s).sort().join(',');const g=fs.readdirSync('docs/plan/nx-23-upgrade/scripts').filter(x=>/^guard_audit_.*[.]py$/.test(x));process.exit(a==='audit-config,audit-reconcile'&&g.length>=5?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "audit-final.ref-target-artifact-parity",
+      "phase": "final",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "test -d packages/data/data-query-engine/dist && echo PARITY_OK",
+      "expect": "exit0"
+    },
+    {
+      "id": "audit-final.ref-fail-safe-fast-path",
+      "phase": "final",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "node docs/plan/nx-23-upgrade/scripts/check-zero-selection.mjs",
+      "expect": "exit0"
+    },
+    {
+      "id": "audit-final.ref-pinned-guard-tool-resolution",
+      "phase": "final",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node docs/plan/nx-23-upgrade/scripts/check-guards-pinned.mjs",
+      "expect": "exit0"
+    },
+    {
+      "id": "audit-final.iface-nx-vitest-peer-range",
+      "phase": "final",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "node -e \"const p=require(\\\"@nx/vitest/package.json\\\");const r=p.peerDependencies.vitest;console.log(\\\"vitest peer:\\\",r);process.exit(r.includes(\\\"^4.0.0\\\")?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "audit-final.iface-vitest-related-cli",
+      "phase": "final",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/vitest --help | rg -q related",
+      "expect": "exit0"
+    },
+    {
+      "id": "upgrade-baseline.5",
+      "phase": "intake",
+      "tier": null,
+      "kind": "present",
+      "pattern": "vite-cjs-import-meta-repair",
+      "paths": [
+        "docs/plan/nx-23-upgrade/BASELINE.md"
+      ]
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.1",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build apigen-cli && ./node_modules/.bin/nx build backlog && node entrypoint/apigen-cli/dist/index.js --help | grep -q \"Usage: apigen\" && node entrypoint/backlog/dist/index.js --help | grep -q \"install-skill\" && node -e \"const fs=require('fs');for(const f of ['entrypoint/apigen-cli/dist/index.js','entrypoint/backlog/dist/index.js']){const t=fs.readFileSync(f,'utf8');if(t.includes('{}.url')){console.error('EMPTY_IMPORT_META_URL in '+f);process.exit(1)}}console.log('CJS_ARTIFACTS_LOAD')\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.2",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build apigen-cli && ./node_modules/.bin/vitest run --config entrypoint/apigen-cli/vite.config.ts entrypoint/apigen-cli/src/test/e2e/cjs-import-meta-url.spec.ts",
+      "expect": "exit0"
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.3",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "command",
+      "cmd": "node -e \"const fs=require('fs'),p=require('path');function w(d,o=[]){for(const e of fs.readdirSync(d,{withFileTypes:true})){if(['node_modules','.git','dist','.nx','tmp','.worktrees','coverage'].includes(e.name))continue;const q=p.join(d,e.name);if(e.isDirectory())w(q,o);else if(e.name==='vite.config.ts'&&fs.readFileSync(q,'utf8').includes('importMetaUrlCjs'))o.push(q);}return o;}const n=w('.').length;console.log('WIRED='+n);process.exit(n>=54?0:1)\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.4",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "exists",
+      "path": "tools/vite-plugins/import-meta-url-cjs.mjs"
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.5",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "exists",
+      "path": "entrypoint/apigen-cli/src/test/e2e/cjs-import-meta-url.spec.ts"
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.6",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "present",
+      "pattern": "importMetaUrlCjs",
+      "paths": [
+        "packages/workspace/workspace-codegen-nx/src/generators/shared/generator.ts"
+      ]
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.7",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "present",
+      "pattern": "importMetaUrlCjs",
+      "paths": [
+        "packages/workspace/workspace-codegen-nx/src/generators/base/generator.spec.ts"
+      ]
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.8",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build apigen-cli && node -e \"const fs=require('fs');const t=fs.readFileSync('entrypoint/apigen-cli/dist/index.mjs','utf8');if(!t.includes('import.meta.url'))process.exit(1);if(t.includes('pathToFileURL(__filename)'))process.exit(1);console.log('ESM_UNTOUCHED')\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "vite-cjs-import-meta-repair.9",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "negative-control",
+      "positive": "node entrypoint/apigen-cli/dist/index.js --help | grep -q \"Usage: apigen\"",
+      "mutate": "node docs/plan/nx-23-upgrade/scripts/neg-control-cjs-shim.mjs mutate entrypoint/apigen-cli/dist/index.js",
+      "restore": "node docs/plan/nx-23-upgrade/scripts/neg-control-cjs-shim.mjs restore entrypoint/apigen-cli/dist/index.js",
+      "expect": "exit0"
+    },
+    {
+      "id": "browser-package-build-repair.1",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build ui-react-base-hooks && echo UI_REACT_HOOKS_BUILD_PASS",
+      "expect": "marker",
+      "marker": "UI_REACT_HOOKS_BUILD_PASS"
+    },
+    {
+      "id": "browser-package-build-repair.2",
+      "phase": "intake",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build ui-react-base-hooks && test -f packages/ui-react/ui-react-base-hooks/dist/index.js && test -f packages/ui-react/ui-react-base-hooks/dist/index.umd.js && test -f packages/ui-react/ui-react-base-hooks/dist/index.mjs",
+      "expect": "exit0"
+    },
+    {
+      "id": "browser-package-build-repair.3",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "present",
+      "pattern": "@types/react",
+      "paths": [
+        "docs/plan/nx-23-upgrade/BROWSER-BUILD-REPAIR.md"
+      ]
+    },
+    {
+      "id": "browser-package-build-repair.4",
+      "phase": "intake",
+      "tier": 0,
+      "kind": "absent",
+      "pattern": "useRef<[^(]*>\\(\\)",
+      "paths": [
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-throttle/index.ts",
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-throttle-state/index.ts",
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-infinite-scroll/index.ts"
+      ]
+    },
+    {
+      "id": "browser-cjs-umd-repair.1",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build ui-react-base-hooks && ./node_modules/.bin/vitest run --config packages/ui-react/ui-react-base-hooks/vite.config.ts packages/ui-react/ui-react-base-hooks/src/lib/use-file-download/import-meta-url.spec.ts && node -e \"const fs=require('fs');for(const f of ['packages/ui-react/ui-react-base-hooks/dist/index.js','packages/ui-react/ui-react-base-hooks/dist/index.umd.js']){const t=fs.readFileSync(f,'utf8');if(t.includes('{}.url')){console.error('EMPTY_IMPORT_META_URL in '+f);process.exit(1)}if(t.includes('__filename')||t.includes('node:url')){console.error('NODE_SHIM_IN_BROWSER_BUNDLE in '+f);process.exit(1)}}console.log('BROWSER_BUNDLES_CLEAN')\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "browser-cjs-umd-repair.2",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "exists",
+      "path": "packages/ui-react/ui-react-base-hooks/src/lib/use-file-download/import-meta-url.spec.ts"
+    },
+    {
+      "id": "browser-cjs-umd-repair.3",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "present",
+      "pattern": "dist/index.umd.js",
+      "paths": [
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-file-download/import-meta-url.spec.ts"
+      ]
+    },
+    {
+      "id": "browser-cjs-umd-repair.4",
+      "phase": "intake",
+      "tier": 2,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build ui-react-base-hooks && node -e \"const fs=require('fs');const t=fs.readFileSync('packages/ui-react/ui-react-base-hooks/dist/index.mjs','utf8');if(!t.includes('import.meta.url'))process.exit(1);if(t.includes('pathToFileURL(__filename)'))process.exit(1);console.log('BROWSER_ESM_UNTOUCHED')\"",
+      "expect": "exit0"
+    },
+    {
+      "id": "browser-cjs-umd-repair.5",
+      "phase": "intake",
+      "tier": 1,
+      "kind": "present",
+      "pattern": "ReferenceError",
+      "paths": [
+        "docs/plan/nx-23-upgrade/BROWSER-BUNDLE-REPAIR.md"
+      ]
+    },
+    {
+      "id": "browser-cjs-umd-repair.6",
+      "phase": "intake",
+      "tier": 3,
+      "kind": "negative-control",
+      "positive": "node -e \"const fs=require('fs');const t=fs.readFileSync('packages/ui-react/ui-react-base-hooks/dist/index.js','utf8');process.exit(t.includes('{}.url')?1:0)\"",
+      "mutate": "node docs/plan/nx-23-upgrade/scripts/neg-control-browser-bundle.mjs mutate packages/ui-react/ui-react-base-hooks/dist/index.js packages/ui-react/ui-react-base-hooks/dist/index.umd.js",
+      "restore": "node docs/plan/nx-23-upgrade/scripts/neg-control-browser-bundle.mjs restore packages/ui-react/ui-react-base-hooks/dist/index.js packages/ui-react/ui-react-base-hooks/dist/index.umd.js",
+      "expect": "exit0"
+    },
+    {
+      "id": "dod.14",
+      "phase": "final",
+      "kind": "command",
+      "tier": 2,
+      "cmd": "./node_modules/.bin/nx build apigen-cli && node entrypoint/apigen-cli/dist/index.js --help | grep -q \"Usage: apigen\" && echo APIGEN_CLI_LOADS_PASS",
+      "expect": "marker",
+      "marker": "APIGEN_CLI_LOADS_PASS"
+    },
+    {
+      "id": "dod.15",
+      "phase": "final",
+      "kind": "command",
+      "tier": 3,
+      "cmd": "./node_modules/.bin/nx build ui-react-base-hooks && node -e \"const fs=require('fs');for(const f of ['packages/ui-react/ui-react-base-hooks/dist/index.js','packages/ui-react/ui-react-base-hooks/dist/index.umd.js']){const t=fs.readFileSync(f,'utf8');if(t.includes('{}.url'))process.exit(1);if(t.includes('__filename')||t.includes('node:url'))process.exit(1)}console.log('BROWSER_BUNDLES_CLEAN_PASS')\"",
+      "expect": "marker",
+      "marker": "BROWSER_BUNDLES_CLEAN_PASS"
+    },
+    {
+      "id": "typecheck-teeth-restored.1",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "negative-control",
+      "positive": "./node_modules/.bin/nx build agent-base-types",
+      "mutate": "printf '\\n\\nexport const __ttProbe: number = \"not a number\";\\n' >> packages/agent/agent-base-types/src/index.ts",
+      "restore": "git restore packages/agent/agent-base-types/src/index.ts",
+      "expect": "exit0"
+    },
+    {
+      "id": "typecheck-teeth-restored.2",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx build agent-core-env",
+      "expect": "exit0"
+    },
+    {
+      "id": "typecheck-teeth-restored.3",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "./node_modules/.bin/nx run-many -t typecheck",
+      "expect": "exit0"
+    },
+    {
+      "id": "typecheck-teeth-restored.4",
+      "phase": "graph",
+      "tier": 3,
+      "kind": "command",
+      "cmd": "NX_CACHE_DIRECTORY=\"$(mktemp -d)/cache\" NX_WORKSPACE_DATA_DIRECTORY=\"$(mktemp -d)/data\" ./node_modules/.bin/nx build decompile-cli",
+      "expect": "exit0"
+    },
+    {
+      "id": "typecheck-teeth-restored.5",
+      "phase": "graph",
+      "tier": 1,
+      "kind": "exists",
+      "path": "docs/plan/nx-23-upgrade/TYPECHECK-TEETH.md"
+    }
+  ]
+}

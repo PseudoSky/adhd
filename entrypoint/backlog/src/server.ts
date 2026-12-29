@@ -32,27 +32,23 @@
  * `src/server.ts` under vitest's transform (tests) — either way `dist/`
  * has already been built by the time this runs (nx `dependsOn`).
  */
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { log } from '@adhd/sox-telemetry';
 import type { Scope } from '@adhd/environment-base-spec';
 import {
-  extract,
   composeSchemas,
-  createExtractInvokerFromPlugins,
-  type ExtractCall,
   type Operation,
   type Plugin,
   type Descriptor,
 } from '@adhd/apigen-core-client';
 import { project } from '@adhd/apigen-engine-naming';
 import type { HttpVerb } from '@adhd/apigen-engine-naming';
-import { createIrCacheLayer } from '@adhd/apigen-plugin-ir-cache';
 import { apiFastifyPlugin } from '@adhd/apigen-plugin-api-fastify';
 import { openapiPlugin } from '@adhd/apigen-plugin-openapi';
 import { mcpPlugin } from '@adhd/apigen-plugin-mcp';
 import { batchPlugin } from '@adhd/apigen-plugin-batch';
+import { tracingPlugin } from './tracing.js';
 import * as clientMod from './api.js';
 import type { BacklogCtx } from './api.js';
 import {
@@ -60,23 +56,39 @@ import {
   closeGraphBacklogStoreSafe,
   type GraphBacklogStore,
 } from './store/graph-backlog-store.js';
-import { enableSemanticSearchFromConfig } from './store/semantic-search.js';
 import {
   hasExternalSignalHandling,
   installSignalCleanup,
 } from './store/signal-cleanup.js';
 import {
-  acquireServeLock,
-  isLockableDbPath,
-  type ServeLockHandle,
-} from './store/serve-lock.js';
-import {
   buildBacklogEnv,
   resolveBacklogDbPath,
-  resolveIrCacheFile,
+  isLiveProductionStore,
 } from './env.js';
+// The BAKE-AT-BUILD artifact reader (design doc Revision 3). Deliberately
+// ts-morph-free: this is the module `extractApiOperations` prefers on the hot
+// startup path, so importing it must never drag the extractor in. The
+// ts-morph-touching fallback lives behind a dynamic `import()` instead.
+import { backlogDistDir, readBakedIrArtifact } from './ir-artifact.js';
+import {
+  backlogConfigLayerFiles,
+  createEmbeddingLiveConfig,
+} from './write/embedding-config.js';
 import { readBacklogVersionInfo } from './version-info.js';
+import { BACKLOG_VERBS } from './vocabulary.js';
 import type { Logger, OutputPlugin, RunInput } from '@adhd/apigen-core-client';
+import { createLifecycle, type IServiceReport } from './lifecycle.js';
+import { probeReadiness, type IReadinessResult } from './readiness.js';
+import {
+  resolveServiceConfig,
+  assertServerArtifact,
+} from './service-config.js';
+import {
+  withResilience,
+  CircuitBreaker,
+  type IResiliencePolicy,
+} from './retry-policy.js';
+import { ServiceNotReadyError } from './service-errors.js';
 
 /**
  * Guards a live-mount `plugin.run()` call. Exported (not local to this file)
@@ -138,6 +150,106 @@ export function testSilentLogger(): Logger | undefined {
   return silent as unknown as Logger;
 }
 
+/** Numeric threshold per `ADHD_BACKLOG_LOG_LEVEL` value (`env.ts`'s `logging.level` enum). */
+const CLI_LOG_THRESHOLD: Readonly<Record<string, number>> = {
+  trace: 10,
+  debug: 20,
+  info: 30,
+  warn: 40,
+  error: 50,
+  fatal: 60,
+  silent: Number.POSITIVE_INFINITY,
+};
+
+/** Rank of each pino-surface method, for the threshold gate. */
+const CLI_METHOD_RANK: Readonly<Record<string, number>> = {
+  trace: 10,
+  debug: 20,
+  info: 30,
+  warn: 40,
+  error: 50,
+  fatal: 60,
+};
+
+/** Serialise an `err` field so sox's JSON record keeps the name/message/stack. */
+function serialiseCliFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const err = obj['err'];
+  if (!(err instanceof Error)) return obj;
+  return { ...obj, err: { name: err.name, message: err.message, stack: err.stack } };
+}
+
+/**
+ * The logger the one-shot CLI hands `apigen run` (`cli.ts`), backed by
+ * sox-telemetry's log channel (`log.<level>(event, fields)`).
+ *
+ * `@adhd/apigen-plugin-cli-output` falls back to its own pino logger — JSON
+ * to stderr at `info` — whenever `input.logger` is absent, which printed a
+ * `{"level":30,...,"msg":"→ backlog query"}` line on every invocation and
+ * polluted any `2>&1` pipe. Its per-call trace records now land in the sox
+ * durable log (`~/.adhd/sox-ecosystem/backlog/logs`, the sink `index.ts`
+ * initialises) and stdout/stderr carry only the result envelope.
+ *
+ * `@adhd/apigen-plugin-cli-output` calls only `logger.info` and `logger.error`
+ * (run.ts: the per-call trace and the failure paths). The other pino members
+ * are kept so the adapter stays a drop-in pino surface, gated by
+ * `ADHD_BACKLOG_LOG_LEVEL` (default `info`; `silent` disables). Under vitest
+ * this defers to {@link testSilentLogger}, the same no-op contract.
+ */
+export function cliLogger(): Logger {
+  const silentForTests = testSilentLogger();
+  if (silentForTests !== undefined) return silentForTests;
+  const raw = process.env['ADHD_BACKLOG_LOG_LEVEL'];
+  const threshold =
+    raw !== undefined && Object.prototype.hasOwnProperty.call(CLI_LOG_THRESHOLD, raw)
+      ? (CLI_LOG_THRESHOLD[raw] as number)
+      : (CLI_LOG_THRESHOLD['info'] as number);
+
+  // printf-style interpolation (`logger.info('%s', x)`) is not supported; apigen does not use it.
+  // pino's call shapes: `logger.info(msg)`, `logger.info(fields, msg)` and
+  // `logger.error(err)`. A bare string or Error must not be spread as a fields
+  // object (that garbles it into character-indexed keys or drops the stack).
+  const build = (bindings: Record<string, unknown>): Record<string, unknown> => {
+    const method =
+      (name: string) =>
+      (objOrMsg: Record<string, unknown> | Error | string, msg?: string): void => {
+        const rank = CLI_METHOD_RANK[name] as number;
+        if (rank < threshold) return;
+        let fields: Record<string, unknown>;
+        let text: string;
+        if (typeof objOrMsg === 'string') {
+          fields = {};
+          text = objOrMsg;
+        } else if (objOrMsg instanceof Error) {
+          fields = { err: objOrMsg };
+          text = msg ?? objOrMsg.message;
+        } else {
+          fields = objOrMsg ?? {};
+          text = msg ?? (typeof fields['msg'] === 'string' ? fields['msg'] : '');
+        }
+        // `cliLevel`, not `level`: sox-telemetry spreads caller fields over its own `level`,
+        // so a field named `level` would replace the sink level (trace would land as "trace").
+        const record = { ...bindings, ...serialiseCliFields(fields), cliLevel: name, msg: text };
+        if (rank >= 50) log.error('backlog.cli.log', record);
+        else if (rank >= 40) log.warn('backlog.cli.log', record);
+        else if (rank >= 30) log.info('backlog.cli.log', record);
+        else log.debug('backlog.cli.log', record);
+      };
+
+    const logger: Record<string, unknown> = {
+      trace: method('trace'),
+      debug: method('debug'),
+      info: method('info'),
+      warn: method('warn'),
+      error: method('error'),
+      fatal: method('fatal'),
+    };
+    // pino's child(bindings) merges its bindings into every record it emits.
+    logger['child'] = (childBindings?: Record<string, unknown>) => build({ ...bindings, ...(childBindings ?? {}) });
+    return logger;
+  };
+  return build({}) as unknown as Logger;
+}
+
 // ---------------------------------------------------------------------------
 // The one-package → four-mount surface (SPEC.md §6.7)
 // ---------------------------------------------------------------------------
@@ -160,8 +272,8 @@ export function testSilentLogger(): Logger | undefined {
  * accidentally exports a host command from the mounted client module fails at
  * `buildBacklogApigenPackage()` — in every transport at once — instead of
  * silently shipping a `backlog_serve` MCP tool that would open a second
- * writer against the store (the exact condition serve-lock.ts exists to make
- * impossible).
+ * concurrent writer against the store via a completely different lifecycle
+ * path than the one `startBacklogServer` itself expects.
  */
 export const BACKLOG_HOST_COMMANDS: readonly string[] = [
   'install',
@@ -171,9 +283,11 @@ export const BACKLOG_HOST_COMMANDS: readonly string[] = [
 
 /**
  * SPEC.md §6.7 — the data verbs the whole surface consolidates onto:
- * the nine issue verbs plus `lookup` and §3a's registry CRUD verbs, mounted
- * as `backlog_<verb>`. Pinned here, next to the carve-out it is the
- * complement of, because it is the ONE list four separate surfaces are
+ * the nine issue verbs plus `lookup`, §3a's registry CRUD verbs, and the
+ * three §5 stats/rollup reads (`priority-matrix`/`part-of-rollup`/
+ * `open-curve`), mounted as `backlog_<verb>`. Pinned here, next to the
+ * carve-out it is the complement of, because it is the ONE list four separate
+ * surfaces are
  * checked against: the three apigen mounts derive their names from the
  * operation descriptors via `describeMountedSurface`, and `cli.ts`'s argv
  * parser — which is deliberately NOT an apigen mount, because apigen's
@@ -190,22 +304,12 @@ export const BACKLOG_HOST_COMMANDS: readonly string[] = [
  *
  * Order is the SPEC.md §4/§6 declaration order, not alphabetical; compare as sets.
  */
-export const BACKLOG_VERBS: readonly string[] = [
-  'get',
-  'query',
-  'lookup',
-  'create',
-  'update',
-  'transition',
-  'claim',
-  'relate',
-  'move',
-  'upsert-project',
-  'upsert-component',
-  'upsert-location',
-  'rm-location',
-  'delete',
-];
+// The pinned data-verb list now lives in `./vocabulary.ts` (a leaf module with
+// zero imports) so `query/views/catalog.ts` can enumerate the SAME binding
+// without dragging the server's fastify/MCP plugin graph into the query layer.
+// Re-exported here so every existing `from './server.js'` importer resolves
+// unchanged.
+export { BACKLOG_VERBS };
 
 /**
  * One mounted operation, projected to all four transports backlog serves.
@@ -298,8 +402,8 @@ function assertHostCarveOut(
           .map((o) => o.id)
           .join(', ')} was mounted as a data operation. ` +
         `install/install-skill must never open the store (DEBT-BACKLOG-CLI-EAGER-STORE-OPEN-001) ` +
-        `and serve must never be reachable as a tool (a second writer against the same store is ` +
-        `the condition serve-lock.ts exists to prevent). Keep them host commands in cli.ts.`
+        `and serve must never be reachable as a tool — it has a completely different lifecycle ` +
+        `than a mounted data operation. Keep them host commands in cli.ts.`
     );
   }
 }
@@ -343,8 +447,110 @@ export function resolveExpectedMcpToolNames(
   return [...names].sort();
 }
 
+/**
+ * Synthesize the canonical `Operation` descriptor for one pinned data verb.
+ *
+ * `describeBacklogSurface` derives its published surface from
+ * {@link BACKLOG_VERBS} — not from a hand-written second list — by projecting
+ * each verb through the SAME naming authority (`project`) every real mount
+ * uses. `namespace`/`path` are the exact `['backlog', verb]` shape extraction
+ * produces for an `api.ts` export (see `api.surface.e2e.ts`), so the projected
+ * id/mcpTool/cliCommand are byte-identical to the real mounted operation's.
+ * `http.verb` may differ from a given real op's (it is derived from
+ * `safe`/input shape, which this synthetic descriptor leaves at its default) —
+ * callers compare by identity (`id`), never by that projection detail.
+ */
+function synthesizeBacklogOperation(verb: string): Operation {
+  return {
+    id: `backlog/${verb}`,
+    host: 'ts',
+    namespace: { raw: 'backlog', words: ['backlog'] },
+    path: [{ raw: verb, words: verb.split('-') }],
+    kind: 'action',
+    async: false,
+    streaming: false,
+    safe: false,
+    input: {},
+    output: {},
+    envelope: {},
+    typeText: null,
+  };
+}
+
+/**
+ * The full advertised surface, one entry per pinned data verb, each projecting
+ * to the identical `id`/`mcpTool`/`cliCommand` a real mounted operation has.
+ *
+ * Derived from {@link BACKLOG_VERBS} (the single pinned list) so it can never
+ * drift from what `server.verbs.spec.ts` checks; {@link assertSurfaceIsReal}
+ * proves each entry is actually present in the built package.
+ */
+export function describeBacklogSurface(): IMountedOperationSurface[] {
+  return BACKLOG_VERBS.map(synthesizeBacklogOperation)
+    .flatMap((op) => describeMountedSurface([op]))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Assert that every advertised verb is a REAL mounted operation in the built
+ * package — the AC3 mechanism, and the fix for the `enrich` class of defect
+ * (an agent spec that advertises a verb this tool does not implement).
+ *
+ * Reads the baked operation descriptors (`dist/api.ir.json`, the SAME artifact
+ * every real mount composes from) and compares its projected surface against
+ * {@link describeBacklogSurface} **both ways**: a verb advertised but absent
+ * from the build throws (naming it), and an operation mounted but absent from
+ * the pinned list also throws (a split brain). The artifact reader is
+ * synchronous and content-hash validated; a missing/stale artifact is a hard
+ * failure, never a silent pass (an unverifiable surface is not a real one).
+ *
+ * Library-only / NEVER mounted (`index.ts` re-exports it): it opens no store.
+ */
+export function assertSurfaceIsReal(): void {
+  const baked = readBakedIrArtifact(backlogDistDir());
+  if (!baked) {
+    throw new Error(
+      '@adhd/backlog: assertSurfaceIsReal cannot verify the surface — no valid baked IR artifact at ' +
+        `${backlogDistDir()} (run "nx build backlog" first). Refusing to pass an unverifiable surface.`
+    );
+  }
+  const real = describeMountedSurface(baked);
+  const advertised = describeBacklogSurface();
+  const realIds = new Set(real.map((entry) => entry.id));
+  const advertisedIds = new Set(advertised.map((entry) => entry.id));
+  const absentFromBuild = [...advertisedIds].filter((id) => !realIds.has(id)).sort();
+  const absentFromCatalog = [...realIds]
+    .filter((id) => !advertisedIds.has(id))
+    .sort();
+  if (absentFromBuild.length === 0 && absentFromCatalog.length === 0) return;
+  const lines = [
+    '@adhd/backlog: mounted-surface self-check failed — an advertised verb is not the surface the built package mounts.',
+  ];
+  if (absentFromBuild.length > 0) {
+    lines.push(
+      `  advertised but absent from the built package (the \`enrich\` class): ${absentFromBuild.join(', ')}`
+    );
+  }
+  if (absentFromCatalog.length > 0) {
+    lines.push(
+      `  mounted but not in the pinned BACKLOG_VERBS list (split brain): ${absentFromCatalog.join(', ')}`
+    );
+  }
+  throw new Error(lines.join('\n'));
+}
+
 export interface StartOpts {
-  transport: 'http' | 'mcp' | 'both';
+  /**
+   * OPTIONAL on purpose (D-A apply-fix): an omitted transport must NOT
+   * pre-empt the resolved `service.*` cascade. `resolveServiceConfig`'s
+   * precedence is explicit opts > `ADHD_BACKLOG_SERVICE_TRANSPORT` > layer
+   * files > the `'mcp'` code default, and it only consults `opts.transport`
+   * when it is actually present — so `serve.ts` must pass `undefined` (not a
+   * materialised `'mcp'`) when the operator did not type `--transport`.
+   * `createBacklogServer` mounts from the RESOLVED `serviceConfig.transport`,
+   * never from this raw field.
+   */
+  transport?: 'http' | 'mcp' | 'both';
   port?: number;
   host?: string;
   scope?: Scope;
@@ -355,43 +561,13 @@ export interface StartOpts {
   /** Explicit-parameter-first namespace override — see
    *  `BuildBacklogEnvOptions.namespace`'s doc comment. */
   namespace?: string;
-}
-
-/**
- * Resolves the directory that actually contains the built `api.d.ts` /
- * `api.js` artifacts, by PROBING for `api.d.ts` rather than assuming a
- * fixed relative path — because this module executes from THREE genuinely
- * different layouts and a single `../dist` computation cannot satisfy all
- * three (BUG confirmed live via `npm install @adhd/backlog@0.1.0`: it
- * crashed at mount with `.../node_modules/@adhd/dist/api.d.ts does not
- * exist`):
- *
- *  1. PUBLISHED (`node_modules/@adhd/backlog/…`): `@adhd/nx-build`'s
- *     `dist-manifest`/`publish` executors run `npm publish <distDir>` —
- *     `dist/` IS packed as the package root, so the shipped tarball has
- *     `index.js` and `api.d.ts` as SIBLINGS at the package root (there is
- *     no `dist/` subdirectory at all once installed). `dirname(import.meta.url)`
- *     here is already that root, so the OLD `join(here, '..', 'dist')` escaped
- *     one level too far, past the package root into
- *     `node_modules/@adhd/dist` — nonexistent.
- *  2. DEV-BUILT (`entrypoint/backlog/dist/index.{js,mjs}`, e.g. this repo's
- *     own `nx build backlog` output before packing): `api.d.ts` is ALSO a
- *     sibling of `index.js`, both living directly under `dist/`.
- *  3. VITEST (`src/server.ts` transformed and run in place): `api.d.ts`
- *     has not moved next to `src/` — it's still only in the built `dist/`,
- *     one level up and back down from `src/`.
- *
- * Layouts 1 and 2 are identical in shape (api.d.ts is a sibling of the
- * running module) and differ from layout 3 only in WHERE that sibling lives
- * relative to the module — so probing "is api.d.ts sitting right next to
- * me?" before falling back to the vitest-only `../dist` shape correctly
- * covers all three without needing to distinguish "published" from
- * "dev-built" explicitly.
- */
-function backlogDistDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  if (existsSync(join(here, 'api.d.ts'))) return here;
-  return join(here, '..', 'dist');
+  /**
+   * (S02 AC14) The explicit TYPED production-write gate. `true` opens writes
+   * against the LIVE production store; absent/false refuses them loudly. A
+   * long-lived `serve` in production therefore requires a deliberate opt-in —
+   * never an env toggle (RSD-18 / ADR-0013).
+   */
+  allowProductionWrite?: boolean;
 }
 
 /**
@@ -481,187 +657,53 @@ function dereferenceSchema(schema: unknown): unknown {
   return inline(schema, new Set());
 }
 
-const requirePkg = createRequire(import.meta.url);
-
 /**
- * FEAT-002: the extractor version stamped into every IR-cache entry — the
- * `@adhd/apigen-core-client` package version. Any change to the extractor's
- * output for the same input (a bug fix, new TS feature support, or a future
- * DEBT-003 fix making Path 2 correct for cross-referencing named types) bumps
- * this version, which changes the cache key and busts every stale entry — the
- * mechanism that keeps this cache from ever becoming a reason to defer DEBT-003.
- */
-const CORE_CLIENT_VERSION: string = requirePkg(
-  '@adhd/apigen-core-client/package.json'
-).version;
-
-/**
- * FEAT-002 Revision 2 (design doc R2.2/R2.3, implementation spec R2-4):
- * RUNTIME CACHE mode targets a single, literal file — not a directory of
- * many content-addressed entries. Env-overridable (the integration spec
- * points it at a fresh throwaway file); default resolves through
- * `resolveIrCacheFile` (`env.ts`) to a single stable absolute path under
- * `~/.adhd/backlog/production/cache/apigen/ir-cache/backlog-client.ir.json`
- * — NEVER `process.cwd()` (BUG-CACHE-CWD-001: the prior `join(process.cwd(),
- * 'tmp', 'apigen', 'ir-cache', ...)` default scattered a fresh, permanently-
- * cold cache directory into every repo/worktree `backlog` was ever run from).
- * `APIGEN_IR_CACHE_FILE` replaces the Revision-1 `APIGEN_IR_CACHE_DIR`.
- */
-/**
- * BUG-BACKLOG-SANDBOX-IRCACHE-001: previously took no arguments and always
- * called `resolveIrCacheFile()` bare — which, absent an explicit `adhdRoot`,
- * resolves against the process's real `HOME`. That is correct isolation
- * ONLY along the `scope` axis (project vs global data — see this file's own
- * comment above about the cache staying "one stable machine-wide location
- * no matter which scope a given invocation resolved its backlog *data*
- * to"). It is NOT correct along the `--namespace sandbox`/test-isolation axis:
- * `cli.ts`'s `runBacklogCli` and `startBacklogServer` both already thread an
- * `adhdRoot` override through `buildBacklogEnv` for every OTHER path (the
- * real store, `env.ensureDirs()`), but this cache file's own
- * `resolveIrCacheFile({ adhdRoot, instanceId })` parameters were simply never
- * wired to it — so a `--namespace sandbox` invocation, despite reporting
- * (and genuinely using) an isolated store root, would still create
- * `~/.adhd/backlog/production/cache/apigen/ir-cache/...` on the real
- * machine `HOME` on its first extraction, defeating the isolation guarantee
- * `--namespace sandbox` advertises (caught by `cli.spec.ts`'s
- * "--namespace sandbox diverts the store away from the (fake) production
- * HOME entirely, and never creates anything under it" — a fake HOME stands
- * in for the real one there, but the bug is identical against a real HOME).
- * Now accepts the same `{ adhdRoot, instanceId }` test-isolation pair every
- * other resolver in this file already takes, and forwards it verbatim.
- */
-function irCacheFile(
-  opts: { adhdRoot?: string; instanceId?: string } = {}
-): string {
-  return resolveIrCacheFile(opts);
-}
-
-/**
- * FEAT-002 Revision 2 (design doc R2.7): opt-out kill switch. Backlog's
- * three transports (HTTP/MCP/CLI) are a live mount, not a `--use`-flag-
- * parsed `apigen-cli` invocation, so there is no CLI surface for a human to
- * omit the plugin here — this env var is that surface for this host
- * specifically. Default enabled (`'1'`/unset); `'0'` disables caching
- * entirely (every call is a real extraction, no cache read/write at all).
- */
-function irCacheEnabled(): boolean {
-  return process.env['APIGEN_IR_CACHE_ENABLED'] !== '0';
-}
-
-/**
- * FEAT-002 Revision 2 (design doc R2.6 item 4 / implementation spec R2.7):
- * a `Plugin` object carrying ONLY the `extractLayer` capability, built from
- * `@adhd/apigen-plugin-ir-cache`'s `createIrCacheLayer(opts)` factory —
- * NOT the package's static `irCachePlugin` export, because that singleton's
- * `extractLayer.layer` resolves its cache file / extractor version lazily
- * from `APIGEN_IR_CACHE_FILE`/`APIGEN_IR_CACHE_EXTRACTOR_VERSION` env vars
- * with no per-call configuration hook (see that package's own `src/index.ts`
- * module doc) — backlog needs a DIFFERENT, fixed default file
- * (`backlog-client.ir.json` at one known path, not the plugin's per-source
- * hashed default files under `~/.adhd/apigen/default/cache/`)
- * and a specific `extractorVersion` (`CORE_CLIENT_VERSION`, the actual
- * installed `@adhd/apigen-core-client` version, not an env-var-overridable
- * value), so it builds its own `Plugin`-shaped instance around the factory
- * instead — exactly the escape hatch that module doc describes for a caller
- * wanting non-default configuration in the same process.
- */
-function backlogIrCachePlugin(
-  opts: { adhdRoot?: string; instanceId?: string } = {}
-): Plugin {
-  return {
-    id: 'ir-cache',
-    description:
-      'Extract-stage IR cache, configured for the backlog hot path (BUG-019).',
-    language: 'ts',
-    capabilities: {
-      extractLayer: {
-        layer: createIrCacheLayer({
-          cache: irCacheFile(opts),
-          extractorVersion: CORE_CLIENT_VERSION,
-        }),
-      },
-    },
-  };
-}
-
-/**
- * FEAT-002 Revision 2 (design doc R2.6 item 4): the extract-stage invoker,
- * composed through the GENERIC `createExtractInvokerFromPlugins` mechanism
- * (the same one `apigen-cli`'s orchestrator uses for `--use`-loaded plugins)
- * rather than hand-constructing a middleware array — the plugin list is
- * either `[backlogIrCachePlugin()]` (caching enabled, the default) or `[]`
- * (R2.7's `APIGEN_IR_CACHE_ENABLED=0` opt-out: extraction always runs live,
- * no cache read/write of any kind — `createExtractInvokerFromPlugins`
- * degrades to a pure pass-through to `runExtractor` on an empty/non-matching
- * plugin list). On a cache HIT the terminal `extract()` is never called (the
- * cached `Operation[]` is returned); on a MISS the result is written through
- * fire-and-forget. Built LAZILY on first use so callers/tests can point
- * `APIGEN_IR_CACHE_FILE`/`APIGEN_IR_CACHE_ENABLED` at test values before the
- * first extraction.
+ * Derives `client.ts`'s mounted operations for the hot startup path.
  *
- * BUG-BACKLOG-SANDBOX-IRCACHE-001: the memoized `extractInvoke` is
- * configured from whichever `opts` the FIRST caller in this process passes
- * — a pre-existing, unchanged constraint of the "lazy singleton" design
- * described above. This is safe for `runBacklogCli` (one-shot process, one
- * `adhdRoot` for its whole lifetime) and for `startBacklogServer` (long-
- * lived but likewise fixed to one `adhdRoot`/scope for its whole lifetime);
- * it is a latent hazard only for a hypothetical caller that invoked this
- * function twice, in the same process, with two DIFFERENT `adhdRoot`s — no
- * such caller exists today.
+ * BAKE-AT-BUILD (design doc Revision 3,
+ * `docs/apigen/design-notes/extract-stage-onion-and-ir-cache.md`): `nx build
+ * backlog` emits `dist/api.ir.json` — the `Operation[]` for `dist/api.d.ts` —
+ * in the SAME build target that emits the `.d.ts`. This function prefers that
+ * pre-built artifact and never loads the extractor, so `backlog --help` / an
+ * MCP `initialize` no longer pay the synchronous ts-morph extraction that made
+ * startup exceed the MCP client deadline. Only a missing or STALE artifact
+ * falls back to a live extraction.
+ *
+ * Three-step read:
+ *  1. `dist/api.d.ts` MUST exist — nothing can be derived without the built
+ *     declarations (`nx build backlog` produces it).
+ *  2. `readBakedIrArtifact(distDir)` returns the baked `Operation[]` on a
+ *     content-hash-validated hit. `./ir-artifact.js` is ts-morph-free by
+ *     construction, so the baked path's module graph never reaches the
+ *     extractor.
+ *  3. On a miss, DYNAMICALLY import `./extract-live.js` — the only module in
+ *     this package that statically imports extractor-touching code — and run
+ *     the runtime IR-cache fallback there. The dynamic import is what keeps
+ *     ts-morph out of the baked path entirely.
+ *
+ * The baked `operations` are byte-identical to the fallback's (both go through
+ * the same `dropFileSegment: true` / `namespace: 'backlog'` call — see
+ * `extract-live.ts`'s `buildBakedOperations`), so downstream
+ * `composeSchemas`/`dereferenceSchema` behavior is unchanged either way.
  */
-let extractInvoke: ((call: ExtractCall) => Promise<Operation[]>) | undefined;
-function getExtractInvoke(
-  opts: { adhdRoot?: string; instanceId?: string } = {}
-): (call: ExtractCall) => Promise<Operation[]> {
-  extractInvoke ??= createExtractInvokerFromPlugins(
-    irCacheEnabled() ? [backlogIrCachePlugin(opts)] : [],
-    (call: ExtractCall) =>
-      extract({
-        sourceFile: call.source,
-        namespace: call.namespace,
-        tsconfig:
-          typeof call.extractorOptions?.tsconfig === 'string'
-            ? call.extractorOptions.tsconfig
-            : undefined,
-        dropFileSegment: true,
-      })
-  );
-  return extractInvoke;
-}
-
 async function extractApiOperations(
   opts: { adhdRoot?: string; instanceId?: string } = {}
 ): Promise<Operation[]> {
-  const clientDts = join(backlogDistDir(), 'api.d.ts');
+  const distDir = backlogDistDir();
+  const clientDts = join(distDir, 'api.d.ts');
   if (!existsSync(clientDts)) {
     throw new Error(
       `@adhd/backlog: cannot mount — ${clientDts} does not exist. ` +
-        `Run "nx build backlog" first (extract() needs the built .d.ts for type information).`
+        `Run "nx build backlog" first (the mounted surface is derived from the built .d.ts).`
     );
   }
-  // `dropFileSegment: true` (`ExtractOptions`, `@adhd/apigen-core-client`):
-  // without it every op's `path` would unconditionally start with the
-  // `api.d.ts` extraction FILENAME artifact (`normalizeFileName` →
-  // `'client-d'`), leaking into every transport's name — `backlog client-d
-  // create-item` / `backlog_client_d_create_item` instead of the intended
-  // `backlog create-item` / `backlog_create_item`. Safe here because every
-  // `client.ts` export is extracted from this ONE file, so there is no
-  // cross-file name to disambiguate against; a genuine same-name collision
-  // would still be caught at extract time by `checkCollisions`
-  // (`@adhd/apigen-engine-naming`).
-  //
-  // FEAT-002: extraction flows through the extract-stage invoker (BUG-019 hot
-  // path) with the IR-cache layer — a cache HIT returns the cached
-  // `Operation[]` without re-running `extract()`; a MISS runs `extract()` as
-  // before and writes the result through to the cache fire-and-forget. The
-  // cached value is byte-identical to what `extract()` would produce, so the
-  // downstream `composeSchemas`/`dereferenceSchema` behavior is unchanged.
-  return getExtractInvoke(opts)({
-    source: clientDts,
-    host: 'ts',
-    namespace: 'backlog',
-    extractorOptions: {},
-  });
+  // Prefer the baked artifact. `readBakedIrArtifact` never throws and returns
+  // `undefined` on missing/corrupt/format-mismatch/extractor-mismatch/
+  // source-hash-mismatch, so ANY doubt degrades to the live fallback rather
+  // than serving stale operations.
+  const baked = readBakedIrArtifact(distDir);
+  if (baked) return baked;
+  return (await import('./extract-live.js')).extractApiOperationsLive(opts);
 }
 
 /**
@@ -768,11 +810,40 @@ export async function buildBacklogApigenPackage(
 }
 
 /**
+ * The long-lived server handle (D-A, Segment D). Additive: existing callers
+ * keep using {@link startBacklogServer} (unchanged `Promise<void>` signature).
+ */
+export interface IBacklogServerHandle {
+  report(): IServiceReport;
+  whenReady(): Promise<void>;
+  /** Resolves when the server has fully closed (store released). Additive. */
+  whenClosed(): Promise<void>;
+  /** Abort the transports and release the store. Idempotent. */
+  close(): Promise<void>;
+}
+
+/**
  * Opens (or reuses) the backlog store + env, mounts every `client.ts` export
  * live via `@adhd/apigen-plugin-api-fastify` and/or `@adhd/apigen-plugin-mcp`
- * — no code generation.
+ * — no code generation — and returns a lifecycle handle.
+ *
+ * D-A additions: resolves + validates `service.*` config, runs the load-time
+ * artifact drift check, and drives the `starting → live → ready` lifecycle
+ * with a serving-path readiness probe. `startBacklogServer` (below) is the
+ * unchanged-signature wrapper over this function.
  */
-export async function startBacklogServer(opts: StartOpts): Promise<void> {
+export async function createBacklogServer(
+  opts: StartOpts & {
+    onStateChange?: (r: IServiceReport) => void;
+    /**
+     * `--probe` mode: compose the serving path but do NOT mount a network
+     * transport. The readiness probe drives the SAME composed invoker the
+     * tools use, so a live socket is not required — and skipping the mount
+     * avoids a one-shot probe process being kept alive by a listening socket.
+     */
+    probeOnly?: boolean;
+  }
+): Promise<IBacklogServerHandle> {
   const env = buildBacklogEnv({
     scope: opts.scope,
     adhdRoot: opts.adhdRoot,
@@ -780,6 +851,23 @@ export async function startBacklogServer(opts: StartOpts): Promise<void> {
     namespace: opts.namespace,
   });
   env.ensureDirs();
+
+  // D-A: resolve + validate the service.* config (unknown key = hard error,
+  // relative path = refusal) and run the load-time artifact drift check
+  // BEFORE opening the store. A configured-but-missing artifact must refuse
+  // to start, naming the resolved path — never launch a phantom.
+  const serviceConfig = resolveServiceConfig(opts, env);
+  assertServerArtifact(serviceConfig.server);
+  const lifecycle = createLifecycle();
+  const notify = (): void => opts.onStateChange?.(lifecycle.report());
+  // The internal controller is what `close()` aborts; the caller's signal is
+  // linked to it so existing `AbortSignal`-driven callers drain unchanged.
+  const internal = new AbortController();
+  if (opts.signal.aborted) internal.abort();
+  else
+    opts.signal.addEventListener('abort', () => internal.abort(), {
+      once: true,
+    });
 
   // BUG-BACKLOG-NO-SIGNAL-HANDLERS-001: `serve.ts`'s `runServeCommand`
   // registers its OWN SIGINT/SIGTERM handling (→ `AbortController.abort()`,
@@ -797,22 +885,12 @@ export async function startBacklogServer(opts: StartOpts): Promise<void> {
   // window, so a signal arriving before the open finishes correctly closes
   // "nothing yet" (a documented no-op) instead of the closure capturing a
   // not-yet-existing binding.
-  // eslint-disable-next-line prefer-const
+   
   let store: GraphBacklogStore | undefined;
-  // [inv:singleton] (docs/spec/service-lifecycle.md §5, sox-ecosystem) — see
-  // serve-lock.ts's header for the full incident/rationale. Released ONLY
-  // after the store is actually closed below (never merely on signal
-  // receipt), so a second `serve` attempted while THIS one is mid-shutdown
-  // is refused, not raced.
   const dbPath = resolveBacklogDbPath(env);
-  const serveLock: ServeLockHandle | undefined = isLockableDbPath(dbPath)
-    ? acquireServeLock(dbPath)
-    : undefined;
   const closeStoreOnce = (): Promise<void> => {
     if (!closePromise) {
-      closePromise = closeGraphBacklogStoreSafe(store).finally(() =>
-        serveLock?.release()
-      );
+      closePromise = closeGraphBacklogStoreSafe(store);
     }
     return closePromise;
   };
@@ -825,34 +903,68 @@ export async function startBacklogServer(opts: StartOpts): Promise<void> {
   // the fallback.
   try {
     store = await openGraphBacklogStore(dbPath, env.config.db.busyTimeoutMs);
-    // RAG-SPEC.md §1.6 — opt-in semantic search. A no-op (and silent) unless
-    // `embedding.enabled`; never throws, so a missing/broken embedding stack
-    // can never stop the server from starting. Deliberately INSIDE this
-    // try/catch: if it ever did throw, the serve lock and signal handler
-    // below must still be released rather than leaked.
-    await enableSemanticSearchFromConfig(store, env.config.embedding);
   } catch (err) {
-    // The lock was acquired but the store open itself failed (bad path,
-    // corrupt file, etc.) — release the lock we're holding before propagating,
-    // or the failed attempt would permanently block every subsequent `serve`.
-    serveLock?.release();
     signalCleanup?.dispose();
     throw err;
   }
-  const ctx: BacklogCtx = { store, env };
+  // The `embedding.*` config family is the one RELOADABLE family: the
+  // `Environment` above resolved its whole cascade once at construction, so a
+  // long-lived server would otherwise never see an operator's `config.yaml`
+  // edit. The holder re-resolves ONLY `embedding.*` — `db.*`/`logging.level`
+  // stay resolve-once (swapping the whole env mid-process would move an
+  // already-open store) and `ctx.env` is never reassigned. See
+  // `write/embedding-config.ts` and `api.ts`'s `ensureSemanticReady`.
+  // S02 AC14: attach the production-write gate ONLY when this server actually
+  // resolves the live production store; an isolated run is left ungated.
+  const productionWrite = isLiveProductionStore({
+    namespace: opts.namespace,
+    scope: opts.scope,
+    adhdRoot: opts.adhdRoot,
+    dbPathOverride: env.config.db.path,
+  })
+    ? {
+        isProductionStore: true,
+        allowProductionWrite: opts.allowProductionWrite === true,
+      }
+    : undefined;
+  const ctx: BacklogCtx = {
+    store,
+    env,
+    ...(productionWrite !== undefined ? { productionWrite } : {}),
+    embeddingConfig: createEmbeddingLiveConfig({
+      baseline: env,
+      rebuild: () =>
+        buildBacklogEnv({
+          scope: opts.scope,
+          adhdRoot: opts.adhdRoot,
+          cwd: opts.cwd,
+          namespace: opts.namespace,
+        }),
+      layerFiles: () =>
+        backlogConfigLayerFiles({
+          scope: opts.scope,
+          adhdRoot: opts.adhdRoot,
+          cwd: opts.cwd,
+          namespace: opts.namespace,
+        }),
+      // The write layer's only sink is stderr (`write/bootstrap.ts`'s own
+      // latched notices); a structured logger is out of scope for this slice.
+       
+      log: (_level, message) => console.error(message),
+    }),
+  };
 
   // Everything from here on runs inside the try/finally below, NOT just the
   // `Promise.all(runs)` it originally wrapped. `buildBacklogApigenPackage`
   // can genuinely throw at mount-composition time — a missing built
   // `api.d.ts` (`extractApiOperations`), an extraction failure, or the
   // §6 host-carve-out violation `assertHostCarveOut` now raises — and every
-  // one of those happens AFTER the serve lock is held and the store is open.
-  // With the narrower scope, such a failure propagated without ever calling
-  // `closeStoreOnce()`, so the lock file stayed on disk naming a dead pid and
-  // every subsequent `backlog serve` against that store was refused until a
-  // human deleted it by hand — the same leak the store-open `catch` above
-  // already guards against, one step later in the sequence. Widening the
-  // scope cannot regress the success path: the `finally` already ran there.
+  // one of those happens AFTER the store is open. With the narrower scope,
+  // such a failure propagated without ever calling `closeStoreOnce()`,
+  // leaking the open store handle and signal-cleanup registration — the same
+  // leak the store-open `catch` above already guards against, one step later
+  // in the sequence. Widening the scope cannot regress the success path: the
+  // `finally` already ran there.
   try {
     const { pkg, operations } = await buildBacklogApigenPackage(ctx, {
       adhdRoot: opts.adhdRoot,
@@ -871,17 +983,27 @@ export async function startBacklogServer(opts: StartOpts): Promise<void> {
     // OpenAPI paths cannot drift from the routes fastify registered. There is
     // no per-transport operation list anywhere in this function — that
     // absence is the contract.
-    if (opts.transport === 'http' || opts.transport === 'both') {
+    if (
+      !opts.probeOnly &&
+      (serviceConfig.transport === 'http' || serviceConfig.transport === 'both')
+    ) {
       runs.push(
         requireRun(apiFastifyPlugin)({
           packages: [pkg],
           outputDir: '',
           options: {
-            port: opts.port ?? 3300,
-            host: opts.host ?? '127.0.0.1',
-            usePlugins: [openapiPlugin, batchPlugin],
+            // D-A apply-fix: the RESOLVED `service.*` values, not the raw
+            // `opts` fields. An env-only `ADHD_BACKLOG_SERVICE_PORT` /
+            // `ADHD_BACKLOG_SERVICE_HOST` must be what the socket binds to —
+            // the previous `opts.port ?? 3300` fell through to the code
+            // default whenever no `--port` flag was typed, silently ignoring
+            // the resolved config the whole `service.*` surface exists to
+            // drive.
+            port: serviceConfig.port,
+            host: serviceConfig.host,
+            usePlugins: [tracingPlugin, openapiPlugin, batchPlugin],
           },
-          signal: opts.signal,
+          signal: internal.signal,
           // SPEC.md §6.7 — the SAME `operations` array the MCP
           // mount below receives. A per-transport operation list is exactly
           // what §6.7 forbids, because it lets the REST surface drift from
@@ -899,22 +1021,146 @@ export async function startBacklogServer(opts: StartOpts): Promise<void> {
         })
       );
     }
-    if (opts.transport === 'mcp' || opts.transport === 'both') {
+    if (
+      !opts.probeOnly &&
+      (serviceConfig.transport === 'mcp' || serviceConfig.transport === 'both')
+    ) {
       runs.push(
         requireRun(mcpPlugin)({
           packages: [pkg],
           outputDir: '',
-          options: { transport: 'stdio', usePlugins: [batchPlugin] },
-          signal: opts.signal,
+          options: { transport: 'stdio', usePlugins: [tracingPlugin, batchPlugin] },
+          signal: internal.signal,
           operations,
           logger,
         })
       );
     }
 
-    await Promise.all(runs);
-  } finally {
+    // `live`: every transport has been asked to mount (stdio connected /
+    // socket bound). We cannot await `runs` — each resolves only on close —
+    // so `live` is marked once the mounts are initiated.
+    lifecycle.markLive();
+    notify();
+
+    // `ready` iff the SERVING path answers (not a ping, not a socket accept).
+    // A readiness failure is REPORT ONLY: state is unchanged and no restart
+    // is requested (only a liveness failure restarts).
+    //
+    // D-A apply-fix: the serving-path probe is this process's one
+    // connect/handshake, so it runs through the SAME bounded-retry policy the
+    // resolved `service.connect*` keys describe — grace on the FIRST attempt
+    // (the cold-start window), full jitter + a bounded wall-clock `budgetMs`
+    // across attempts, and the three-state breaker. Before this the whole
+    // `connect` block was resolved and never consumed, so `withResilience` /
+    // `CircuitBreaker` were dead exports.
+    const connectPolicy: IResiliencePolicy = {
+      maxAttempts: serviceConfig.connect.maxAttempts,
+      baseMs: serviceConfig.connect.baseMs,
+      maxMs: serviceConfig.connect.maxMs,
+      budgetMs: serviceConfig.connect.budgetMs,
+      breakerFailureThreshold: serviceConfig.connect.breakerFailureThreshold,
+      breakerResetMs: serviceConfig.connect.breakerResetMs,
+    };
+    const breaker = new CircuitBreaker({
+      failureThreshold: serviceConfig.connect.breakerFailureThreshold,
+      resetMs: serviceConfig.connect.breakerResetMs,
+    });
+    const readinessHandle = { pkg, operations, store };
+    let probe: IReadinessResult;
+    try {
+      probe = await withResilience<IReadinessResult>(
+        async (_attempt, deadlineMs) => {
+          const result = await probeReadiness(readinessHandle, {
+            // A single probe never waits longer than the operator's readiness
+            // timeout; the connect policy's per-attempt deadline (grace on
+            // the first attempt, `maxMs` afterwards) bounds it further.
+            timeoutMs: Math.min(
+              deadlineMs,
+              serviceConfig.readiness.timeoutMs
+            ),
+          });
+          // `probeReadiness` RESOLVES a typed refusal instead of throwing, so
+          // a not-ready result must be re-thrown for the policy to retry it;
+          // a genuinely ready result returns through unchanged.
+          if (!result.ready) {
+            throw new ServiceNotReadyError(
+              'starting',
+              result.failure?.message ?? 'serving-path probe not ready'
+            );
+          }
+          return result;
+        },
+        connectPolicy,
+        breaker,
+        {
+          graceMs: serviceConfig.connect.graceMs,
+          rand: Math.random,
+          now: Date.now,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        }
+      );
+    } catch (err) {
+      // Bounded budget exhausted / breaker open — a READINESS failure is
+      // report-only, never a restart (only a liveness failure restarts).
+      probe = {
+        ready: false,
+        failure: {
+          kind: 'readiness',
+          code: 'probe_unavailable',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
+    if (probe.ready) {
+      lifecycle.markReady();
+    } else if (probe.failure) {
+      lifecycle.fail(probe.failure);
+    }
+    notify();
+
+    const done = Promise.all(runs);
+    let closed: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      if (!closed) {
+        internal.abort();
+        closed = (async () => {
+          try {
+            await done;
+          } catch {
+            // surfaced by whenClosed() / startBacklogServer()
+          }
+          signalCleanup?.dispose();
+          await closeStoreOnce();
+        })();
+      }
+      return closed;
+    };
+    return {
+      report: () => lifecycle.report(),
+      whenReady: () => lifecycle.whenReady(),
+      whenClosed: async () => {
+        try {
+          await done;
+        } finally {
+          await close();
+        }
+      },
+      close,
+    };
+  } catch (err) {
+    internal.abort();
     signalCleanup?.dispose();
     await closeStoreOnce();
+    throw err;
   }
+}
+
+/**
+ * UNCHANGED public signature (`Promise<void>`, resolves on close) — a thin
+ * wrapper over {@link createBacklogServer} for existing callers.
+ */
+export async function startBacklogServer(opts: StartOpts): Promise<void> {
+  const handle = await createBacklogServer(opts);
+  await handle.whenClosed();
 }

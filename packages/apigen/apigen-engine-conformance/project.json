@@ -5,10 +5,11 @@
   "projectType": "library",
   "release": {
     "version": {
-      "generatorOptions": {
-        "packageRoot": "{projectRoot}",
-        "currentVersionResolver": "git-tag"
-      }
+      "currentVersionResolver": "git-tag",
+      "preserveLocalDependencyProtocols": false,
+      "manifestRootsToUpdate": [
+        "{projectRoot}"
+      ]
     }
   },
   "tags": [
@@ -17,27 +18,51 @@
   ],
   "targets": {
     "test": {
-      "executor": "@nx/vite:test",
-      "outputs": [
-        "{workspaceRoot}/coverage/packages/apigen/apigen-engine-conformance"
+      "//": "Default (in-process) lane. The live JVM/Python conformance matrix moved to gate.e2e.ts under the on-demand `e2e` target (which owns `apigen-java:package` + `apigen-python-env:build`), so this lane no longer needs a JVM. Override of the inferred `test` target carries only `dependsOn` (`lint`/`^build`) plus `inputs` excluding `*.e2e.ts`; executor/cache/outputs come from inference.",
+      "dependsOn": [
+        "lint",
+        "^build",
+        "typecheck-spec"
       ],
-      "options": {
-        "configFile": "packages/apigen/apigen-engine-conformance/vite.config.ts"
-      }
+      "//inputs": "Exclude *.e2e.ts so editing a resource-consuming suite never invalidates the default lane's cache — it never runs those files (its vitest `include` is `src/**/*.spec.ts`, see vite.config.ts). Mirrors the workspace targetDefaults.test inputs plus the negative pattern.",
+      "inputs": [
+        "default",
+        "!{projectRoot}/**/*.e2e.ts",
+        "^production",
+        {
+          "externalDependencies": [
+            "vitest",
+            "better-sqlite3",
+            "drizzle-orm"
+          ]
+        }
+      ]
     },
-    "build": {
-      "executor": "@nx/vite:build",
+    "e2e": {
+      "executor": "nx:run-commands",
+      "//": "RESOURCE-CONSUMING lane. REACHABILITY (2026-09-28, backlog-e2e-cache-separation): it is NOT in any `test.dependsOn` (the default lane stays fast), but it IS reached by the push/CI gate's `nx affected -t e2e` — the gate's target list is canonicalised in `tools/gate/lane-gate.mjs` (`GATE_TARGETS = ['test','e2e']`), which `.githooks/pre-push` and both CI workflows consume — and by `publish` via the conditional in `tools/nx-plugins/build/plugin.js` (`hasE2e ? [\"e2e\"] : []`). It is cached (`cache:true` + `inputs`) so a repeat gate run is a cache HIT, never an uncached re-run. It runs the sibling *.e2e.ts suite via vitest.e2e.config.ts. `dependsOn` is the resource prerequisites those tests need: `conformance` (the SINGLE live-matrix execution path — its durable report is what gate.e2e.ts asserts against, so the live TS+Python+Java matrix is never duplicated), plus `apigen-java:package` and `apigen-python-env:build` (the JVM/Python host prerequisites the lane's own runJavaMatrix negative-control and the matrix need).",
+      "dependsOn": [
+        "conformance",
+        "apigen-java:package",
+        "apigen-python-env:build"
+      ],
       "outputs": [
-        "{options.outputPath}"
+        "{workspaceRoot}/coverage/packages/apigen/apigen-engine-conformance-e2e"
       ],
       "options": {
-        "outputPath": "packages/apigen/apigen-engine-conformance/dist",
-        "main": "packages/apigen/apigen-engine-conformance/src/index.ts",
-        "tsConfig": "packages/apigen/apigen-engine-conformance/tsconfig.lib.json",
-        "assets": [
-          "packages/apigen/apigen-engine-conformance/*.md"
-        ]
-      }
+        "cwd": ".",
+        "command": "vitest run --config {projectRoot}/vitest.e2e.config.ts"
+      },
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        {
+          "externalDependencies": [
+            "vitest"
+          ]
+        }
+      ]
     },
     "conformance": {
       "executor": "nx:run-commands",
@@ -58,16 +83,33 @@
       "dependsOn": []
     },
     "nx-release-publish": {
-      "options": {
-        "packageRoot": "{projectRoot}/dist"
-      },
       "dependsOn": [
         "build",
         "test",
         "verify-dist-load",
         "dist-manifest",
         "publish-hygiene"
-      ]
+      ],
+      "options": {
+        "packageRoot": "{projectRoot}/dist"
+      }
+    },
+    "typecheck-spec": {
+      "//": "Type-checks the SPEC corpus (packages/apigen/apigen-engine-conformance/tsconfig.spec.json). Closes lane-reachability rule 6 / backlog 770c0919: a tsconfig.spec.json with no compiling target lets the spec corpus carry type errors no gate can see. The ratchet baselines the pre-existing spec errors in tools/nx-plugins/build/executors/typecheck-spec/apigen-engine-conformance.baseline.json (baselined, NOT excluded) and fails on any per-file increase or on include narrowing. Wired into test.dependsOn so nx affected -t test runs it.",
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "externalDependencies": [
+            "typescript"
+          ]
+        }
+      ],
+      "options": {
+        "cwd": ".",
+        "command": "node tools/nx-plugins/build/executors/typecheck-spec/ratchet.mjs --tsconfig packages/apigen/apigen-engine-conformance/tsconfig.spec.json --baseline tools/nx-plugins/build/executors/typecheck-spec/apigen-engine-conformance.baseline.json"
+      }
     }
   }
 }

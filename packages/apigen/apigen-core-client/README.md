@@ -176,7 +176,7 @@ async function startMcp(sourceFile: string) {
     options: {
       transport: 'sse',   // stdio | sse | streaming-http
       port: 3100,
-      host: '0.0.0.0',
+      host: '127.0.0.1', // loopback is the default; '0.0.0.0' exposes the server to the network (explicit opt-in)
       // Override tool descriptions per function (optional):
       // toolDescriptions: { greet: 'Say hello to a user' },
     },
@@ -227,7 +227,7 @@ async function startFastify(sourceFile: string) {
     outputDir: '',
     options: {
       port: 3200,
-      host: '0.0.0.0',
+      host: '127.0.0.1', // loopback is the default; '0.0.0.0' exposes the server to the network (explicit opt-in)
       routePrefix: '',
       // Mount plugins contributed as HTTP routes:
       usePlugins: [openapiPlugin, healthPlugin, loggerPlugin],
@@ -386,6 +386,26 @@ try {
 ```
 
 **Important:** Do **not** parallelize `buildSchema` loops — the work is synchronous CPU under an async signature, and morph-walk mutates the shared SourceFile, so `Promise.all` gains nothing and can race.
+
+### One IR-generation entry
+
+`extractSourceEntry` turns a classified source reference into canonical `Operation[]` and returns them together with the files the extractor read (`{ operations, files }`). `generate`, `run` and `serve` all extract TypeScript through it. Extractors live in an `ExtractorRegistry` (`createExtractorRegistry()`, keyed by `ExtractCall.host`); the `--use` plugins' `extractLayer` onion wraps the registered extractor.
+
+Every option that changes extraction travels in the `ExtractCall` (`source`, `namespace`, `extractorOptions.{dropFileSegment, tsconfig, session}`): the TypeScript extractor builds its `ExtractOptions` from the call alone, and `assertExtractorOptions` rejects values that are not plain JSON (or a mistyped `tsconfig`/`dropFileSegment`), so a cache layer keying on the call sees everything that affects the result. Two calls that differ only in `dropFileSegment` therefore have different keys.
+
+```ts
+const registry = createExtractorRegistry();
+const { operations, files } = await extractSourceEntry({
+  reference: './api.ts', resolution, namespace: 'api', dropFileSegment: true,
+  usePlugins: [], extractLayerOptions: {}, registry,
+});
+```
+
+### TypeScript extraction in a subprocess
+
+`registerTypescriptSubprocessExtractor(registry, { launcher?, workerModule?, cwd?, timeoutMs?, maxStdoutBytes?, maxStderrBytes? })` adds a `ts-subprocess` extractor that runs the same extraction in a worker process (`runExtractWorker`, started through `node -e`) and returns the same operations and `sourceFiles` as the in-process `ts` extractor. `workerModule` defaults to this package's absolute entry path, so the worker never resolves it from the working directory. A run is killed after `timeoutMs` (default 5 minutes; `0` disables), stdout is capped at `maxStdoutBytes` (default 512 MiB) and only the last `maxStderrBytes` (default 64 KiB) of stderr are kept. The launcher is injected (`ExtractLauncher`); `spawnExtractLauncher` is the real one. Select it per call with `extractSourceEntry({ extractor: TS_SUBPROCESS_HOST })`; `ExtractCall.host` stays `'ts'`, so the choice does not change a cache key.
+
+`ExtractionSession.dispose()` releases the per-run caches. The persistent ts-morph tier survives it by design; `releaseExtractionMemory()` drops that tier too, for a host that finishes extracting and then serves.
 
 ### Mount capability: Synthetic operations and batch fan-out
 

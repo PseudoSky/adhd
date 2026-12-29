@@ -4,7 +4,7 @@
  * project-marker-found ⇒ `project`) — SPEC.md §3 requirement #3/#4: one shared
  * graph spanning every repo on the machine, by default.
  */
-import { join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { Environment } from '@adhd/environment';
 import type {
   EnvironmentOptions,
@@ -61,7 +61,7 @@ export const backlogEnvironmentSpec: EnvironmentSpec<BacklogConfig> = {
     // `ADHD_BACKLOG_SCOPE`/`opts.scope` — the IR cache caches backlog's own
     // generated client, not per-repo data, so it must stay at one stable
     // machine-wide location no matter which scope a given invocation
-    // resolved its backlog *data* to. See `server.ts`'s `irCacheFile()`.
+    // resolved its backlog *data* to. See `extract-live.ts`'s `irCacheFile()`.
     cache: { kind: 'cache' },
   },
   files: {
@@ -117,6 +117,60 @@ export const backlogEnvironmentSpec: EnvironmentSpec<BacklogConfig> = {
         'Embedding model id (768-dim bge-base-en-v1.5 by default). RAG-SPEC.md §2.5: the dimensional contract is STRUCTURAL — ' +
         'changing this after items are embedded orphans existing vectors under the old model id rather than silently truncating; ' +
         're-embed via admin(embedding_backfill).',
+    },
+    // D-A `service.*` — legitimate PROCESS config (ports, paths, timeouts),
+    // not feature toggles. The cascade resolves these exactly like every
+    // other field; `resolveServiceConfig` (service-config.ts) then validates
+    // the resolved result (unknown key = hard error, path must be absolute).
+    // `SERVICE_CONFIG_KEYS` is the frozen mirror of this list and a unit test
+    // asserts the two cannot drift.
+    'service.transport': {
+      type: 'string',
+      env: 'ADHD_BACKLOG_SERVICE_TRANSPORT',
+      default: 'mcp',
+      enum: ['mcp', 'http', 'both'],
+      description: 'Transport(s) `serve` mounts: mcp | http | both.',
+    },
+    'service.port': {
+      type: 'integer',
+      env: 'ADHD_BACKLOG_SERVICE_PORT',
+      default: 3300,
+      description: 'HTTP listen port (ignored for mcp-only).',
+    },
+    'service.host': {
+      type: 'string',
+      env: 'ADHD_BACKLOG_SERVICE_HOST',
+      default: '127.0.0.1',
+      description: 'HTTP listen host (ignored for mcp-only).',
+    },
+    'service.serverCommand': {
+      type: 'string',
+      env: 'ADHD_BACKLOG_SERVICE_SERVER_COMMAND',
+      default: '',
+      description:
+        'Absolute path (or PATH-resolvable bin) of the server artifact to ' +
+        'verify at load time. Unset ⇒ no drift check (backlog serving itself).',
+    },
+    'service.connectGraceMs': {
+      type: 'integer',
+      env: 'ADHD_BACKLOG_SERVICE_CONNECT_GRACE_MS',
+      default: 20000,
+      description:
+        'Pre-connect deadline extension applied to the FIRST attempt — the ' +
+        'cold-start grace window (the fix for host-deadline < cold-start).',
+    },
+    'service.connectBudgetMs': {
+      type: 'integer',
+      env: 'ADHD_BACKLOG_SERVICE_CONNECT_BUDGET_MS',
+      default: 60000,
+      description:
+        'Total wall-clock budget across all connect/handshake attempts (bounded).',
+    },
+    'service.readinessTimeoutMs': {
+      type: 'integer',
+      env: 'ADHD_BACKLOG_SERVICE_READINESS_TIMEOUT_MS',
+      default: 30000,
+      description: 'Timeout for ONE serving-path readiness probe.',
     },
   },
 };
@@ -201,6 +255,66 @@ export function buildBacklogEnv(
  */
 export function resolveBacklogDbPath(env: Environment<BacklogConfig>): string {
   return env.config.db.path ?? env.files.db;
+}
+
+/**
+ * 8c5a3ba5 (G1): a non-production namespace (`sandbox`, `test`) must never
+ * alias another store through `ADHD_BACKLOG_DATABASE_PATH`. `resolveBacklogDbPath`
+ * gives the env override precedence over the namespace's own `files.db`, so a
+ * `--namespace sandbox` run with the production file exported printed an
+ * isolated-looking root while every read and write landed in production.
+ *
+ * Returns the offending override when the namespace is not `production`, an
+ * override is set, and that override does not resolve inside the namespace's
+ * own data directory. Returns `undefined` for production (governed by
+ * `isLiveProductionStore`), when no override is set, for the `:memory:`
+ * sentinel (which cannot alias a file store), and for any override that stays
+ * inside the namespace's data directory. The CLI turns a returned value into an
+ * `invalid_argument` refusal before any store is opened.
+ */
+export function nonProductionDbOverrideEscape(
+  env: Environment<BacklogConfig>
+): string | undefined {
+  if (env.namespace === 'production') return undefined;
+  const override = env.config.db.path;
+  if (override === undefined || override === ':memory:') return undefined;
+  const dataDir = resolve(dirname(env.files.db));
+  const target = resolve(override);
+  if (target === dataDir || target.startsWith(dataDir + sep)) return undefined;
+  return override;
+}
+
+/**
+ * (S02 AC14) Whether an invocation resolves the LIVE machine-wide production
+ * store — the store of record the production-write gate protects.
+ *
+ * Deliberately a CONJUNCTION of the exact signals that distinguish an isolated
+ * run, never a path string match (a path is machine-specific and cannot be
+ * asserted portably):
+ *
+ *  - namespace must be `production` (the first-declared default);
+ *  - no explicit `adhdRoot` (the `--namespace sandbox`/test-isolation knob);
+ *  - no ambient `ADHD_ROOT` (a caller's own redirect);
+ *  - no `db.path` override (`ADHD_BACKLOG_DATABASE_PATH`, a direct store redirect);
+ *  - scope must be `global` — the default scope production uses. Every isolated
+ *    spawned suite pins `ADHD_BACKLOG_SCOPE=project`, so this alone classifies
+ *    every test/lane spawn as NON-production even when it omits `adhdRoot`.
+ *
+ * Any one signal being absent from production makes this `false`, so the gate
+ * can never fail open into a domain-write outage.
+ */
+export function isLiveProductionStore(args: {
+  namespace?: string;
+  scope?: Scope;
+  adhdRoot?: string;
+  /** `resolveBacklogDbPath(env)`'s effective value; a set `db.path` means a redirect. */
+  dbPathOverride?: string | undefined;
+}): boolean {
+  if ((args.namespace ?? 'production') !== 'production') return false;
+  if (args.adhdRoot !== undefined) return false;
+  if (process.env['ADHD_ROOT'] !== undefined) return false;
+  if (args.dbPathOverride !== undefined) return false;
+  return resolveBacklogScope(args.scope) === 'global';
 }
 
 /**

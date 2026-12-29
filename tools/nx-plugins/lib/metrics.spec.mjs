@@ -3,6 +3,11 @@
  * performance-metrics facility (BUILD-TOOLING-METRICS-001).
  *
  * Run: node --test tools/nx-plugins/lib/metrics.spec.mjs
+ *
+ * guards: the per-task metrics recorder loses, corrupts or double-writes a record, or its CPU guard trips wrongly, stays silent when it should trip, or masks the task's own error
+ * tier: S
+ * cites: BUILD-TOOLING-METRICS-001; qa-variance (docs/discovery/qa-test-variance-tail-policy-backlog-nx.md)
+ * teeth: red: pending (verification pending, tests not run per user; the busy-loop teeth test above still drives a real trip)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,23 +17,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-// BUG (flaky CPU-guard trips under real machine load, test:build-tools):
-// `withMetrics` ALWAYS runs the real `checkCpuGuard` (FEAT-NXMETRICS-CPU-GUARD-001)
-// against a REAL `process.cpuUsage()` measurement, at the real default
-// `ADHD_NX_METRICS_MAX_CPU_PCT=300` threshold, unless a test explicitly
-// overrides it. Most `withMetrics(...)` calls in this file exercise
-// unrelated behavior (record shape, error propagation, concurrency, write
-// failures, overhead) with near-instantaneous no-op task bodies — for those,
-// even a few real CPU-microseconds against a near-zero real wall-clock
-// window can compute a measured % far above 300% on a loaded/shared machine
-// (observed 312%-1300%+ here), tripping the guard and failing an assertion
-// that has nothing to do with the guard. Disable the guard file-wide by
-// default; the "CPU GUARD" test block below explicitly re-scopes
-// `ADHD_NX_METRICS_MAX_CPU_PCT` via `withEnv(...)` wherever guard-tripping
-// behavior itself is the thing under test, so this default never masks that
-// coverage — it only protects the OTHER tests from a guard they aren't
-// exercising.
-process.env.ADHD_NX_METRICS_MAX_CPU_PCT = '0';
+// The CPU guard is DISABLED by default (`ADHD_NX_METRICS_MAX_CPU_PCT` defaults
+// to 0), so `withMetrics` never trips it here unless a test opts in. Tests in
+// the "CPU GUARD" block below that exercise tripping behavior set a finite
+// threshold explicitly via `withEnv(...)`.
 
 const require = createRequire(import.meta.url);
 const {
@@ -247,14 +239,17 @@ test('MetricsRecorder.phase: accumulates elapsed time since the last checkpoint 
   const rec = new MetricsRecorder('t', { projectName: 'p' });
   await new Promise((r) => setTimeout(r, 5));
   rec.phase('a');
+  const firstA = rec.phases.a;
   await new Promise((r) => setTimeout(r, 5));
   rec.phase('b');
   await new Promise((r) => setTimeout(r, 5));
   rec.phase('a'); // accumulates into the same key
-  assert.ok(rec.phases.a > 0);
+  assert.ok(firstA > 0);
   assert.ok(rec.phases.b > 0);
-  // 'a' now holds two accumulated intervals, so it should be roughly >= a single interval.
-  assert.ok(rec.phases.a >= rec.phases.b * 0.5);
+  // qa-variance: 'a' ACCUMULATED (grew past its first interval, did not reset) -
+  // compared with itself, not with b's separately timed interval, which a
+  // loaded machine can stretch arbitrarily.
+  assert.ok(rec.phases.a > firstA, `phase 'a' must accumulate: ${firstA} -> ${rec.phases.a}`);
 });
 
 test('MetricsRecorder.subprocess: counts + sums ms, broken down by command', () => {
@@ -316,6 +311,7 @@ test('MetricsRecorder.toRecord: shape matches the documented schema', () => {
   assert.equal(record.subprocess.count, 1);
   assert.equal(record.subprocess.byCommand['git log'].count, 1);
   assert.equal(record.network.count, 1);
+  assert.equal('outcome' in record, false, 'no `outcome` field unless the executor supplied one — base schema unchanged');
 });
 
 // ---------------------------------------------------------------------------
@@ -336,6 +332,30 @@ test('withMetrics: runs fn, returns its result, and appends exactly one record',
     assert.equal(records[0].project, '@adhd/x');
     assert.equal(records[0].success, true);
     assert.ok(records[0].durationMs >= 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('withMetrics: a result.outcome is persisted on the record (executor-sourced PUBLISHED vs SKIPPED)', async () => {
+  const root = makeRoot();
+  try {
+    const outcome = { status: 'skipped-already-published', name: '@adhd/pkg-b', version: '1.0.0' };
+    const result = await withMetrics('publish', { root, projectName: 'pkg-b' }, async () => ({ success: true, outcome }));
+    assert.deepEqual(result, { success: true, outcome }, 'withMetrics must return the result UNCHANGED');
+    const { records } = readMetrics(root);
+    assert.deepEqual(records[0].outcome, outcome, 'the executor outcome must be persisted on the metrics record');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('withMetrics: a result with no `outcome` adds no outcome field (base schema unchanged)', async () => {
+  const root = makeRoot();
+  try {
+    await withMetrics('version', { root }, async () => ({ success: true }));
+    const { records } = readMetrics(root);
+    assert.equal('outcome' in records[0], false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -500,6 +520,19 @@ test('checkCpuGuard: ADHD_NX_METRICS_MAX_CPU_PCT=0 disables the guard entirely',
   });
 });
 
+test('checkCpuGuard: the DEFAULT (no env) is DISABLED — a measurement above the old 300% cap does not throw', async () => {
+  await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: undefined }, () => {
+    assert.equal(__internals.DEFAULT_MAX_CPU_PCT, 0, 'the compiled-in default must be the disabled sentinel');
+    assert.doesNotThrow(() => checkCpuGuard('runaway', { projectName: '@adhd/x' }, 395.1));
+  });
+});
+
+test('checkCpuGuard: a negative threshold is also treated as disabled', async () => {
+  await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: '-1' }, () => {
+    assert.doesNotThrow(() => checkCpuGuard('runaway', {}, 999999));
+  });
+});
+
 test('checkCpuGuard: ADHD_NX_METRICS_CPU_MODE=warn downgrades a trip to console.warn, never throws', async () => {
   await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: '10', ADHD_NX_METRICS_CPU_MODE: 'warn' }, () => {
     const calls = [];
@@ -558,20 +591,13 @@ test('withMetrics + CPU GUARD teeth test: a busy-loop task TRIPS the guard under
   }
 });
 
-test('withMetrics + CPU GUARD negative control: a task measuring well under the threshold PASSES at the default threshold (mocked CPU — deterministic regardless of machine load)', async () => {
+test('withMetrics + CPU GUARD negative control: a low-CPU task PASSES at the default (guard disabled) (mocked CPU — deterministic regardless of machine load)', async () => {
   const root = makeRoot();
   try {
-    // Real short-burst process.cpuUsage() deltas legitimately spike well
-    // above 300% on a loaded machine (observed 320%-550%) — that's a real
-    // machine-load artifact, not a guard-logic bug, and asserting this
-    // "doesn't trip" test against real measurement makes it flaky. Mock the
-    // CPU-time half to a tiny, fixed 1ms delta instead, and give the task a
-    // real >=50ms wall-clock floor via `setTimeout` (real elapsed time can
-    // only be >= that floor — never less, regardless of scheduling noise —
-    // so 1ms fake CPU / >=50ms real wall caps out at <=2%, nowhere near the
-    // 300% default). The guard logic under test — "measured % under the
-    // default threshold never trips" — is proven the same way, but without
-    // depending on what else the machine happens to be doing.
+    // At the default `ADHD_NX_METRICS_MAX_CPU_PCT=0` the guard is disabled, so
+    // any measurement passes. Mock a tiny fixed CPU-time delta and give the
+    // task a real `setTimeout` wall-clock floor so the recorded cpuPercent is
+    // low and independent of what else the machine is doing.
     await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: undefined }, async () => {
       await withFakeCpuUsage({ cpuUserMs: 1 }, async () => {
         const result = await withMetrics('busy-task', { root, projectName: '@adhd/busy' }, async () => {
@@ -584,6 +610,31 @@ test('withMetrics + CPU GUARD negative control: a task measuring well under the 
     const { records } = readMetrics(root);
     assert.equal(records[0].success, true);
     assert.ok(records[0].cpuPercent < 20, `expected a low mocked cpuPercent, got ${records[0].cpuPercent}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('withMetrics + CPU GUARD: at the DEFAULT (guard disabled, no env) a task measuring far above the old 300% cap still SUCCEEDS (mocked CPU — deterministic)', async () => {
+  const root = makeRoot();
+  try {
+    // The compiled-in default guard is OFF (`ADHD_NX_METRICS_MAX_CPU_PCT=0`),
+    // so a task whose measured CPU wildly exceeds the old 300% cap must not
+    // trip. Mock a huge fixed CPU-time delta over a real `setTimeout`
+    // wall-clock floor so the recorded cpuPercent is far above 300%
+    // regardless of machine load (1e6ms fake CPU / any wall < ~5.5min => >300%).
+    await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: undefined }, async () => {
+      await withFakeCpuUsage({ cpuUserMs: 1e6 }, async () => {
+        const result = await withMetrics('runaway', { root, projectName: '@adhd/busy' }, async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          return { success: true };
+        });
+        assert.equal(result.success, true);
+      });
+    });
+    const { records } = readMetrics(root);
+    assert.equal(records[0].success, true);
+    assert.ok(records[0].cpuPercent > 300, `expected a measured cpuPercent above the old 300% cap, got ${records[0].cpuPercent}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -612,15 +663,19 @@ test('withMetrics + CPU GUARD: a normal (non-CPU-bound) task never trips, even m
 test('withMetrics + CPU GUARD: the guard runs even when ADHD_NX_METRICS=0 disables recording', async () => {
   const root = makeRoot();
   try {
+    // qa-variance: the measured CPU is injected (not a 30 ms real busy loop whose
+    // wall time stretches under machine load); the real-measurement trip stays
+    // covered by the busy-loop teeth test above.
     await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: '1', ADHD_NX_METRICS: '0' }, async () => {
-      await assert.rejects(
-        () =>
-          withMetrics('busy-task', { root }, async () => {
-            busyLoopMs(30);
-            return { success: true };
-          }),
-        /CPU guard tripped/
-      );
+      await withFakeCpuUsage({ cpuUserMs: 1e6 }, async () => {
+        await assert.rejects(
+          () =>
+            withMetrics('busy-task', { root }, async () => {
+              return { success: true };
+            }),
+          /CPU guard tripped/
+        );
+      });
     });
     assert.equal(existsSync(metricsPath(root)), false, 'recording stays off; the guard is independent of it');
   } finally {
@@ -631,15 +686,18 @@ test('withMetrics + CPU GUARD: the guard runs even when ADHD_NX_METRICS=0 disabl
 test('withMetrics + CPU GUARD: a thrown task error is NOT masked by the guard — original error wins', async () => {
   const root = makeRoot();
   try {
+    // qa-variance: injected CPU delta (guard WOULD trip: 1e6 ms over any real wall
+    // time is far above 1%) instead of a 30 ms real busy loop.
     await withEnv({ ADHD_NX_METRICS_MAX_CPU_PCT: '1' }, async () => {
-      await assert.rejects(
-        () =>
-          withMetrics('busy-task', { root }, async () => {
-            busyLoopMs(30);
-            throw new Error('the real task failed');
-          }),
-        /the real task failed/
-      );
+      await withFakeCpuUsage({ cpuUserMs: 1e6 }, async () => {
+        await assert.rejects(
+          () =>
+            withMetrics('busy-task', { root }, async () => {
+              throw new Error('the real task failed');
+            }),
+          /the real task failed/
+        );
+      });
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

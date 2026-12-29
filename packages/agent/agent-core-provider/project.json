@@ -5,10 +5,11 @@
   "projectType": "library",
   "release": {
     "version": {
-      "generatorOptions": {
-        "packageRoot": "{projectRoot}",
-        "currentVersionResolver": "git-tag"
-      }
+      "currentVersionResolver": "git-tag",
+      "preserveLocalDependencyProtocols": false,
+      "manifestRootsToUpdate": [
+        "{projectRoot}"
+      ]
     }
   },
   "tags": [
@@ -17,32 +18,23 @@
   ],
   "targets": {
     "build": {
-      "executor": "@nx/js:tsc",
+      "//": "Override of the `build` target inferred by @nx/js/typescript (see that plugin's registration in nx.json for why the inferred `tsc --build tsconfig.lib.json` cannot run in this workspace). The `drizzle/**/*` asset glob is covered by the inferred `assets` target.",
       "outputs": [
-        "{options.outputPath}"
+        "{projectRoot}/dist"
       ],
       "options": {
-        "outputPath": "packages/agent/agent-core-provider/dist",
-        "main": "packages/agent/agent-core-provider/src/index.ts",
-        "tsConfig": "packages/agent/agent-core-provider/tsconfig.lib.json",
-        "clean": true,
-        "assets": [
-          {
-            "input": "packages/agent/agent-core-provider",
-            "glob": "drizzle/**/*",
-            "output": "."
-          }
-        ]
+        "cwd": ".",
+        "command": "node node_modules/typescript/bin/tsc -p {projectRoot}/tsconfig.lib.json --outDir {projectRoot}/dist --rootDir {projectRoot} --baseUrl {projectRoot} --composite false --noEmitOnError"
       }
     },
     "serve": {
       "executor": "nx:run-commands",
-      "options": {
-        "command": "node dist/packages/agent/agent-core-provider/src/index.js"
-      },
       "dependsOn": [
         "build"
-      ]
+      ],
+      "options": {
+        "command": "node dist/packages/agent/agent-core-provider/src/index.js"
+      }
     },
     "dev": {
       "executor": "nx:run-commands",
@@ -54,16 +46,6 @@
       "executor": "nx:run-commands",
       "options": {
         "command": "tsc -p packages/agent/agent-core-provider/tsconfig.typecheck.json --noEmit"
-      }
-    },
-    "test": {
-      "executor": "@nx/vite:test",
-      "outputs": [
-        "{options.reportsDirectory}"
-      ],
-      "options": {
-        "configFile": "packages/agent/agent-core-provider/vite.config.ts",
-        "reportsDirectory": "../../../coverage/packages/agent/agent-core-provider"
       }
     },
     "clean": {
@@ -82,6 +64,47 @@
       ],
       "options": {
         "packageRoot": "{projectRoot}/dist"
+      }
+    },
+    "typecheck-spec": {
+      "//": "Type-checks the SPEC corpus (packages/agent/agent-core-provider/tsconfig.spec.json). Closes lane-reachability rule 6 / backlog 770c0919: a tsconfig.spec.json with no compiling target lets the spec corpus carry type errors no gate can see. The ratchet baselines the pre-existing spec errors in tools/nx-plugins/build/executors/typecheck-spec/agent-core-provider.baseline.json (baselined, NOT excluded) and fails on any per-file increase or on include narrowing. Wired into test.dependsOn so nx affected -t test runs it.",
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "externalDependencies": [
+            "typescript"
+          ]
+        }
+      ],
+      "options": {
+        "cwd": ".",
+        "command": "node tools/nx-plugins/build/executors/typecheck-spec/ratchet.mjs --tsconfig packages/agent/agent-core-provider/tsconfig.spec.json --baseline tools/nx-plugins/build/executors/typecheck-spec/agent-core-provider.baseline.json"
+      }
+    },
+    "test": {
+      "//": "Partial override — executor/cache/outputs still come from the inferred @nx/vitest target. dependsOn is replaced wholesale, so lint/^build (workspace test targetDefaults) are relisted, plus typecheck-spec so the spec corpus is gated whenever tests run (backlog 770c0919).",
+      "dependsOn": [
+        "lint",
+        "^build",
+        "typecheck-spec"
+      ]
+    },
+    "gen-pricing-snapshot": {
+      "//": "Regenerates src/pricing/pricing-snapshot.ts from src/pricing/pricing.json (the single source of the OpenRouter data). The default-running pricing-snapshot-drift test fails if they diverge.",
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "{projectRoot}/src/pricing/pricing.json",
+        "{projectRoot}/scripts/gen-pricing-snapshot.mjs"
+      ],
+      "outputs": [
+        "{projectRoot}/src/pricing/pricing-snapshot.ts"
+      ],
+      "options": {
+        "cwd": "{projectRoot}",
+        "command": "node scripts/gen-pricing-snapshot.mjs"
       }
     }
   }

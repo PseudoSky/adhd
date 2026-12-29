@@ -149,12 +149,14 @@ location     kind='location'
   -- Belongs to exactly one component via has_location (§5).
 
 issue        kind='issue', name=title, content=body
-  meta: { assignee?, closedAt? }
+  meta: { assignee?, closedAt?, gitContext? }
   -- kind/status/priority are catalog refs reached via has_kind/has_status/
   -- has_priority edges (§5), never inline columns. closedAt is stamped, as
   -- meta.metadata.closedAt, by the transition that moves status to
   -- terminal, and cleared (never carried forward stale) by a transition
-  -- that moves it back off terminal.
+  -- that moves it back off terminal. gitContext is the item-level
+  -- disclosure-contract git context (a plain scalar sibling of assignee,
+  -- §8) — set by create/transition when supplied, never per-citation.
 ```
 
 ## 4. Event/evidence nodes (first-class rows, content-addressed)
@@ -165,18 +167,67 @@ store has no dedicated event tables, so each is an ordinary node of its own
 
 ```
 note         kind='note'
-  meta: { author, text, at }
+  meta: { author, text, at, invalidatedReason?, invalidatedAt? }
+  -- retired by `removeNote` (invalidate the note node AND its `has_note` edge
+  -- by the note's OWN uid — never a hard row deletion). The acting identity
+  -- `by` must be the note's recorded `author` or listed in the owning project's
+  -- `policy.noteRemovers`; this is attribution against the caller-asserted
+  -- identity, not authentication. A successful removal stamps
+  -- `invalidatedReason`/`invalidatedAt` onto the note and writes one
+  -- `note-removed` audit row against the OWNING ISSUE (`from` = the note uid,
+  -- `note` = the removal reason). Errors: a uid with no LIVE `note` (absent,
+  -- already removed, a different kind, or no live owning issue) →
+  -- `item_not_found` (NoteNotFoundError); an actor who is neither author nor
+  -- on `noteRemovers` → `precondition_failed` (NoteRemovalNotPermittedError),
+  -- refused before any write.
+
+session      kind='session', name = sessionId (INTERNAL, S11)
+  meta: { sessionId, agent, startedAt, endedAt?, parentSessionId?, stub? }
+  -- unique by meta.sessionId; created by the first verb carrying `sessionId`.
+
+op_event     kind='op_event', name = op (INTERNAL, S11, APPEND-ONLY)
+  meta: { sessionId, agent, op, targetUid, delta:{from?,to?,note?}, t }
+  -- written by the single audit seam when a call carries `sessionId`; a separate
+  -- node kind with its own `in_session` edge, NOT derived from `auditTrail`.
+
+reservation  kind='reservation', name = issueUid (INTERNAL, S11)
+  meta: { issueUid, paths[], holder, sessionId?, claimedAt, leaseExpiry,
+          endedAt?, endReason?: 'released'|'reclaimed-stale'|'expired-superseded' }
+  -- one per claim; renew refreshes the live one in place; ended ones are kept.
 
 citation     kind='citation'
-  meta: { target, target_type, sha, line, at }
+  meta: { target, target_type, sha, line, at, symbol, blastRadius, revision,
+          verification, unverified_reason? }
+  -- verification: 'verified' | 'unverified-with-reason'. The citation GATE checks
+  -- that the evidence EXISTS, not that it sits inside the project: an existing
+  -- out-of-root file or a worktree-only path is verified; a directory, a missing
+  -- target, an unresolved revision, a path-less project or an abstract anchor
+  -- (`url:`/`registry:`/`query:`) is persisted `unverified-with-reason` with
+  -- `unverified_reason` set — a citation is never dropped or refused-and-omitted.
   -- content-addressed: sha is sha256 of the cited content at citation time.
   -- Verification = re-hash the target and compare. When no path is known
   -- for the owning project, or the target no longer resolves, sha is the
   -- fixed sentinel string "unverified" — never a fabricated hash, never a
   -- missing field.
+  -- The persisted keys are the graph-native ENDS of the ONE citation
+  -- contract (`src/citation.ts`): `target`/`line` in the node are `file`/
+  -- `lines` in the contract, bridged only by citationNodeMetadata /
+  -- citationFromNode — never at a call site. `revision` (non-null) names
+  -- the git revision the target was resolved against (`git show
+  -- <revision>:<path>`) rather than the working tree, so evidence that
+  -- exists only on an unmerged branch is citable.
+  -- A citation is added after the fact by `addCitation` (mint node + edge +
+  -- audit) and retired by `removeCitation` (invalidate the node AND its
+  -- `has_citation` edge by the citation's OWN uid — never a `(target,line)`
+  -- composite). `update` carries a DESIRED citation set as a diff-emitter
+  -- against the live set, never through a body rewrite (§5).
 
 transition   kind='transition'
-  meta: { from_status, to_status, agent, note, sha, at }
+  meta: { from_status, to_status, agent, note, sha, at, supersede_reason? }
+  -- supersede_reason: the closed-enum reason of a SUPERSEDED transition
+  -- (prior-model-premise-deletion | imported-never-transitioned |
+  -- deliberate-plan-retirement | status-token-correction |
+  -- obsolete-by-obsolescence); the successor rides a `supersedes` edge.
   -- sha = sha256 over the canonical (sorted-key) JSON serialization of
   -- { issue_id: target_uid, from, to, agent_id: agent, note, at } — the
   -- same convention and helper (canonicalJSONStringify + sha256Hex) the
@@ -197,7 +248,17 @@ audit        kind='audit'
 
 ```
 owns_project    project    → component  (1:n)   -- project owns its components
-owns_component  component  → issue      (1:n)   -- component owns its issues
+owns_component  component  → issue      (1:n)   -- component owns its issues:
+                                                 -- the single PRIMARY owner
+in_component    issue      → component  (n:m)   -- INTERNAL membership join (meta
+                                                 -- {via:'primary'|'citation',
+                                                 -- citationUid?}); an issue is a
+                                                 -- member of its primary component
+                                                 -- and of every component its
+                                                 -- citations reach. Not on `relate`.
+in_session      op_event   → session    (n:1)   -- INTERNAL (S11)
+child_of_session session   → session    (n:1)   -- INTERNAL (S11): parent chain
+has_reservation issue      → reservation (1:n)  -- INTERNAL (S11): claim reservations
 has_kind        issue      → kind       (n:1)
 has_status      issue      → status     (n:1)
 has_priority    issue      → priority   (n:1)
@@ -246,7 +307,44 @@ single-valued-rel rejection for `supersedes`/`duplicate_of`/`part_of` (all
 three `n:1`) is this same generic `edge_kind.multiplicity` gate, applied to
 those three rows.
 
+**`part_of` cardinality — the second-write error (C2, AC6).** `part_of` is
+`n:1`: an item has at most one parent. A second `part_of` write on the same
+source (a DIFFERENT target) throws `SingleValuedRelationConflictError` with
+`side: "source"`, `rel: "part_of"`, and `conflictingUid` naming the
+pre-existing parent. Re-adding the SAME parent is a no-op. There is no
+`part_of`-specific code path — the generic `checkMultiplicityTx` gate
+(`write/tx.ts`) enforces it from the table row above.
+
+**Read shape — structural legibility (C2, Wave 1).** `get`/`query`
+`fields:["related"]` surfaces every live relation type touching the item, each
+ref carrying a `rel` tag: `relates_to` (both directions), `part_of` (both
+directions), and `blocks` outbound (tagged `blocks`) / incoming (tagged
+`blocked_by`), deduplicated by uid. `blockers` is unchanged — it remains the
+non-terminal INCOMING subset. Three opt-in pseudo fields expose the same
+structure directly: `blocksOut` (outbound `blocks` refs), `dependents` (the
+transitive outbound dependent count, bounded to a page's candidate id set on a
+list read and cycle-safe), and `partOf` (the single parent, or `null`).
+
+`view:"order"` returns a Kahn topological order over EVERY member kind the
+filter selects: when the filter carries a `plan`/`project`/`component`/`kind`
+dimension the `kind:'issue'` hard-scope is dropped, so non-`issue` members are
+included; only an UNFILTERED order stays bounded to `kind:'issue'`. The
+deterministic dependent-count → priority-rank → uid tiebreak is a later wave
+(today the queue is FIFO among equal in-degree nodes).
+
 ## 6. Integrity rules (hard requirements)
+
+**Placement is n:m with ONE primary owner.** `owns_component` (1:n) stays the
+single routing/ACL anchor and the key per-project counts are taken on; the
+internal `in_component` edge adds membership of every component an issue's
+citations reach (project membership is derived: component → `owns_project`).
+Invariants: I1 every live issue has exactly one live `owns_component`; I2 every
+live issue has a live `in_component` to its primary component with
+`via:'primary'`; I3 every live `path` citation that resolves to a registered
+component (longest-prefix match on `location` rows / `component.meta.path`, at
+most one component per project) has a live `in_component` to it. The membership
+backfill (`tools/backfill/membership-backfill.ts`) only ADDS rows; per-project
+counts keyed by primary owner are unchanged by construction.
 
 1. **Every transition requires** an agent, a `note` (unless the owning
    project's policy sets `transitionRequiresNote: false`), and a `sha` — the
@@ -289,6 +387,13 @@ index.
   `upsertProject` (by `name`), `upsertComponent` (by `(project, name)`),
   `upsertLocation` (by `(component, locType, value)`), and `rmLocation` —
   never a hand-rolled scan or an implicit mint from an issue verb.
+- **Filing convention (agent-facing)** — which project/component an item
+  belongs to, and the misfiling hazards (a component-less item lands on
+  `(root)` and is then invisible to component-scoped scans; duplicate project
+  identities split one repo's items), is the `@adhd/backlog` skill's
+  §4 "The filing rule" (`adhd-backlog install-skill`). This document defines
+  the model; the skill states the rule — choose and register the project and
+  component _before_ filing.
 
 ## 8. Projection & consumers
 
@@ -298,6 +403,12 @@ index.
   next render.
 - Citations render as `[target sha:…]` — the `sha` is part of the citation,
   visible and independently verifiable.
+- The item-level `gitContext` (§3), when present, renders ONCE at the head of
+  the item's `Citations:` block — `Citations: [<active git context>]`,
+  followed by the citation lines. This is the repo disclosure contract's
+  `<active git context>`, the block's first element (repo `AGENTS.md` "Cite
+  what you read"); it is item-level, never repeated per citation. An item
+  with no `gitContext` renders its `Citations:` block exactly as before.
 - CLI / MCP / HTTP address every entity by `uid` and filter by kind, status
   (including lifecycle via `terminal`), priority rank, component, project,
   and graph traversal (dependencies, relations, the registry chain in §7).

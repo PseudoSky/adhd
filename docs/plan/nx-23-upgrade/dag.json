@@ -1,0 +1,500 @@
+{
+  "schema_version": 2,
+  "title": "Nx 23 / Vite 8 upgrade, task-graph remodel, and file-level test selection",
+  "plan_kind": "brownfield",
+  "phases": [
+    "intake",
+    "reconcile",
+    "config",
+    "graph",
+    "tests",
+    "final"
+  ],
+  "terminal": "done",
+  "nodes": {
+    "upgrade-baseline": {
+      "kind": "work",
+      "phase": "intake",
+      "depends_on": [],
+      "guard": "test -f docs/plan/nx-23-upgrade/BASELINE.md && ./node_modules/.bin/nx --version | rg -q \"Local: v23\\.2\\.1\" && node -e \"const d=require(\\\"./package.json\\\").devDependencies;if(d.nx!==\\\"23.2.1\\\"||d.vite!==\\\"^8.3.0\\\"||d.vitest!==\\\"4.1.9\\\")process.exit(1)\"",
+      "artifacts": [
+        "docs/plan/nx-23-upgrade/BASELINE.md"
+      ],
+      "context": "contexts/upgrade-baseline.md",
+      "notes": "Commit the in-flight vite 8 bump and freeze the measured baseline that every later guard compares against."
+    },
+    "gate-triage-absorbed": {
+      "kind": "work",
+      "phase": "intake",
+      "depends_on": [
+        "browser-cjs-umd-repair"
+      ],
+      "guard": "test -f docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md && rg -q \"apigen-cli\" docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md && rg -q \"apigen-plugin-java-javalin\" docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md && ./node_modules/.bin/nx show projects | rg -q \"\\\"backlog\\\"\"",
+      "artifacts": [
+        "docs/plan/nx-23-upgrade/TRIAGE-VERDICTS.md"
+      ],
+      "context": "contexts/gate-triage-absorbed.md",
+      "notes": "Consume the in-flight debug triage verdict for the three test targets that failed the pre-commit gate after the vite 8 bump. Do not assume the bump is clean. Re-sequenced by the 2026-09-21 repair pass: the verdict is now consumed on a tree whose bump-safety fixes have landed."
+    },
+    "config-repair-absorbed": {
+      "kind": "work",
+      "phase": "reconcile",
+      "depends_on": [
+        "gate-triage-absorbed"
+      ],
+      "guard": "./node_modules/.bin/nx show projects | rg -q \"data-query-engine\" && node -e \"const d=require(\\\"./nx.json\\\").targetDefaults.test.dependsOn;if(!d.includes(\\\"lint\\\")||!d.includes(\\\"^build\\\"))process.exit(1)\" && node -e \"const s=require(\\\"./packages/agent/agent-core-env/package.json\\\").scripts;if(s&&s.build)process.exit(1)\"",
+      "artifacts": [
+        "nx.json",
+        "CHANGELOG.md",
+        "packages/agent/agent-core-env/package.json",
+        "packages/agent/agent-core-policy/package.json",
+        "packages/agent/agent-core-provider/package.json",
+        "packages/agent/agent-engine-compiler/package.json",
+        "packages/agent/agent-engine-orchestrator/package.json",
+        "packages/agent/agent-store-prompts/package.json",
+        "packages/agent/agent-store-runtime/package.json",
+        "packages/agent/agent-store-tools/package.json",
+        "entrypoint/decompile-cli/package.json"
+      ],
+      "context": "contexts/config-repair-absorbed.md",
+      "notes": "Absorb perf/nx-cfgfix into the upgrade branch. CRITICAL: the branch drops lint from the test target, which main reverted for BUG-060 (publish gate). Resolve the conflict in favour of the restored lint dependency."
+    },
+    "test-resolution-absorbed": {
+      "kind": "work",
+      "phase": "reconcile",
+      "depends_on": [
+        "config-repair-absorbed"
+      ],
+      "guard": "test -f tools/vite-plugins/source-resolution.mjs && node -e \"if(!require(\\\"./nx.json\\\").namedInputs.sharedGlobals.join(\\\"|\\\").includes(\\\"source-resolution.mjs\\\"))process.exit(1)\" && ./node_modules/.bin/nx show projects | rg -q \"workspace-codegen-nx\"",
+      "artifacts": [
+        "tools/vite-plugins/source-resolution.mjs",
+        "tools/vite-plugins/README.md",
+        "tools/vite-plugins/externalize.mjs",
+        "nx.json",
+        ".mcp.json",
+        "packages/workspace/workspace-codegen-nx/src/generators/shared/generator.ts",
+        "packages/workspace/workspace-codegen-nx/src/generators/shared/source-resolution-optout.spec.ts",
+        "packages/workspace/workspace-codegen-nx/src/generators/base/generator.spec.ts",
+        "packages/agent/agent-generator-plugin/src/generators/registry-package/__files__/vite.config.ts__tmpl__",
+        "packages/apigen/apigen-generator-nx/src/generators/host/__files__/vite.config.ts__tmpl__",
+        "packages/apigen/apigen-generator-nx/src/generators/plugin/__files__/vite.config.ts__tmpl__",
+        "packages/apigen/apigen-plugin-api-express/src/index.ts",
+        "entrypoint/agent-mcp/vite.config.ts",
+        "entrypoint/apigen-cli/vite.config.ts",
+        "entrypoint/backlog/vite.config.ts",
+        "entrypoint/decompile-cli/vite.config.ts",
+        "entrypoint/dispatch-cli/vite.config.ts",
+        "entrypoint/environment-cli/vite.config.ts",
+        "packages/agent/agent-base-types/vite.config.ts",
+        "packages/agent/agent-core-env/vite.config.ts",
+        "packages/agent/agent-core-policy/vite.config.ts",
+        "packages/agent/agent-core-provider/vite.config.ts",
+        "packages/agent/agent-engine-compiler/vite.config.ts",
+        "packages/agent/agent-engine-orchestrator/vite.config.ts",
+        "packages/agent/agent-generator-plugin/vite.config.ts",
+        "packages/agent/agent-plugin-budget/vite.config.ts",
+        "packages/agent/agent-plugin-sanitize/vite.config.ts",
+        "packages/agent/agent-store-prompts/vite.config.ts",
+        "packages/agent/agent-store-runtime/vite.config.ts",
+        "packages/agent/agent-store-tools/vite.config.ts",
+        "packages/apigen/apigen-base-errors/vite.config.ts",
+        "packages/apigen/apigen-base-logical/vite.config.ts",
+        "packages/apigen/apigen-base-schema/vite.config.ts",
+        "packages/apigen/apigen-base-types/vite.config.ts",
+        "packages/apigen/apigen-core-client/vite.config.ts",
+        "packages/apigen/apigen-engine-conformance/vite.config.ts",
+        "packages/apigen/apigen-engine-gateway/vite.config.ts",
+        "packages/apigen/apigen-engine-naming/vite.config.ts",
+        "packages/apigen/apigen-engine-runtime/vite.config.ts",
+        "packages/apigen/apigen-generator-nx/vite.config.ts",
+        "packages/apigen/apigen-plugin-api-express/vite.config.ts",
+        "packages/apigen/apigen-plugin-api-fastify/vite.config.ts",
+        "packages/apigen/apigen-plugin-batch/vite.config.ts",
+        "packages/apigen/apigen-plugin-cli-output/vite.config.ts",
+        "packages/apigen/apigen-plugin-health/vite.config.ts",
+        "packages/apigen/apigen-plugin-ir-cache/vite.config.ts",
+        "packages/apigen/apigen-plugin-java-javalin/vite.config.ts",
+        "packages/apigen/apigen-plugin-jsonschema/vite.config.ts",
+        "packages/apigen/apigen-plugin-logger/vite.config.ts",
+        "packages/apigen/apigen-plugin-mcp/vite.config.ts",
+        "packages/apigen/apigen-plugin-openapi/vite.config.ts",
+        "packages/apigen/apigen-plugin-py-flask/vite.config.ts",
+        "packages/apigen/apigen-plugin-py-grpc/vite.config.ts",
+        "packages/apigen/apigen-plugin-ts-types/vite.config.ts",
+        "packages/apigen/codegen/openapi/vite.config.ts",
+        "packages/apigen/python-env/vite.config.ts",
+        "packages/data/data-base-transforms/vite.config.ts",
+        "packages/data/data-core-structures/vite.config.ts",
+        "packages/data/data-query-engine/vite.config.ts",
+        "packages/dispatch/dispatch-base-spec/vite.config.ts",
+        "packages/dispatch/dispatch-base-types/vite.config.ts",
+        "packages/dispatch/dispatch-core-client/vite.config.ts",
+        "packages/dispatch/dispatch-core-optimizer/vite.config.ts",
+        "packages/dispatch/dispatch-orchestrator/vite.config.ts",
+        "packages/dispatch/dispatch-serializer-json/vite.config.ts",
+        "packages/environment/environment-base-spec/vite.config.ts",
+        "packages/environment/environment-builder/vite.config.ts",
+        "packages/environment/environment-core-node/vite.config.ts",
+        "packages/ui-react/ui-react-base-hooks/vite.config.ts",
+        "packages/ui-react/ui-react-base-storybook/vite.config.ts",
+        "packages/workspace/workspace-base-standard/vite.config.ts",
+        "packages/workspace/workspace-base-tools/vite.config.ts",
+        "packages/workspace/workspace-base-vite-paths/vite.config.ts",
+        "packages/workspace/workspace-codegen-nx/vite.config.ts"
+      ],
+      "context": "contexts/test-resolution-absorbed.md",
+      "notes": "Absorb perf/test-resolve-fix. It makes the test module graph continuous across package boundaries, which is the precondition for cross-package file-level selection. Keep the 4 child-process opt-outs."
+    },
+    "audit-reconcile": {
+      "kind": "audit",
+      "phase": "reconcile",
+      "depends_on": [
+        "test-resolution-absorbed"
+      ],
+      "guard": "python3 docs/plan/nx-23-upgrade/scripts/guard_audit_reconcile.py",
+      "artifacts": [
+        "docs/plan/nx-23-upgrade/scripts/guard_audit_reconcile.py"
+      ],
+      "context": "contexts/audit-reconcile.md",
+      "notes": "Hold point. The two absorbed branches must both be green before any config or graph work starts."
+    },
+    "tsconfig-shim-removal": {
+      "kind": "work",
+      "phase": "config",
+      "depends_on": [
+        "audit-reconcile"
+      ],
+      "guard": "node -e \"const c=require(\\\"./tsconfig.base.json\\\").compilerOptions;for(const k of [\\\"strict\\\",\\\"types\\\",\\\"esModuleInterop\\\",\\\"ignoreDeprecations\\\",\\\"noUncheckedSideEffectImports\\\"])if(k in c)process.exit(1)\" && ./node_modules/.bin/nx run-many -t build --projects=agent-base-types,data-query-engine,agent-core-policy",
+      "artifacts": [
+        "tsconfig.base.json",
+        "docs/plan/nx-23-upgrade/SHIM-REMOVAL.md"
+      ],
+      "context": "contexts/tsconfig-shim-removal.md",
+      "notes": "Delete the five migration shims the upgrade added to the shared compiler config and prove empirically that builds still type-check. Measure the real blast radius; do not assume the stated one."
+    },
+    "cache-isolation": {
+      "kind": "work",
+      "phase": "config",
+      "depends_on": [
+        "tsconfig-shim-removal"
+      ],
+      "guard": "node -e \"const c=require(\\\"./nx.json\\\").cacheDirectory;if(c!==\\\".nx/cache\\\")process.exit(1)\" && ./node_modules/.bin/nx show projects | rg -q \"backlog\" && test -f docs/plan/nx-23-upgrade/CACHE-ISOLATION.md",
+      "artifacts": [
+        "nx.json",
+        "docs/plan/nx-23-upgrade/CACHE-ISOLATION.md"
+      ],
+      "context": "contexts/cache-isolation.md",
+      "notes": "Defuse nrwl/nx#36675: Nx 23 pools the task cache and cache DB across sibling worktrees, and a test target has replayed another worktree cached PASS. Pin a relative cache directory so each checkout owns its cache."
+    },
+    "audit-config": {
+      "kind": "audit",
+      "phase": "config",
+      "depends_on": [
+        "cache-isolation"
+      ],
+      "guard": "python3 docs/plan/nx-23-upgrade/scripts/guard_audit_config.py",
+      "artifacts": [
+        "docs/plan/nx-23-upgrade/scripts/guard_audit_config.py"
+      ],
+      "context": "contexts/audit-config.md",
+      "notes": "Hold point. Nothing lands from the config phase until the shim removal and cache isolation are both green."
+    },
+    "graph-test-build-inferred": {
+      "kind": "work",
+      "phase": "graph",
+      "depends_on": [
+        "audit-config"
+      ],
+      "guard": "./node_modules/.bin/nx show project data-query-engine --json | rg -q \"\\\"test\\\"\" && ./node_modules/.bin/nx show project data-base-transforms --json | rg -q \"\\\"build\\\"\" && node -e \"\nconst fs=require(\\\"fs\\\"),path=require(\\\"path\\\");\nfunction walk(d,o=[]){for(const e of fs.readdirSync(d,{withFileTypes:true})){if([\\\"node_modules\\\",\\\".git\\\",\\\"dist\\\",\\\".nx\\\"].includes(e.name))continue;const p=path.join(d,e.name);if(e.isDirectory())walk(p,o);else if(e.name===\\\"project.json\\\")o.push(p);}return o;}\nlet bad=0;for(const f of walk(\\\".\\\")){const t=fs.readFileSync(f,\\\"utf8\\\");if(t.includes(\\\"@nx/vitest:test\\\")||t.includes(\\\"@nx/vite:build\\\")){bad++;console.error(f);}}\nprocess.exit(bad?1:0)\"",
+      "artifacts": [
+        "entrypoint/agent-mcp/project.json",
+        "entrypoint/apigen-cli/project.json",
+        "entrypoint/backlog/project.json",
+        "entrypoint/decompile-cli/project.json",
+        "entrypoint/dispatch-cli/project.json",
+        "entrypoint/environment-cli/project.json",
+        "packages/agent/agent-base-types/project.json",
+        "packages/agent/agent-core-env/project.json",
+        "packages/agent/agent-core-policy/project.json",
+        "packages/agent/agent-core-provider/project.json",
+        "packages/agent/agent-engine-compiler/project.json",
+        "packages/agent/agent-engine-orchestrator/project.json",
+        "packages/agent/agent-generator-plugin/project.json",
+        "packages/agent/agent-plugin-budget/project.json",
+        "packages/agent/agent-plugin-sanitize/project.json",
+        "packages/agent/agent-store-prompts/project.json",
+        "packages/agent/agent-store-runtime/project.json",
+        "packages/agent/agent-store-tools/project.json",
+        "packages/apigen/apigen-base-errors/project.json",
+        "packages/apigen/apigen-base-logical/project.json",
+        "packages/apigen/apigen-base-schema/project.json",
+        "packages/apigen/apigen-base-types/project.json",
+        "packages/apigen/apigen-core-client/project.json",
+        "packages/apigen/apigen-engine-conformance/project.json",
+        "packages/apigen/apigen-engine-gateway/project.json",
+        "packages/apigen/apigen-engine-naming/project.json",
+        "packages/apigen/apigen-engine-runtime/project.json",
+        "packages/apigen/apigen-generator-nx/project.json",
+        "packages/apigen/apigen-plugin-api-express/project.json",
+        "packages/apigen/apigen-plugin-api-fastify/project.json",
+        "packages/apigen/apigen-plugin-batch/project.json",
+        "packages/apigen/apigen-plugin-cli-output/project.json",
+        "packages/apigen/apigen-plugin-health/project.json",
+        "packages/apigen/apigen-plugin-ir-cache/project.json",
+        "packages/apigen/apigen-plugin-java-javalin/project.json",
+        "packages/apigen/apigen-plugin-jsonschema/project.json",
+        "packages/apigen/apigen-plugin-logger/project.json",
+        "packages/apigen/apigen-plugin-mcp/project.json",
+        "packages/apigen/apigen-plugin-openapi/project.json",
+        "packages/apigen/apigen-plugin-py-flask/project.json",
+        "packages/apigen/apigen-plugin-py-grpc/project.json",
+        "packages/apigen/apigen-plugin-ts-types/project.json",
+        "packages/apigen/codegen/openapi/project.json",
+        "packages/apigen/python-env/project.json",
+        "packages/data/data-base-transforms/project.json",
+        "packages/data/data-core-structures/project.json",
+        "packages/data/data-query-engine/project.json",
+        "packages/dispatch/dispatch-base-spec/project.json",
+        "packages/dispatch/dispatch-base-types/project.json",
+        "packages/dispatch/dispatch-core-client/project.json",
+        "packages/dispatch/dispatch-core-optimizer/project.json",
+        "packages/dispatch/dispatch-orchestrator/project.json",
+        "packages/dispatch/dispatch-serializer-json/project.json",
+        "packages/environment/environment-base-spec/project.json",
+        "packages/environment/environment-builder/project.json",
+        "packages/environment/environment-core-node/project.json",
+        "packages/ui-react/ui-react-base-hooks/project.json",
+        "packages/ui-react/ui-react-base-storybook/project.json",
+        "packages/workspace/workspace-base-standard/project.json",
+        "packages/workspace/workspace-base-tools/project.json",
+        "packages/workspace/workspace-base-vite-paths/project.json",
+        "packages/workspace/workspace-codegen-nx/project.json",
+        "project.json",
+        "nx.json"
+      ],
+      "context": "contexts/graph-test-build-inferred.md",
+      "notes": "Phase 2a of the task-graph remodel: delete the 104 explicit executor targets that exactly shadow what the registered vitest and vite plugins already infer, carrying their options into the inferred configuration."
+    },
+    "graph-js-tsc-inferred": {
+      "kind": "work",
+      "phase": "graph",
+      "depends_on": [
+        "graph-test-build-inferred"
+      ],
+      "guard": "./node_modules/.bin/nx show projects | rg -q \"agent-core-policy\" && node -e \"\nconst fs=require(\\\"fs\\\"),path=require(\\\"path\\\");\nfunction walk(d,o=[]){for(const e of fs.readdirSync(d,{withFileTypes:true})){if([\\\"node_modules\\\",\\\".git\\\",\\\"dist\\\",\\\".nx\\\"].includes(e.name))continue;const p=path.join(d,e.name);if(e.isDirectory())walk(p,o);else if(e.name===\\\"project.json\\\")o.push(p);}return o;}\nlet bad=0;for(const f of walk(\\\".\\\")){if(fs.readFileSync(f,\\\"utf8\\\").includes(\\\"@nx/js:tsc\\\")){bad++;console.error(f);}}\nprocess.exit(bad?1:0)\"",
+      "artifacts": [
+        "nx.json",
+        "entrypoint/agent-mcp/project.json",
+        "entrypoint/decompile-cli/project.json",
+        "entrypoint/dispatch-cli/project.json",
+        "entrypoint/environment-cli/project.json",
+        "packages/agent/agent-core-policy/project.json",
+        "packages/agent/agent-core-provider/project.json",
+        "packages/agent/agent-engine-compiler/project.json",
+        "packages/agent/agent-engine-orchestrator/project.json",
+        "packages/agent/agent-generator-plugin/project.json",
+        "packages/agent/agent-store-prompts/project.json",
+        "packages/agent/agent-store-runtime/project.json",
+        "packages/agent/agent-store-tools/project.json",
+        "packages/apigen/apigen-generator-nx/project.json",
+        "packages/workspace/workspace-base-tools/project.json",
+        "packages/workspace/workspace-codegen-nx/project.json",
+        "project.json"
+      ],
+      "context": "contexts/graph-js-tsc-inferred.md",
+      "notes": "Phase 2b: the js plugin is NOT registered, so deleting these targets would delete the build target outright. Register it, then convert the 14 tsc builds plus the bespoke build-bin."
+    },
+    "graph-release-eslint-inferred": {
+      "kind": "work",
+      "phase": "graph",
+      "depends_on": [
+        "graph-js-tsc-inferred"
+      ],
+      "guard": "./node_modules/.bin/nx show projects | rg -q \"apigen-plugin-jsonschema\" && node -e \"\nconst fs=require(\\\"fs\\\"),path=require(\\\"path\\\");\nfunction walk(d,o=[]){for(const e of fs.readdirSync(d,{withFileTypes:true})){if([\\\"node_modules\\\",\\\".git\\\",\\\"dist\\\",\\\".nx\\\"].includes(e.name))continue;const p=path.join(d,e.name);if(e.isDirectory())walk(p,o);else if(e.name===\\\"project.json\\\")o.push(p);}return o;}\nlet bad=0;for(const f of walk(\\\".\\\")){const t=fs.readFileSync(f,\\\"utf8\\\");if(t.includes(\\\"@nx/js:release-publish\\\")||t.includes(\\\"@nx/eslint:lint\\\")){bad++;console.error(f);}}\nprocess.exit(bad?1:0)\"",
+      "artifacts": [
+        "nx.json",
+        "packages/apigen/apigen-plugin-api-express/project.json",
+        "packages/apigen/apigen-plugin-api-fastify/project.json",
+        "packages/apigen/apigen-plugin-batch/project.json",
+        "packages/apigen/apigen-plugin-cli-output/project.json",
+        "packages/apigen/apigen-plugin-health/project.json",
+        "packages/apigen/apigen-plugin-java-javalin/project.json",
+        "packages/apigen/apigen-plugin-jsonschema/project.json",
+        "packages/apigen/apigen-plugin-logger/project.json",
+        "packages/apigen/apigen-plugin-mcp/project.json",
+        "packages/apigen/apigen-plugin-openapi/project.json",
+        "packages/apigen/apigen-plugin-py-flask/project.json",
+        "packages/apigen/apigen-plugin-py-grpc/project.json",
+        "packages/apigen/apigen-plugin-ir-cache/project.json",
+        "packages/apigen/apigen-plugin-ts-types/project.json",
+        "packages/workspace/workspace-base-standard/project.json",
+        "packages/workspace/workspace-base-vite-paths/project.json"
+      ],
+      "context": "contexts/graph-release-eslint-inferred.md",
+      "notes": "Phase 2c: the deprecated eslint lint targets go through the sanctioned convert-to-inferred codemod; the twelve release targets have bespoke dependency chains that must survive the move to inference."
+    },
+    "test-selection-revalidated": {
+      "kind": "work",
+      "phase": "tests",
+      "depends_on": [
+        "typecheck-teeth-restored"
+      ],
+      "guard": "test -f docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md && rg -q \"D1\" docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md && rg -q \"D2\" docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md && rg -q \"D3\" docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md && ./node_modules/.bin/nx --version | rg -q \"23\\.2\\.1\"",
+      "artifacts": [
+        "docs/plan/nx-23-upgrade/TEST-SELECTION-PROBE.md"
+      ],
+      "context": "contexts/test-selection-revalidated.md",
+      "notes": "The prior verdict on the changed flag was measured on Nx 18.3.4 with vitest 1.6.1. Re-run the same three probes on Nx 23.2.1 with vitest 4.1.9 and record confirm-or-refute per defect."
+    },
+    "test-changed-optin": {
+      "kind": "work",
+      "phase": "final",
+      "depends_on": [
+        "test-selection-revalidated"
+      ],
+      "guard": "node -e \"const s=require(\\\"./package.json\\\").scripts;if(!s[\\\"test:changed\\\"]||!s[\\\"test:related\\\"])process.exit(1)\" && ./node_modules/.bin/nx show projects | rg -q \"backlog\" && test -f docs/plan/nx-23-upgrade/TEST-SELECTION.md",
+      "artifacts": [
+        "package.json",
+        "docs/plan/nx-23-upgrade/TEST-SELECTION.md",
+        "docs/plan/nx-23-upgrade/scripts/check-zero-selection.mjs",
+        "docs/plan/nx-23-upgrade/scripts/check-cross-package-selection.mjs"
+      ],
+      "context": "contexts/test-changed-optin.md",
+      "notes": "Deliver the fail-safe design: full suite stays the default, the fast path is explicit opt-in, and a run that selects zero tests must FAIL rather than report success. TERMINAL state since the 2026-09-22 audit waiver: it carries phase `final` so its `--complete` runs the accumulated final-phase audit, which is where the [dod.N] clauses are now confirmed (the dedicated audit-final hold was retired by owner directive)."
+    },
+    "vite-cjs-import-meta-repair": {
+      "kind": "work",
+      "phase": "intake",
+      "depends_on": [
+        "upgrade-baseline"
+      ],
+      "guard": "test -f tools/vite-plugins/import-meta-url-cjs.mjs && test \"$(git log -1 --format=%H -- tools/vite-plugins/import-meta-url-cjs.mjs)\" = \"$(git log -1 --format=%H -- package.json)\" && ./node_modules/.bin/nx build apigen-cli && ./node_modules/.bin/nx build backlog && node entrypoint/apigen-cli/dist/index.js --help | grep -q \"Usage: apigen\" && node entrypoint/backlog/dist/index.js --help | grep -q \"install-skill\" && node -e \"const fs=require('fs');for(const f of ['entrypoint/apigen-cli/dist/index.js','entrypoint/backlog/dist/index.js']){const t=fs.readFileSync(f,'utf8');if(t.includes('{}.url')){console.error('EMPTY_IMPORT_META_URL in '+f);process.exit(1)}}console.log('CJS_ARTIFACTS_LOAD')\"",
+      "artifacts": [
+        "tools/vite-plugins/import-meta-url-cjs.mjs",
+        "tools/vite-plugins/README.md",
+        "entrypoint/apigen-cli/src/test/e2e/cjs-import-meta-url.spec.ts",
+        "packages/workspace/workspace-codegen-nx/src/generators/shared/generator.ts",
+        "packages/workspace/workspace-codegen-nx/src/generators/base/generator.spec.ts",
+        "docs/plan/nx-23-upgrade/scripts/neg-control-cjs-shim.mjs",
+        "docs/plan/nx-23-upgrade/VITE-CJS-REPAIR.md",
+        "package.json",
+        "pnpm-lock.yaml",
+        "entrypoint/agent-mcp/vite.config.ts",
+        "entrypoint/apigen-cli/vite.config.ts",
+        "entrypoint/backlog/vite.config.ts",
+        "entrypoint/dispatch-cli/vite.config.ts",
+        "packages/agent/agent-base-types/vite.config.ts",
+        "packages/agent/agent-core-env/vite.config.ts",
+        "packages/agent/agent-core-policy/vite.config.ts",
+        "packages/agent/agent-core-provider/vite.config.ts",
+        "packages/agent/agent-engine-orchestrator/vite.config.ts",
+        "packages/agent/agent-generator-plugin/vite.config.ts",
+        "packages/agent/agent-plugin-budget/vite.config.ts",
+        "packages/agent/agent-plugin-sanitize/vite.config.ts",
+        "packages/agent/agent-store-runtime/vite.config.ts",
+        "packages/apigen/apigen-base-errors/vite.config.ts",
+        "packages/apigen/apigen-base-logical/vite.config.ts",
+        "packages/apigen/apigen-base-schema/vite.config.ts",
+        "packages/apigen/apigen-base-types/vite.config.ts",
+        "packages/apigen/apigen-core-client/vite.config.ts",
+        "packages/apigen/apigen-engine-conformance/vite.config.ts",
+        "packages/apigen/apigen-engine-gateway/vite.config.ts",
+        "packages/apigen/apigen-engine-naming/vite.config.ts",
+        "packages/apigen/apigen-engine-runtime/vite.config.ts",
+        "packages/apigen/apigen-generator-nx/vite.config.ts",
+        "packages/apigen/apigen-plugin-api-express/vite.config.ts",
+        "packages/apigen/apigen-plugin-api-fastify/vite.config.ts",
+        "packages/apigen/apigen-plugin-batch/vite.config.ts",
+        "packages/apigen/apigen-plugin-cli-output/vite.config.ts",
+        "packages/apigen/apigen-plugin-health/vite.config.ts",
+        "packages/apigen/apigen-plugin-ir-cache/vite.config.ts",
+        "packages/apigen/apigen-plugin-java-javalin/vite.config.ts",
+        "packages/apigen/apigen-plugin-jsonschema/vite.config.ts",
+        "packages/apigen/apigen-plugin-logger/vite.config.ts",
+        "packages/apigen/apigen-plugin-mcp/vite.config.ts",
+        "packages/apigen/apigen-plugin-openapi/vite.config.ts",
+        "packages/apigen/apigen-plugin-py-flask/vite.config.ts",
+        "packages/apigen/apigen-plugin-py-grpc/vite.config.ts",
+        "packages/apigen/apigen-plugin-ts-types/vite.config.ts",
+        "packages/apigen/codegen/openapi/vite.config.ts",
+        "packages/apigen/python-env/vite.config.ts",
+        "packages/data/data-base-transforms/vite.config.ts",
+        "packages/data/data-core-structures/vite.config.ts",
+        "packages/data/data-query-engine/vite.config.ts",
+        "packages/dispatch/dispatch-base-spec/vite.config.ts",
+        "packages/dispatch/dispatch-base-types/vite.config.ts",
+        "packages/dispatch/dispatch-core-client/vite.config.ts",
+        "packages/dispatch/dispatch-core-optimizer/vite.config.ts",
+        "packages/dispatch/dispatch-orchestrator/vite.config.ts",
+        "packages/dispatch/dispatch-serializer-json/vite.config.ts",
+        "packages/environment/environment-base-spec/vite.config.ts",
+        "packages/environment/environment-builder/vite.config.ts",
+        "packages/environment/environment-core-node/vite.config.ts",
+        "packages/workspace/workspace-base-standard/vite.config.ts",
+        "packages/workspace/workspace-base-vite-paths/vite.config.ts",
+        "packages/workspace/workspace-codegen-nx/vite.config.ts"
+      ],
+      "context": "contexts/vite-cjs-import-meta-repair.md",
+      "notes": "Land the in-flight vite 8 CJS import.meta.url fix and the vite bump in ONE commit. The guard proves atomicity (the plugin file and package.json were last touched by the same commit) AND that the built CJS artifacts actually load. A version-pin guard is what let BUG-BUILD-002 hide."
+    },
+    "browser-package-build-repair": {
+      "kind": "work",
+      "phase": "intake",
+      "depends_on": [
+        "vite-cjs-import-meta-repair"
+      ],
+      "guard": "./node_modules/.bin/nx build ui-react-base-hooks && test -f packages/ui-react/ui-react-base-hooks/dist/index.js && test -f packages/ui-react/ui-react-base-hooks/dist/index.umd.js && test -f packages/ui-react/ui-react-base-hooks/dist/index.mjs",
+      "artifacts": [
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-throttle/index.ts",
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-throttle-state/index.ts",
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-infinite-scroll/index.ts",
+        "docs/plan/nx-23-upgrade/BROWSER-BUILD-REPAIR.md"
+      ],
+      "context": "contexts/browser-package-build-repair.md",
+      "notes": "The branch React-19 type bump left ui-react-base-hooks (public, publishable) unable to build: 4 type errors, no dist emitted, publish blocked. Fix the source to conform to the INSTALLED React 19 types; downgrading @types/react is not an option. This state must land before the bundle-token state, because the build failure makes the bundle unobservable."
+    },
+    "browser-cjs-umd-repair": {
+      "kind": "work",
+      "phase": "intake",
+      "depends_on": [
+        "browser-package-build-repair"
+      ],
+      "guard": "./node_modules/.bin/nx build ui-react-base-hooks && ./node_modules/.bin/vitest run --config packages/ui-react/ui-react-base-hooks/vite.config.ts packages/ui-react/ui-react-base-hooks/src/lib/use-file-download/import-meta-url.spec.ts && node -e \"const fs=require('fs');for(const f of ['packages/ui-react/ui-react-base-hooks/dist/index.js','packages/ui-react/ui-react-base-hooks/dist/index.umd.js']){const t=fs.readFileSync(f,'utf8');if(t.includes('{}.url')){console.error('EMPTY_IMPORT_META_URL in '+f);process.exit(1)}if(t.includes('__filename')||t.includes('node:url')){console.error('NODE_SHIM_IN_BROWSER_BUNDLE in '+f);process.exit(1)}}console.log('BROWSER_BUNDLES_CLEAN')\"",
+      "artifacts": [
+        "packages/ui-react/ui-react-base-hooks/vite.config.ts",
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-file-download/index.ts",
+        "packages/ui-react/ui-react-base-hooks/src/lib/use-file-download/import-meta-url.spec.ts",
+        "tools/vite-plugins/import-meta-url-browser-cjs.mjs",
+        "tools/vite-plugins/README.md",
+        "docs/plan/nx-23-upgrade/scripts/neg-control-browser-bundle.mjs",
+        "docs/plan/nx-23-upgrade/BROWSER-BUNDLE-REPAIR.md"
+      ],
+      "context": "contexts/browser-cjs-umd-repair.md",
+      "notes": "The node CJS shim is NOT a valid fix here: its require/__filename do not exist in a browser chunk, so wiring it in trades undefined for ReferenceError. The guard therefore also asserts the node shim is ABSENT from the browser bundles. ui-react-base-storybook is private:true and explicitly out of scope."
+    },
+    "typecheck-teeth-restored": {
+      "kind": "work",
+      "phase": "graph",
+      "depends_on": [
+        "graph-release-eslint-inferred"
+      ],
+      "guard": "python3 docs/plan/nx-23-upgrade/scripts/guard_audit_config.py && ./node_modules/.bin/nx run-many -t typecheck && NX_CACHE_DIRECTORY=\"$(mktemp -d)/cache\" NX_WORKSPACE_DATA_DIRECTORY=\"$(mktemp -d)/data\" ./node_modules/.bin/nx build decompile-cli && ./node_modules/.bin/nx build agent-core-env && test -f docs/plan/nx-23-upgrade/TYPECHECK-TEETH.md",
+      "artifacts": [
+        "nx.json",
+        "packages/agent/agent-core-env/project.json",
+        "entrypoint/decompile-cli/src/lib/extractors/index.ts",
+        "entrypoint/decompile-cli/src/lib/extractors/site.ts",
+        "docs/plan/nx-23-upgrade/SHIM-REMOVAL.md",
+        "docs/plan/nx-23-upgrade/TYPECHECK-TEETH.md"
+      ],
+      "context": "contexts/typecheck-teeth-restored.md",
+      "notes": "Cross-state repair: restore the build gate teeth the graph remodel removed. graph-test-build-inferred deleted the explicit @nx/vite:build targets whose executor ran validateTypes; the inferred build runs plain vite build, so a type error no longer turns the build red ([tsconfig-shim-removal.5] regressed). Wire build.dependsOn to typecheck in nx.json and accept TS 6 strict:true, which exposed two real errors in decompile-cli. Scope fixed by the architect-decision verdict (APPROVE, mechanism A) — do not widen it."
+    }
+  },
+  "authored_with": {
+    "plugin": "workflow",
+    "version": "0.8.25",
+    "hash": "961c3053dfab"
+  },
+  "goal": "Land the Nx 23.2.1 + Vite 8 upgrade on perf/nx-upgraded, remodel the task graph onto inferred targets, and deliver fail-safe file-level test selection."
+}

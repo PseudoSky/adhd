@@ -22,12 +22,16 @@
  *   script in this task's scope.
  */
 
+import type { ISessionStamp } from './session-stamp.js';
 import type { AdapterTransaction } from '@adhd/sox-store-adapter';
 import {
+  CaseVariantNameError,
   CatalogNotFoundError,
   InvalidArgumentError,
   assertNotBareRoleLiteral,
 } from './errors.js';
+import { catalogNameFold } from './catalog-repair.js';
+import { isUidShaped } from './uid-prefix.js';
 import {
   type IEdgeKindRule,
   type IWriteStoreHandle,
@@ -36,6 +40,7 @@ import {
   getNodeByUidTx,
   invalidateEdgeTx,
   nowISO,
+  resolveUidPrefixTx,
   writeEdgeTx,
   writeNodeTx,
 } from './tx.js';
@@ -74,15 +79,12 @@ function parseMetaObject(
 
 /**
  * Disambiguation by SHAPE, not a second field (§6.1): a 36-character
- * version-4-UUID-formatted string is a `uid`; anything else is a `name`.
+ * version-4-UUID-formatted string is a `uid`; anything else is a `name`. The
+ * single definition lives in `write/uid-prefix.ts` (which also owns prefix
+ * classification); re-exported here so every existing `isUidShaped` importer
+ * keeps its path unchanged.
  */
-const UUID_V4_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-/** Whether `ref` should be treated as a `uid` (exact resolve-or-throw) rather than a business `name` (find, and for the flat catalogs, find-then-mint). */
-export function isUidShaped(ref: string): boolean {
-  return UUID_V4_RE.test(ref);
-}
+export { isUidShaped };
 
 export interface IResolvedCatalogRow {
   rowid: number;
@@ -122,10 +124,10 @@ async function resolveByUidTx(
   expectedKind: string,
   uid: string
 ): Promise<IResolvedTxNodeRow> {
-  const row = await getNodeByUidTx(tx, uid);
-  if (!row || row.tInvalid !== null || row.kind !== expectedKind) {
-    throw new CatalogNotFoundError(expectedKind, uid);
-  }
+  // Accepts an exact uid or a UNIQUE uid prefix (`rmLocation` unions the
+  // latter; `resolveUidPrefixTx` throws `AmbiguousReferenceError` on a
+  // multi-match and the kind-appropriate not-found on a miss).
+  const row = await resolveUidPrefixTx(tx, uid, { expectedKind });
   const { name } = row;
   if (name === null) {
     throw new CatalogNotFoundError(expectedKind, uid);
@@ -250,12 +252,241 @@ export interface IMintOrResolveInput {
    * of any one issue's logical write, so they keep their own clock.
    */
   at?: string;
+  /**
+   * A DEPRECATED catalog name
+   * (`meta.lifecycle === 'deprecated'`, or a `kind` in the frozen
+   * {@link DEPRECATED_KIND_NAMES} set) is REFUSED on mint/resolve unless this
+   * is `true` — a typed caller decision, never an env var. Refusal throws
+   * `InvalidArgumentError('kind', …)` naming `meta.replacedBy` (or the in-code
+   * {@link DEPRECATED_KIND_REPLACEMENTS} fallback), so the caller is told the
+   * term to use instead. Only `kind` currently has a deprecated vocabulary.
+   */
+  allowDeprecated?: boolean;
+}
+
+/**
+ * The reserved TERMINAL status vocabulary — the ONE in-code definition
+ * (SPEC.md §2: `status.terminal` drives closedness). Modelled directly on
+ * {@link EDGE_KIND_TABLE} further down this file: a frozen in-code table the
+ * mint layer seeds from, exactly as {@link resolveEdgeKindTx} seeds
+ * `edge_kind` from §3's fixed edge table.
+ *
+ * The flag, never the name, is the read-time source of truth —
+ * `query/card.ts`'s `isStatusTerminal` stays name-blind (ADR-0002 D1: an
+ * unfixed-source gap is repaired at the SOURCE, never papered over with a
+ * read-time name fallback, which would be a second, drifting source of
+ * truth). This table is that source fix: a name listed here that has no live
+ * `status` row is SEEDED `terminal:true` by {@link mintOrResolveStatusTx}, so
+ * minting `closed` (or any other reserved name) can no longer produce a row
+ * that reads as non-terminal — the drift `catalog-repair.ts` exists to clean
+ * up is not regenerated on the next mint.
+ *
+ * Membership is decided on the FOLDED name ({@link catalogNameFold}) — the
+ * same Unicode fold the duplicate guard and the case-fragment repair use, never
+ * SQL `lower()`/`NOCASE`, which fold only ASCII `A`–`Z`. The spellings below
+ * are the canonical catalog rows, but the PREDICATE folds, so `Closed`,
+ * `fixed`, `resolved` and `done` all count as reserved. This matters because a
+ * first-ever lowercase `fixed`/`resolved`/`done` has no uppercase row to
+ * collide against; under an exact-case predicate it would seed
+ * `terminal:false` — a closed status the read layer returns as open (backlog
+ * b4525bc3 / d7ec2c50). There is exactly ONE such table in the codebase
+ * (`catalog-repair.ts` re-exports this set rather than declaring its own).
+ */
+export const RESERVED_TERMINAL_STATUS_NAMES: ReadonlySet<string> = new Set([
+  'closed',
+  'DONE',
+  'FIXED',
+  'RESOLVED',
+  'INVALID',
+  'SUPERSEDED',
+]);
+
+/** {@link RESERVED_TERMINAL_STATUS_NAMES}, folded once at module load — the membership key {@link isReservedTerminalStatusName} tests a folded name against. */
+const FOLDED_RESERVED_TERMINAL_STATUS_NAMES: ReadonlySet<string> = new Set(
+  [...RESERVED_TERMINAL_STATUS_NAMES].map((name) => catalogNameFold(name))
+);
+
+/** Whether `name` is one of {@link RESERVED_TERMINAL_STATUS_NAMES} under the case fold — so any spelling of the reserved terminal vocabulary (`closed`/`Closed`/`CLOSED`, `fixed`/`FIXED`) counts. */
+export function isReservedTerminalStatusName(name: string): boolean {
+  return FOLDED_RESERVED_TERMINAL_STATUS_NAMES.has(catalogNameFold(name));
+}
+
+/**
+ * The RETIRED `kind` vocabulary — the borrowed terms the C8 spec retires with
+ * a replacement, modelled on {@link RESERVED_TERMINAL_STATUS_NAMES}: a frozen
+ * in-code set, so a retired term is refused on mint even before (or without) a
+ * row-level `meta.lifecycle:'deprecated'` data change. Membership is decided on
+ * the FOLDED name ({@link catalogNameFold}), so `EPIC`/`epic` are one term.
+ *
+ * `EPIC` is the one entry: it is a borrowed Jira primitive re-expressed by the
+ * existing `FEAT` kind (DESIGN §2 Invariant 6 / §6 "re-express in place, never
+ * re-key"). The replacement lives in {@link DEPRECATED_KIND_REPLACEMENTS}.
+ */
+export const DEPRECATED_KIND_NAMES: ReadonlySet<string> = new Set(['EPIC']);
+
+/**
+ * The term to use instead of each {@link DEPRECATED_KIND_NAMES} entry. Kept
+ * separate from the name set so a row's live `meta.replacedBy` (a reviewed
+ * repair's own decision) is preferred when present, with this map as the
+ * in-code fallback the error and the generated catalog both name.
+ */
+export const DEPRECATED_KIND_REPLACEMENTS: ReadonlyMap<string, string> = new Map([
+  ['EPIC', 'FEAT'],
+]);
+
+/** {@link DEPRECATED_KIND_NAMES}, folded once at module load — the membership key {@link isDeprecatedKindName} tests a folded name against. */
+const FOLDED_DEPRECATED_KIND_NAMES: ReadonlySet<string> = new Set(
+  [...DEPRECATED_KIND_NAMES].map((name) => catalogNameFold(name))
+);
+
+/** {@link DEPRECATED_KIND_REPLACEMENTS}, folded once at module load. */
+const FOLDED_DEPRECATED_KIND_REPLACEMENTS: ReadonlyMap<string, string> = new Map(
+  [...DEPRECATED_KIND_REPLACEMENTS].map(([from, to]) => [catalogNameFold(from), to])
+);
+
+/** Whether `name` is a RETIRED `kind` term under the case fold — `EPIC`/`epic` both count. */
+export function isDeprecatedKindName(name: string): boolean {
+  return FOLDED_DEPRECATED_KIND_NAMES.has(catalogNameFold(name));
+}
+
+/** The in-code replacement for a deprecated `kind` name, or `undefined` when it is not one. */
+export function deprecatedKindReplacement(name: string): string | undefined {
+  return FOLDED_DEPRECATED_KIND_REPLACEMENTS.get(catalogNameFold(name));
+}
+
+/**
+ * Find a LIVE row of `catalogKind` whose name folds to the same token as `ref`
+ * but is not spelled identically — the case-variant the write path refuses.
+ *
+ * Folding is done in JS via {@link catalogNameFold}, never SQL `lower()`/
+ * `NOCASE` (ASCII-only, would desync from the fold the guard and the repair
+ * use). The read is BOUNDED by the catalog: one statement over the live rows of
+ * one kind (a handful of rows), not the issue graph. It runs against the
+ * caller's own `immediate`-mode `tx`, so it is race-safe with the mint that
+ * follows: two concurrent processes cannot both hold the transaction, and the
+ * one that commits first makes the other's exact SELECT a hit (or its fold
+ * check a genuine collision) before either can insert.
+ *
+ * `ORDER BY rowid ASC` makes the reported `canonicalName` deterministic when a
+ * store somehow holds several folded variants at once (the state the guard
+ * refuses to serve); we still name the lowest-rowid live row.
+ */
+async function findCaseVariantCatalogRowTx(
+  tx: AdapterTransaction,
+  catalogKind: FlatCatalogKind,
+  ref: string
+): Promise<{ uid: string; name: string } | undefined> {
+  const refFold = catalogNameFold(ref);
+  const { rows } = await tx.executeAll<{ uid: string; name: string | null }>(
+    'SELECT uid, name FROM node WHERE kind = ? AND t_invalid IS NULL ORDER BY rowid ASC',
+    [catalogKind]
+  );
+  for (const row of rows) {
+    if (row.name === null || row.name === ref) continue;
+    if (catalogNameFold(row.name) === refFold) {
+      return { uid: row.uid, name: row.name };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Find the LIVE row of `catalogKind` whose name case-folds to `ref` — a
+ * FOLD-RESOLUTION lookup for the one OPEN catalog with no write-path canonical
+ * spelling (`kind`).
+ *
+ * Unlike {@link findCaseVariantCatalogRowTx} (which REFUSES the variant),
+ * this returns the live row so a differently-cased spelling can be
+ * fold-RESOLVED onto it. That is the self-defeat guard for `kind`: without it,
+ * the next ordinary `create` with `BUG` would exact-match miss a live `bug`,
+ * miss the (kind-only) variant refusal, and re-mint the fragment a one-shot
+ * merge just collapsed. The exact-name SELECT has already missed when this
+ * runs, so a fold match is necessarily a different spelling.
+ *
+ * Bounded identically to the variant lookup: one statement over one kind's
+ * live rows, folding in JS, inside the caller's own `immediate` transaction.
+ */
+async function findCaseFoldedCatalogRowTx(
+  tx: AdapterTransaction,
+  catalogKind: FlatCatalogKind,
+  ref: string
+): Promise<
+  | {
+      rowid: number;
+      uid: string;
+      name: string;
+      metadata: Record<string, unknown> | undefined;
+    }
+  | undefined
+> {
+  const refFold = catalogNameFold(ref);
+  const { rows } = await tx.executeAll<{
+    rowid: number;
+    uid: string;
+    name: string | null;
+    meta: string | null;
+  }>(
+    'SELECT rowid, uid, name, meta FROM node WHERE kind = ? AND t_invalid IS NULL ORDER BY rowid ASC',
+    [catalogKind]
+  );
+  for (const row of rows) {
+    if (row.name === null) continue;
+    if (catalogNameFold(row.name) === refFold) {
+      return {
+        rowid: row.rowid,
+        uid: row.uid,
+        name: row.name,
+        metadata: parseMetaObject(row.meta),
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Refuse a DEPRECATED `kind` on mint/resolve unless the caller opted in
+ * (`allowDeprecated`). `kind` is the only catalog with a deprecated vocabulary
+ * today, so every other catalog is a no-op. A row is deprecated when its
+ * `meta.lifecycle === 'deprecated'`, OR when its NAME is in the frozen
+ * {@link DEPRECATED_KIND_NAMES} set — the latter so a retired borrowed term is
+ * refused even before (or without) a row-level metadata change, and even
+ * for a brand-new mint that has no row to read. Throws
+ * `InvalidArgumentError('kind', …)` (a caller error, exit 2) naming the
+ * replacement, so the caller can fix the payload without opening source.
+ */
+function assertKindNotDeprecated(
+  catalogKind: FlatCatalogKind,
+  name: string,
+  meta: Record<string, unknown> | undefined,
+  allowDeprecated: boolean | undefined
+): void {
+  if (catalogKind !== 'kind' || allowDeprecated === true) return;
+  const metaDeprecated = meta?.['lifecycle'] === 'deprecated';
+  if (!metaDeprecated && !isDeprecatedKindName(name)) return;
+  const replacedBy =
+    (typeof meta?.['replacedBy'] === 'string'
+      ? (meta['replacedBy'] as string)
+      : undefined) ?? deprecatedKindReplacement(name);
+  throw new InvalidArgumentError(
+    'kind',
+    `"${name}" is a deprecated kind${
+      replacedBy ? ` — use "${replacedBy}" instead` : ''
+    }. Pass allowDeprecated:true only for a reviewed repair that must still write it.`
+  );
 }
 
 /**
  * The flat-catalog find-then-create (§1, §4c, §6.1): `kind`/`status`/
  * `priority`/`agent` are mintable on an unresolved NAME; a uid-shaped `ref`
  * that does not resolve instead throws — minting NEVER applies to a uid.
+ *
+ * A NAME that case-folds to an EXISTING LIVE row of the same kind but is
+ * spelled differently (`IN_PROGRESS` when `in_progress` is live) is REFUSED
+ * with {@link CaseVariantNameError} — never fold-resolved onto the existing
+ * row, never minted as a twin. Identity is exact-case (`WHERE name = ?`), so a
+ * variant is neither the same row nor a genuinely new name; it is ambiguous,
+ * and the ambiguity is stopped here rather than allowed to grow a duplicate
+ * the catalog-invariant guard would then abort every read over.
  */
 export async function mintOrResolveCatalogTx(
   tx: AdapterTransaction,
@@ -263,6 +494,12 @@ export async function mintOrResolveCatalogTx(
 ): Promise<IResolvedCatalogRow> {
   if (isUidShaped(input.ref)) {
     const row = await resolveByUidTx(tx, input.catalogKind, input.ref);
+    assertKindNotDeprecated(
+      input.catalogKind,
+      row.name,
+      row.metadata,
+      input.allowDeprecated
+    );
     return { rowid: row.rowid, uid: row.uid, name: row.name };
   }
 
@@ -270,17 +507,73 @@ export async function mintOrResolveCatalogTx(
     rowid: number;
     uid: string;
     name: string | null;
+    meta: string | null;
   }>(
-    'SELECT rowid, uid, name FROM node WHERE kind = ? AND name = ? AND t_invalid IS NULL LIMIT 1',
+    'SELECT rowid, uid, name, meta FROM node WHERE kind = ? AND name = ? AND t_invalid IS NULL LIMIT 1',
     [input.catalogKind, input.ref]
   );
   if (existing) {
-    return {
-      rowid: existing.rowid,
-      uid: existing.uid,
-      name: existing.name ?? input.ref,
-    };
+    const name = existing.name ?? input.ref;
+    assertKindNotDeprecated(
+      input.catalogKind,
+      name,
+      parseMetaObject(existing.meta),
+      input.allowDeprecated
+    );
+    return { rowid: existing.rowid, uid: existing.uid, name };
   }
+
+  // The exact-name SELECT missed, still inside the SAME immediate transaction,
+  // so no concurrent writer can slip a colliding row in between this check and
+  // the INSERT below.
+  //
+  // `kind` is an OPEN vocabulary (`resolve.ts`) with NO write-path canonical
+  // spelling — the writer emits whatever the caller passes — so a
+  // differently-cased spelling that folds to a live row is FOLD-RESOLVED onto
+  // it, never refused and never minted as a twin. That fold-resolution is the
+  // self-defeat guard: without it the next ordinary `create` with `BUG` would
+  // exact-miss a live `bug` and re-mint the fragment a one-shot merge just
+  // collapsed.
+  //
+  // `status`/`priority` KEEP their exact-case refusal
+  // (`CaseVariantNameError`): their write spelling is fixed (lowercase /
+  // uppercase), and their pre-existing drift is repaired by the merge, not by
+  // folding at the mint.
+  if (input.catalogKind === 'kind') {
+    const folded = await findCaseFoldedCatalogRowTx(
+      tx,
+      input.catalogKind,
+      input.ref
+    );
+    if (folded) {
+      assertKindNotDeprecated(
+        input.catalogKind,
+        folded.name,
+        folded.metadata,
+        input.allowDeprecated
+      );
+      return { rowid: folded.rowid, uid: folded.uid, name: folded.name };
+    }
+  } else {
+    const variant = await findCaseVariantCatalogRowTx(
+      tx,
+      input.catalogKind,
+      input.ref
+    );
+    if (variant) {
+      throw new CaseVariantNameError(input.catalogKind, variant.name, input.ref);
+    }
+  }
+
+  // A brand-new `kind` whose NAME is itself a retired term (`EPIC`) is refused
+  // even with no live row to resolve: the in-code deprecation set is the
+  // authority, not the presence of a row.
+  assertKindNotDeprecated(
+    input.catalogKind,
+    input.ref,
+    undefined,
+    input.allowDeprecated
+  );
 
   const metadata = input.mintMetadata ? await input.mintMetadata(tx) : {};
   const minted = await writeNodeTx(tx, {
@@ -290,6 +583,46 @@ export async function mintOrResolveCatalogTx(
     at: input.at,
   });
   return { rowid: minted.rowid, uid: minted.uid, name: input.ref };
+}
+
+/**
+ * Resolve-or-seed a `status` catalog row (§2, §6.1, §6.3.2, §6.3.4) — the
+ * ONE sanctioned status mint path, and the write-side counterpart of the
+ * read-side `query/card.ts`'s `isStatusTerminal`.
+ *
+ * Unlike the generic {@link mintOrResolveCatalogTx}, it SEEDS `terminal` from
+ * the frozen {@link RESERVED_TERMINAL_STATUS_NAMES} table on a miss — never
+ * from a call-site literal (`terminal:false` hardcoded at the call site was
+ * the drift's root cause) and never from a read-time name heuristic
+ * (`isStatusTerminal` stays name-blind, ADR-0002 D1). A name in the table
+ * seeds `terminal:true`; every other name seeds the pre-existing
+ * `terminal:false` default (§6.3.2: a novel or mistyped name must never
+ * silently close or exclude an item).
+ *
+ * Self-healing and idempotent, exactly like {@link resolveEdgeKindTx}: the
+ * exact `(kind,name)` lookup inside {@link mintOrResolveCatalogTx} finds the
+ * seeded row on every subsequent call, so reseeding never duplicates — the
+ * store converges to one live `status` row per name. A case-variant name
+ * (`Closed` vs a seeded `closed`) is REFUSED by {@link mintOrResolveCatalogTx}
+ * with {@link CaseVariantNameError} rather than folded onto the existing row or
+ * minted as a twin — the same exact-case stop every other flat catalog takes
+ * (see that function's doc comment).
+ *
+ * A uid-shaped `ref` that does not resolve still throws
+ * `CatalogNotFoundError` — minting never applies to a uid (§6.1).
+ */
+export async function mintOrResolveStatusTx(
+  tx: AdapterTransaction,
+  input: { ref: string; at?: string }
+): Promise<IResolvedCatalogRow> {
+  return mintOrResolveCatalogTx(tx, {
+    catalogKind: 'status',
+    ref: input.ref,
+    at: input.at,
+    mintMetadata: async () => ({
+      terminal: isReservedTerminalStatusName(input.ref),
+    }),
+  });
 }
 
 /** `priority`'s mint rule (§6.3.2): "rank set to one past the current max rank (i.e. lowest urgency) — a novel priority can never silently outrank an existing one." */
@@ -319,6 +652,39 @@ export const EDGE_KIND_TABLE: readonly IEdgeKindRule[] = [
     rel: 'owns_component',
     sourceKind: 'component',
     targetKind: 'issue',
+    multiplicity: '1:n',
+  },
+  {
+    // A-AC5 / e54bd58b (S02.S2): the n:m MEMBERSHIP join — an issue belongs to
+    // every component its primary placement or its citations reach. INTERNAL:
+    // not on `relate`'s public rel union (ADR-0007 D4). `owns_component`
+    // remains the single primary owner; see `write/membership.ts`.
+    rel: 'in_component',
+    sourceKind: 'issue',
+    targetKind: 'component',
+    multiplicity: 'n:m',
+  },
+  {
+    // B-AC5 / 91a8c640 (S11.S2): an append-only op-event belongs to exactly one
+    // session. INTERNAL (not on `relate`'s rel union); see `write/session.ts`.
+    rel: 'in_session',
+    sourceKind: 'op_event',
+    targetKind: 'session',
+    multiplicity: 'n:1',
+  },
+  {
+    // B-AC5: a session has at most one parent session (S1.1 under S1).
+    rel: 'child_of_session',
+    sourceKind: 'session',
+    targetKind: 'session',
+    multiplicity: 'n:1',
+  },
+  {
+    // B-AC1 / 46cf1086 (S11.R1): an issue's claim reservations — the live one
+    // and the ended history. INTERNAL; see `write/reservation.ts`.
+    rel: 'has_reservation',
+    sourceKind: 'issue',
+    targetKind: 'reservation',
     multiplicity: '1:n',
   },
   {
@@ -405,6 +771,40 @@ export const EDGE_KIND_TABLE: readonly IEdgeKindRule[] = [
     sourceKind: 'issue',
     targetKind: 'issue',
     multiplicity: 'n:1',
+  },
+  {
+    // C10 (foundation amendment, requested by C10's spec / C3's reciprocal
+    // note): an attestation's subject may be an `issue` (C3) OR a `SPEC`
+    // revision (C10's annotation — `subject.id` is the revision uid). The `'*'`
+    // sentinel (`audits` already uses it) skips the source-kind match, so the
+    // existing issue-subject path is byte-for-byte unchanged while a revision
+    // annotation no longer trips `BacklogEdgeKindMismatchError`.
+    rel: 'attests',
+    sourceKind: '*',
+    targetKind: 'attestation',
+    multiplicity: '1:n',
+  },
+  {
+    rel: 'has_obligation',
+    sourceKind: 'issue',
+    targetKind: 'obligation',
+    multiplicity: '1:n',
+  },
+  {
+    rel: 'satisfies',
+    sourceKind: 'obligation',
+    targetKind: 'attestation',
+    multiplicity: 'n:m',
+  },
+  // C9 — the reviewed cross-project similarity link. ADVISORY and n:m: any
+  // number of items may be similar to any number, so there is no canonical
+  // head and no single-valued gate. Reserved `duplicate_of` (n:1, above) is
+  // untouched and stays for the reviewed actual-same judgement.
+  {
+    rel: 'similar_to',
+    sourceKind: 'issue',
+    targetKind: 'issue',
+    multiplicity: 'n:m',
   },
 ] as const;
 
@@ -521,6 +921,29 @@ export interface IProjectPolicy {
   readonly transitionRequiresNote: boolean;
   readonly citationRequired: boolean;
   readonly citationRequiresSha: boolean;
+  /**
+   * External filesystem roots (absolute paths) this project may cite from, in
+   * ADDITION to its own `metadata.path` root (BUG c6d35272). A citation target
+   * is accepted iff its CANONICAL (symlink-resolved) path lies within the
+   * project root OR one of these roots (`citation-path.ts`'s
+   * `resolveCitationTarget`); a `..` traversal or a symlink that escapes stays
+   * rejected, and an arbitrary absolute path outside every root is never
+   * readable. Only the resulting `sha` is persisted — never file content.
+   *
+   * This layer defaults to the EMPTY array — there is NO machine-global default root (BUG 62059b57 follow-up:
+   * the store's `~/.adhd/backlog` data home is not citable). A project opts
+   * into the external carve-out by naming roots here; an empty array (the
+   * default, or an explicit `[]`) leaves it disabled. This is TYPED,
+   * per-project config — deliberately never an environment toggle.
+   */
+  readonly citationAllowedExternalRoots: readonly string[];
+  /**
+   * Actors (beyond a note's own author) permitted to soft-remove a note via
+   * `removeNote`. Typed per-project config, never a caller-supplied list: a
+   * caller who could name their own allowance would bypass the gate. Empty
+   * (the default) means author-only.
+   */
+  readonly noteRemovers: readonly string[];
   readonly defaultStatus?: string;
   readonly defaultKind?: string;
   readonly dedupeScanEnabled: boolean;
@@ -532,7 +955,34 @@ export interface IProjectPolicy {
   readonly allowedKinds: readonly string[];
   /** `project_field_requirement` — field names required on every mutating write for this project (§2). */
   readonly requiredFields: readonly string[];
+  /**
+   * C9 — how wide the CREATE-TIME advisory similarity scan looks. `'same-project'`
+   * (the default) is byte-for-byte today's behaviour (AC1); `'multi-project'`
+   * adds sibling projects reachable via a shared `repoUrl`/`component.meta.path`;
+   * `'store-wide'` drops the id restriction entirely. This NEVER widens the
+   * WRITE path — the scan is advisory and writes nothing (AC3) — it only widens
+   * which existing items may be surfaced as similar candidates.
+   */
+  readonly similarityScope: ISimilarityScope;
+  /**
+   * C9 — cosine threshold for CROSS-project candidates. Deliberately a DISTINCT
+   * value from `dedupeThreshold` (which stays calibrated for same-project
+   * byte-identical refiles): sharing one number either re-suppresses legitimate
+   * cross-repo filings or admits boilerplate (AC7/AC8). Enforced distinct by
+   * test, not by a runtime assertion.
+   */
+  readonly similarityCrossProjectThreshold: number;
+  /** C9 — minimum top-vs-next cosine gap for a cross-project candidate (margin guard). A candidate that is not meaningfully more similar than the runner-up is ambiguous and is not surfaced. */
+  readonly similarityCrossProjectMargin: number;
+  /** C9 — minimum title-token Jaccard overlap required as the second independent signal for a cross-project candidate (AC7). Cosine alone is never sufficient cross-project. */
+  readonly similarityCrossProjectTokenOverlap: number;
 }
+
+/** C9 — the typed scan breadth for the create-time advisory similarity scan. */
+export type ISimilarityScope =
+  | 'same-project'
+  | 'multi-project'
+  | 'store-wide';
 
 /**
  * Frozen (Finding 4): every field of {@link IProjectPolicy} is now genuinely
@@ -550,12 +1000,21 @@ const DEFAULT_PROJECT_POLICY: IProjectPolicy = Object.freeze({
   transitionRequiresNote: true,
   citationRequired: false,
   citationRequiresSha: true,
+  // No machine-global default root: absent/malformed/empty all mean "no external roots".
+  citationAllowedExternalRoots: Object.freeze([]),
+  // Author-only note removal unless a project names extra removers (§2).
+  noteRemovers: Object.freeze([]),
   dedupeScanEnabled: true,
   dedupeThreshold: 0.8,
   claimStaleAfterMin: 30,
   allowedStatuses: [],
   allowedKinds: [],
   requiredFields: [],
+  // C9 — defaults preserve today's same-project-only behaviour (AC1).
+  similarityScope: 'same-project',
+  similarityCrossProjectThreshold: 0.92,
+  similarityCrossProjectMargin: 0.05,
+  similarityCrossProjectTokenOverlap: 0.5,
 });
 
 function assertNonBlank(
@@ -582,6 +1041,9 @@ export function resolveProjectPolicy(
       policy.citationRequired ?? DEFAULT_PROJECT_POLICY.citationRequired,
     citationRequiresSha:
       policy.citationRequiresSha ?? DEFAULT_PROJECT_POLICY.citationRequiresSha,
+    // Validated: a malformed value falls back to the empty array rather than being spread.
+    citationAllowedExternalRoots: resolveCitationAllowedExternalRoots(policy),
+    noteRemovers: resolveNoteRemovers(policy),
     defaultStatus: policy.defaultStatus,
     defaultKind: policy.defaultKind,
     dedupeScanEnabled:
@@ -595,7 +1057,62 @@ export function resolveProjectPolicy(
     allowedKinds: policy.allowedKinds ?? DEFAULT_PROJECT_POLICY.allowedKinds,
     requiredFields:
       policy.requiredFields ?? DEFAULT_PROJECT_POLICY.requiredFields,
+    // C9 — resolved explicitly here (the no-`policy` branch above already
+    // carries them via the `...DEFAULT_PROJECT_POLICY` spread), so a project
+    // that never set them resolves the same-project default (AC1).
+    similarityScope:
+      policy.similarityScope ?? DEFAULT_PROJECT_POLICY.similarityScope,
+    similarityCrossProjectThreshold:
+      policy.similarityCrossProjectThreshold ??
+      DEFAULT_PROJECT_POLICY.similarityCrossProjectThreshold,
+    similarityCrossProjectMargin:
+      policy.similarityCrossProjectMargin ??
+      DEFAULT_PROJECT_POLICY.similarityCrossProjectMargin,
+    similarityCrossProjectTokenOverlap:
+      policy.similarityCrossProjectTokenOverlap ??
+      DEFAULT_PROJECT_POLICY.similarityCrossProjectTokenOverlap,
   };
+}
+
+/**
+ * Validate `project_policy.citationAllowedExternalRoots` before it is used
+ * (BUG 62059b57 follow-up). The policy blob is operator-supplied JSON (§2), so
+ * this field can arrive as ANY type. It must be a `string[]`: spreading a bare
+ * string would yield its characters (`'abc'` → `['a','b','c']`) and spreading a
+ * non-array object would yield nothing, either silently corrupting the
+ * carve-out. A malformed value falls back to the runtime default (the EMPTY
+ * array — no external roots, the narrowest possible surface) — one bad policy
+ * field must not brick every operation on an otherwise-valid project, which
+ * throwing here would do, and the fallback can never WIDEN the read surface. An
+ * explicitly valid `[]` is preserved (it disables the carve-out).
+ */
+function resolveCitationAllowedExternalRoots(
+  policy: Partial<IProjectPolicy>
+): readonly string[] {
+  // `unknown`, not the declared `readonly string[] | undefined`: the static
+  // type is a LIE at runtime — the value comes from parsed JSON — and this
+  // guard is exactly what makes the runtime match the type.
+  const raw: unknown = policy.citationAllowedExternalRoots;
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.every((root) => typeof root === 'string')) {
+    return [];
+  }
+  return raw;
+}
+
+/**
+ * Validate `project_policy.noteRemovers` (the `removeNote` allow-list). Same
+ * contract as {@link resolveCitationAllowedExternalRoots}: the blob is parsed
+ * JSON, so any non-`string[]` value falls back to the empty array (author-only),
+ * the narrowest possible surface, rather than spreading a string into characters.
+ */
+function resolveNoteRemovers(policy: Partial<IProjectPolicy>): readonly string[] {
+  const raw: unknown = policy.noteRemovers;
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.every((actor) => typeof actor === 'string')) {
+    return [];
+  }
+  return raw;
 }
 
 /**
@@ -607,10 +1124,23 @@ export function resolveProjectPolicy(
  * has nothing to gate: the gate applies only where verification is possible.
  * A path-less project therefore records `sha:"unverified"` verbatim, matching
  * the ETL's own precedent (`tools/etl/citation.ts`). Kept beside
- * {@link resolveProjectPolicy} — it reads the same resolved project row — and
- * shared by BOTH write paths so the `create`/`transition` gates never drift.
+ * {@link resolveProjectPolicy} — it reads the same resolved project row. The
+ * PREDICATE itself is shared by BOTH write paths so the `create`/`transition`
+ * gates never drift on WHICH projects are verifiable; the surrounding
+ * `computeCitationSha` hashing body is NOT shared — it stays a per-file copy
+ * in each verb (this package's established per-file-duplication convention —
+ * see `transition.ts`'s own doc comment on its copy).
+ *
+ * A TYPE PREDICATE, not a bare `boolean`: both `computeCitationSha` call sites
+ * (and the waiver log beside each gate) need the narrowed `metadata.path` as a
+ * `string` immediately after the guard, and a predicate is the one form that
+ * gives them that without a non-null assertion or a re-read of the same field.
  */
-export function projectHasKnownPath(project: IResolvedProjectRow): boolean {
+export function projectHasKnownPath(
+  project: IResolvedProjectRow
+): project is IResolvedProjectRow & {
+  metadata: Record<string, unknown> & { path: string };
+} {
   const path = project.metadata?.path;
   return typeof path === 'string' && path.length > 0;
 }
@@ -639,7 +1169,7 @@ function mergeBusinessFields(
   return merged;
 }
 
-export interface IUpsertProjectInput {
+export interface IUpsertProjectInput extends ISessionStamp {
   /** The business key `project` is upserted by (§3a, §4). */
   name: string;
   path?: string;
@@ -688,7 +1218,7 @@ export async function upsertProject(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, (tx) =>
+  return executeWriteTransaction({ ...handle, verb: 'upsert-project' }, (tx) =>
     upsertProjectTx(tx, handle, input)
   );
 }
@@ -765,6 +1295,62 @@ export async function upsertProjectTx(
     };
   }
 
+  // C1 (AC5, advisory half) — repoUrl de-duplication at MINT time. The
+  // business key is `name`, so registering the same repository under a second
+  // name would mint a second `project` and split every `owns_project` read.
+  // Before minting, look for a LIVE project whose `meta.repoUrl` equals the
+  // supplied one; on a hit, UPDATE that row instead (merge business fields,
+  // audit `'updated'`) and return it. This is ADVISORY de-duplication, never an
+  // automatic MERGE: no component is re-pointed and no row is retired — the
+  // reviewed `merge-project` verb owns that. An existing drifted pair that
+  // already shares a repoUrl is not rewritten here.
+  if (input.repoUrl !== undefined && input.repoUrl.trim().length > 0) {
+    const { rows } = await tx.executeAll<{
+      rowid: number;
+      uid: string;
+      name: string | null;
+      meta: string | null;
+    }>(
+      "SELECT rowid, uid, name, meta FROM node WHERE kind = 'project' AND t_invalid IS NULL ORDER BY rowid ASC"
+    );
+    const duplicate = rows.find(
+      (row) => parseMetaObject(row.meta)?.repoUrl === input.repoUrl
+    );
+    if (duplicate) {
+      const mergedMeta = mergeBusinessFields(
+        parseMetaObject(duplicate.meta) ?? {},
+        patch
+      );
+      await tx.executeRun('UPDATE node SET meta = ? WHERE rowid = ?', [
+        JSON.stringify(mergedMeta),
+        duplicate.rowid,
+      ]);
+      await writeAudit({
+        tx,
+        typePolicy: handle.typePolicy,
+        subjectRowid: duplicate.rowid,
+        subjectUid: duplicate.uid,
+        subjectKind: 'project',
+        actor: input.by,
+        action: 'updated',
+        note: 'repo-url-dedupe',
+        at: now,
+      });
+      return {
+        uid: duplicate.uid,
+        created: false,
+        project: {
+          uid: duplicate.uid,
+          name: duplicate.name ?? input.name,
+          path: mergedMeta.path as string | undefined,
+          repoUrl: mergedMeta.repoUrl as string | undefined,
+          monorepo: mergedMeta.monorepo as boolean | undefined,
+          description: mergedMeta.description as string | undefined,
+        },
+      };
+    }
+  }
+
   const metadata = mergeBusinessFields({}, patch);
   const project = await writeNodeTx(tx, {
     kind: 'project',
@@ -822,7 +1408,7 @@ export async function upsertProjectTx(
   };
 }
 
-export interface IUpsertComponentInput {
+export interface IUpsertComponentInput extends ISessionStamp {
   /** `project` reference — `uid` or `name` (§6.1's disambiguation-by-shape rule), resolved-ONLY, never minted. */
   project: string;
   /** The business key `component` is upserted by, scoped to `project` (§3a, §4: "upsert by `(project, name)`"). */
@@ -868,7 +1454,7 @@ export async function upsertComponent(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, (tx) =>
+  return executeWriteTransaction({ ...handle, verb: 'upsert-component' }, (tx) =>
     upsertComponentTx(tx, handle, input)
   );
 }
@@ -976,9 +1562,19 @@ export async function upsertComponentTx(
   };
 }
 
-const VALID_LOCATION_TYPES: readonly ILocationType[] = ['path', 'url', 'tool'];
+/**
+ * The closed `location_type` vocabulary (§3, §3a). The ONE in-code definition:
+ * `upsertLocation` validates against it, and `query/views/catalog.ts`'s
+ * generated `location_type` catalog projects from it. Exported (rather than a
+ * private const) so the catalog cannot become a second, hand-maintained copy.
+ */
+export const VALID_LOCATION_TYPES: readonly ILocationType[] = [
+  'path',
+  'url',
+  'tool',
+];
 
-export interface IUpsertLocationInput {
+export interface IUpsertLocationInput extends ISessionStamp {
   /**
    * `component` reference — `uid` or `name` (§6.1's disambiguation-by-shape
    * rule). A bare NAME is ambiguous on its own (component names are unique
@@ -1044,7 +1640,7 @@ export async function upsertLocation(
     );
   }
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'upsert-location' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
 
     let component: IResolvedCatalogRow;
@@ -1138,7 +1734,7 @@ export async function upsertLocation(
   });
 }
 
-export interface IRmLocationInput {
+export interface IRmLocationInput extends ISessionStamp {
   uid: string;
   /** The acting agent's or person's identity (§6.3's opening rule). REQUIRED. */
   by: string;
@@ -1184,7 +1780,7 @@ export async function rmLocation(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'rm-location' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
     const row = await resolveByUidTx(tx, 'location', input.uid);
 
@@ -1211,7 +1807,7 @@ export async function rmLocation(
         : undefined;
     if (componentUid !== undefined) {
       const component = await getNodeByUidTx(tx, componentUid);
-      if (component && component.tInvalid === null) {
+      if (component?.tInvalid === null) {
         await invalidateEdgeTx(tx, {
           srcRowid: component.rowid,
           dstRowid: row.rowid,

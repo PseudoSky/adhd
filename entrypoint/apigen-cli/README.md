@@ -126,9 +126,10 @@ curl http://localhost:8080/_meta/health
 ### With middleware
 
 ```bash
-npx @adhd/apigen-cli run --source hello.ts --type api-fastify --use health --use logger --use batch
+npx @adhd/apigen-cli run --source hello.ts --type api-fastify --use health --use logger --use tracing --use batch
 # health  → GET /_meta/health  (live health check)
 # logger  → per-operation structured logging to stderr
+# tracing → per-operation OTel spans + durable JSONL trace records
 # batch   → POST /_batch/query, /_batch/action (bulk fan-out)
 ```
 
@@ -328,7 +329,10 @@ Passed through to the target plugin. Recognized keys:
 | `port` | `mcp` (HTTP), `api-fastify`, `api-express`, `py-flask` | `3000` | Listen port |
 | `host` | All HTTP transports | `127.0.0.1` | Bind address |
 | `routePrefix` | `api-fastify`, `api-express` | `""` | Path prefix before `/<namespace>/<fn>` |
-| `http.verb.<id>=GET/POST` | All HTTP plugins | (derived) | Override HTTP verb per operation |
+| `http.verb.<id>=GET/POST` | All HTTP plugins | (derived) | Override HTTP verb per operation (`generate` and `run`) |
+| `extract.subprocess` | `generate`, `run` | `false` | Run TypeScript extraction in a worker process; same operations and cache key as in-process extraction |
+
+On `run` and `run-registry`, every `--use` plugin whose layer capability supplies `createLayer` is built once per invocation from this bag, and each target receives the already-configured layer. `generate` and `generate-registry` never run that factory; they compose each plugin's `extractLayer.createLayer` once per invocation, shared across all sources.
 
 MCP over `stdio` keeps **stdout** clean for JSON-RPC — all logs go to stderr.
 
@@ -336,7 +340,7 @@ MCP over `stdio` keeps **stdout** clean for JSON-RPC — all logs go to stderr.
 
 Compose cross-cutting behavior without editing your source code. Accepts:
 
-- **Built-in slugs:** `health` — mounts `GET /_meta/health`; `logger` — per-operation structured logging
+- **Built-in slugs:** `health` — mounts `GET /_meta/health`; `logger` — per-operation structured logging; `tracing` — per-operation OTel spans + durable JSONL trace records
 - **Package specifiers:** any npm package exporting a Plugin interface
 - **Local paths:** filesystem path to a plugin module
 
@@ -386,6 +390,7 @@ Built-in plugins:
 | `batch` | Mount | Adds `POST /_batch/<kind>` — fan out N items through one operation with concurrency control and per-item error handling |
 | `health` | Mount | Adds `GET /_meta/health` with aggregate status |
 | `logger` | Layer | Per-operation pino logging to stderr |
+| `tracing` | Layer | Per-operation OTel spans + durable JSONL trace records to the `@adhd/sox-telemetry` sink, correlated by `trace_id` |
 
 Write your own by exporting a Plugin object (with `capabilities` field) from any npm package or local file.
 

@@ -1,18 +1,26 @@
 /// <reference types='vitest' />
+import { UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';
 import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
+import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';
 import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';
 import react from '@vitejs/plugin-react';
 import * as path from 'path';
 import { defineConfig, type UserConfig } from 'vite';
 import dts from 'vite-plugin-dts';
 
-import { vitestPoolOptions } from '../../../tools/vite-plugins/vitest-pool-defaults.mjs';
+import { importMetaUrlBrowserCjs } from '../../../tools/vite-plugins/import-meta-url-browser-cjs.mjs';
+import { vitestTestDefaults } from '../../../tools/vite-plugins/vitest-pool-defaults.mjs';
 export default defineConfig({
   root: __dirname,
   cacheDir: projectCacheDir(__dirname),
   plugins: [
     react(),
     nxViteTsPaths(),
+    // Browser-valid `import.meta.url` in cjs/umd output. The node shim
+    // (`import-meta-url-cjs.mjs`) is NOT wired here: its `require`/`__filename`
+    // do not exist in a browser chunk. See docs/plan/nx-23-upgrade/BROWSER-BUNDLE-REPAIR.md.
+    importMetaUrlBrowserCjs(),
+    nxViteTsPathsPre(),
     dts({
       entryRoot: 'src',
       tsconfigPath: path.join(__dirname, 'tsconfig.lib.json'),
@@ -48,14 +56,14 @@ export default defineConfig({
     },
   },
   test: {
-    poolOptions: vitestPoolOptions,
+    ...vitestTestDefaults,
     globals: true,
     cache: {
       dir: '../../../node_modules/.vitest',
     },
     environment: 'jsdom',
-    include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-    setupFiles: ['./src/test-setup.ts'],
+    include: UNIT_FILE_INCLUDES,
+    setupFiles: ['./test/setup.ts'],
     reporters: ['default'],
     coverage: {
       reportsDirectory: projectCoverage(__dirname),

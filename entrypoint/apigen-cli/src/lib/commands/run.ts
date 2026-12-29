@@ -5,7 +5,10 @@ import type {
   Plugin,
   RunInput,
 } from '@adhd/apigen-core-client';
-import { effectiveLanguage } from '@adhd/apigen-core-client';
+import {
+  effectiveLanguage,
+  resolveSourceReference,
+} from '@adhd/apigen-core-client';
 import { buildFnTable } from '@adhd/apigen-engine-runtime';
 import { Command } from 'commander';
 import * as path from 'node:path';
@@ -36,6 +39,9 @@ import openapiPlugin from '@adhd/apigen-plugin-openapi';
 // extract-stage-onion-and-ir-cache.md R2-3): `--use ir-cache` selects its
 // `extractLayer` capability (RUNTIME CACHE mode, `--opt cache=<file-path>`).
 import { irCachePlugin } from '@adhd/apigen-plugin-ir-cache';
+// Tracing (FEAT-APIGEN-TRACING): `--use tracing` selects its Layer capability —
+// one OTel span per dispatched operation, written to the sox-telemetry JSONL sink.
+import tracingPlugin from '@adhd/apigen-plugin-tracing';
 
 
 /** Parse --opt key=value pairs into an options record. */
@@ -164,6 +170,7 @@ export function assertDecimalLibPresent(
  * inlines them.
  */
 const BUILTIN_USE_PLUGINS: Record<string, Plugin> = {
+  tracing: tracingPlugin as Plugin,
   batch: batchPlugin as Plugin,
   health: healthPlugin as Plugin,
   logger: loggerPlugin as Plugin,
@@ -179,19 +186,44 @@ const BUILTIN_USE_PLUGINS: Record<string, Plugin> = {
  *   2. Otherwise treat the specifier as a package name or local path and
  *      dynamically `import()` it (default or named `plugin`/`<id>Plugin` export).
  *
+ * A plugin whose `layer` capability supplies `createLayer` is materialised
+ * here, ONCE, with `layerOptions` (adhd ADR-0019 D1, SPEC §7.1): the returned
+ * plugin is a copy whose layer capability carries the built function as its
+ * static `layer` and no `createLayer`. Hosts may build any number of request
+ * invokers from the returned plugins (`createPackageInvoker` per package,
+ * per target) without `createLayer` running again, and every target receives
+ * the same configured layer without that target's plugin being edited. A
+ * plugin that supplies only `layer` is returned as the same object.
+ *
  * The loaded plugins are threaded to the run plugin via `options.usePlugins`
  * so the transport adapter can compose their `layer`/`mount` capabilities
  * (RunInput carries no dedicated field).
  *
- * @param specifiers - The raw `--use` values (slugs, package names, or paths).
+ * @param specifiers   - The raw `--use` values (slugs, package names, or paths).
+ * @param layerOptions - The invocation's flat `--opt` bag, handed to each
+ *                       plugin's `createLayer`; defaults to `{}`.
+ * @param materialise  - Build each plugin's `createLayer` layer (default
+ *                       `true`). `generate` paths pass `false`: they only
+ *                       compose `extractLayer`/envelope capabilities and must
+ *                       not run a request-layer factory that may open handles
+ *                       or require runtime options; plugins are returned
+ *                       unmaterialised.
  * @returns The loaded plugin objects, in declaration order.
+ * @throws Error when a `createLayer` throws (propagated unchanged) or returns
+ *   something other than a function; the message names the `--use` specifier.
  */
-export async function loadUsePlugins(specifiers: string[]): Promise<Plugin[]> {
+export async function loadUsePlugins(
+  specifiers: string[],
+  layerOptions: Record<string, unknown> = {},
+  materialise = true
+): Promise<Plugin[]> {
   const loaded: Plugin[] = [];
+  const finish = (plugin: Plugin, spec: string): Plugin =>
+    materialise ? materialiseLayer(plugin, spec, layerOptions) : plugin;
   for (const spec of specifiers) {
     const builtin = BUILTIN_USE_PLUGINS[spec];
     if (builtin) {
-      loaded.push(builtin);
+      loaded.push(finish(builtin, spec));
       continue;
     }
     // Package specifier or local path — resolve a local path to a file URL so
@@ -205,22 +237,82 @@ export async function loadUsePlugins(specifiers: string[]): Promise<Plugin[]> {
       ? pathToFileURL(path.resolve(spec)).href
       : spec;
     const mod = (await import(target)) as Record<string, unknown>;
-    const candidate =
-      (mod['default'] as Plugin | undefined) ??
-      (mod['plugin'] as Plugin | undefined) ??
-      Object.values(mod).find(
-        (v): v is Plugin =>
-          !!v && typeof v === 'object' && 'capabilities' in (v as object)
-      );
+    const candidate = findPlugin(mod);
     if (!candidate) {
       throw new Error(
         `--use ${spec}: module exported no plugin (expected a default export, ` +
         `a \`plugin\` export, or an object with a \`capabilities\` field)`
       );
     }
-    loaded.push(candidate);
+    loaded.push(finish(candidate, spec));
   }
   return loaded;
+}
+
+/** True for an object carrying a `capabilities` object, the mark of a plugin. */
+function isPlugin(value: unknown): value is Plugin {
+  if (!value || typeof value !== 'object') return false;
+  const { capabilities } = value as { capabilities?: unknown };
+  return !!capabilities && typeof capabilities === 'object';
+}
+
+/**
+ * Pick the plugin out of an imported module: `default`, then `plugin`, then any
+ * export. For a CommonJS module (every built plugin package), `import()` puts
+ * the whole `module.exports` on `default`, so its members are searched too.
+ */
+function findPlugin(mod: Record<string, unknown>): Plugin | undefined {
+  const exportsOf = (value: unknown): unknown[] => {
+    if (!value || typeof value !== 'object') return [value];
+    const ns = value as Record<string, unknown>;
+    return [value, ns['default'], ns['plugin'], ...Object.values(ns)];
+  };
+  return [...exportsOf(mod['default']), ...exportsOf(mod)].find(isPlugin);
+}
+
+/**
+ * Build a plugin's `createLayer` layer once and return a copy of the plugin
+ * whose layer capability carries the built function as `layer`.
+ *
+ * The copy drops `createLayer` so a downstream `adaptCoreLayer` (which prefers
+ * `createLayer` over `layer`) uses the materialised function and never calls
+ * the factory again. The input plugin is never mutated (built-in plugins are
+ * shared singletons). A plugin without `createLayer` is returned unchanged.
+ *
+ * @param plugin       - The loaded plugin.
+ * @param spec         - The `--use` specifier, named in errors.
+ * @param layerOptions - The flat `--opt` bag passed to `createLayer`.
+ * @returns The plugin with its layer materialised, or `plugin` itself.
+ */
+function materialiseLayer(
+  plugin: Plugin,
+  spec: string,
+  layerOptions: Record<string, unknown>
+): Plugin {
+  const caps = plugin.capabilities;
+  const cap = caps?.layer;
+  if (!caps || !cap || typeof cap.createLayer !== 'function') return plugin;
+  const built: unknown = cap.createLayer(layerOptions);
+  if (typeof built !== 'function') {
+    throw new Error(
+      `--use ${spec}: layer capability createLayer() returned ` +
+      `${built === null ? 'null' : typeof built}, not a layer function`
+    );
+  }
+  const { createLayer: _factory, ...rest } = cap;
+  void _factory;
+  const layerCap = { ...rest, layer: built } as typeof cap;
+  // Only `capabilities` is cloned; the copy's prototype IS the original
+  // plugin, so every other field (id, methods, getters) is read through it
+  // rather than copied as own enumerables.
+  return Object.create(plugin, {
+    capabilities: {
+      value: { ...caps, layer: layerCap },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    },
+  }) as Plugin;
 }
 
 export function registerRunCommand(
@@ -302,6 +394,10 @@ export function registerRunCommand(
         const logger = buildCliLogger(program);
         const allOpts = opts.opt;
         const options = parseOptPairs(allOpts);
+        // The invocation's flat `--opt` bag, taken before `argv`/`usePlugins`
+        // are added to `options`: it is what `createLayer` and the extraction
+        // entry receive (SPEC §7.1 — createLayer sees only the options bag).
+        const layerOptions = { ...options };
         // DEBT-APIGEN-CLI-RUN-ARGV-PASSTHROUGH-001: the native `-- <command>
         // <args>` positional passthrough takes precedence over the `--opt
         // argv=<string>` delivery path when both are present — it's the more
@@ -314,7 +410,7 @@ export function registerRunCommand(
         // objects to the run plugin via options.usePlugins so it can compose their
         // layer (validation, logging) + mount (health) capabilities into the
         // served HTTP path. RunInput has no dedicated field, so they ride here.
-        const usePlugins = await loadUsePlugins(opts.use);
+        const usePlugins = await loadUsePlugins(opts.use, layerOptions);
         if (usePlugins.length > 0) {
           options['usePlugins'] = usePlugins;
         }
@@ -352,6 +448,24 @@ export function registerRunCommand(
         process.on('SIGHUP', () => onSignal('SIGHUP'));
 
         const pluginLang = effectiveLanguage(plugin);
+
+        // The resolver classifies `--source`; a source the selected plugin does
+        // not host fails here instead of late inside the plugin or extractor.
+        const resolvedSource = resolveSourceReference(sourceFile);
+        if (!resolvedSource.ok) {
+          throw new Error(
+            `--source ${opts.source}: ${resolvedSource.error.message}`
+          );
+        }
+        if (
+          resolvedSource.value.translator !== undefined &&
+          resolvedSource.value.translator !== pluginLang
+        ) {
+          throw new Error(
+            `--type ${opts.type} hosts ${pluginLang} sources; ` +
+              `--source ${opts.source} is ${resolvedSource.value.translator}`
+          );
+        }
 
         // Unified v2 orchestrator path: detect → extract → merge →
         // collision-check → run. This is now the ONLY extraction pipeline
@@ -394,6 +508,7 @@ export function registerRunCommand(
             // `layer.envelopeFields` capability into the composed schema
             // before this namespace's ComposedSchemas is built.
             usePluginObjects: usePlugins,
+            extractLayerOptions: layerOptions,
             overrides,
             logger,
           },

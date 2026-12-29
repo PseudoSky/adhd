@@ -16,7 +16,16 @@ const mcpStdioConfigSchema = transportOnly({
   command: z.string(),
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  // Working directory for the spawned stdio child (ADR-0008 D9) — injected at
+  // task-time from the dispatching cwd; never persisted on the definition.
+  cwd: z.string().optional(),
   timeoutMs: z.number().int().positive().optional(),
+  // Budget for the spawn + MCP `initialize` handshake and for the first
+  // `tools/list` (each phase gets this budget). Exceeding it fails fast with an
+  // error naming the server, phase, elapsed ms and command (c9f0a791). Absent ->
+  // DEFAULT_MCP_CONNECT_TIMEOUT_MS (the SDK's unconfigured 60s default made a
+  // slow spawn cost 120s once the first call reconnected).
+  connectTimeoutMs: z.number().int().positive().optional(),
 });
 
 const mcpHttpConfigSchema = transportOnly({

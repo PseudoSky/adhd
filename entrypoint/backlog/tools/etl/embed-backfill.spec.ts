@@ -26,8 +26,8 @@ import {
   openTestIssueStore,
   removeTestIssueStoreDir,
   type TestIssueStore,
-} from '../../src/test/helpers/open-test-issue-store.js';
-import { freshTmpDir } from '../../src/test/helpers/tmp-store.js';
+} from '../../test/helpers/open-test-issue-store.js';
+import { freshTmpDir } from '../../test/helpers/tmp-store.js';
 import { executeWriteTransaction, writeNodeTx } from '../../src/write/tx.js';
 import type { IEmbeddingBackend } from '../../src/write/tx.js';
 import { runEmbedBackfill, type IEmbedBackfillDisposition } from './embed-backfill.js';
@@ -67,7 +67,7 @@ async function seedIssue(
   store: TestIssueStore,
   opts: { name: string; content: string; superseded?: boolean; invalid?: boolean }
 ): Promise<{ rowid: number; uid: string }> {
-  const node = await executeWriteTransaction(store, (tx) =>
+  const node = await executeWriteTransaction({ ...store, verb: 'test-fixture' }, (tx) =>
     writeNodeTx(tx, { kind: 'issue', name: opts.name, content: opts.content })
   );
   if (opts.superseded) {

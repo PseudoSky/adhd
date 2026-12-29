@@ -1,6 +1,8 @@
 # Backlog Application Layer — Specification (FEAT-017)
 
-Status: PROPOSED — revised after blind architect review + backlog-feature
+Status: IMPLEMENTED — the surface this spec describes is realized in `src/`
+and shipped as `@adhd/backlog` (package version 1.0.0; see `CHANGELOG.md` for
+release state). Revised after blind architect review + backlog-feature
 audit. All library primitive names below were re-verified against the published
 npm packages.
 
@@ -114,7 +116,10 @@ of the hardcoded terminal/citation/reason knobs:
 project_policy (project → policy): transition_requires_note (default true),
   citation_required (false), citation_requires_sha (default true — gates
   acceptance of an unverified citation, but only where verification is
-  possible; see below), default_status (catalog
+  possible; see below), citation_allowed_external_roots (default
+  `[]` — no machine-global root; typed, project-scoped external read roots; see
+  below),
+  default_status (catalog
   ref; falls back to a global OPEN-equivalent catalog row when unset),
   default_kind (catalog ref; falls back to the global "issue" catalog row
   when unset), dedupe_scan_enabled (default true, §6.4), dedupe_threshold
@@ -141,6 +146,27 @@ all, so there is nothing for the gate to verify and nothing for it to reject:
 the write succeeds and records `sha:"unverified"` verbatim whether
 `citation_requires_sha` is `true` or `false`, matching the ETL's own
 `computeCitationSha` precedent (§8.5).
+
+A path-PRESENT project resolves a citation target by CANONICAL
+(symlink-resolved) containment against its own `metadata.path` root PLUS every
+root in `citation_allowed_external_roots` (BUG c6d35272). In-project
+resolution stays the DEFAULT; the array names EXTERNAL absolute roots whose
+evidence may also be cited. The runtime default is the EMPTY array — there is
+NO machine-global default root — because the runtime's own data home
+`~/.adhd/backlog` contains only the machine-global backlog store
+(`production/data/backlog-v2.db`) and its `backup-*`/`backups/` snapshots
+(plus a `test/` store): granting it would let a citation resolve INTO the
+shared backlog graph (BUG 62059b57 follow-up). A project opts into specific
+external roots by naming them here; an empty array (the default, or an explicit
+`[]`) leaves the carve-out disabled. This is deliberately typed, per-project
+config — never an environment toggle, and never a blanket "any absolute path".
+A `..` traversal, a symlink inside the root that points outside it (the sibling
+defect c6d90ddf), and an arbitrary absolute path outside every root all
+resolve to `"unverified"` and are rejected by the default
+`citation_requires_sha: true`; `CitationUnverifiableError` names the allowed
+roots (or the project root when the allowlist is empty) and the
+`project_policy.citationAllowedExternalRoots` field that controls them. Only the
+resulting `sha` is persisted — never file content.
 
 `project_status`/`project_kind` are enforced by the SAME write-layer step
 that resolves the `status`/`kind` catalog row (§4c's hand-composed
@@ -232,7 +258,13 @@ write runs — the identical mechanism §6.3's `by` check already uses (line
   relational "tables"** (the graph store has no arbitrary tables; a "first-class
   row" is a node). This is a deliberate, stated divergence:
   - `note` — `{ author, text, at }` (metadata).
-  - `citation` — `{ target, target_type, sha, line, at }`; content-addressed.
+  - `citation` — `{ target, target_type, sha, line, at, symbol, blastRadius,
+    revision }`; content-addressed. The persisted `target`/`line` keys are the
+    graph-native ends of the ONE citation contract's `file`/`lines`
+    (`src/citation.ts`); `revision`, when non-null, names the git revision the
+    target was resolved against (a revision-pinned citation, `git show
+    <revision>:<path>`), so evidence that exists only on an unmerged branch is
+    citable.
   - `transition` — `{ from_status, to_status, agent, note, sha, at }`.
   - `audit` — `{ actor, action, target_uid, from, to, note, sha, at }`.
 
@@ -293,8 +325,21 @@ without an agent touching the filesystem or a search index. This is the agent's
   symbol). Unique per (component, locType, value).
 
 **Edges:** `owns_project` (project→component), `has_location`
-(component→location). A location belongs to exactly one component; a component to
-exactly one project — the chain `location → component → project` is unambiguous.
+(component→location). A location belongs to a single component; a component to a
+single project — the chain `location → component → project` is unambiguous. An
+ISSUE, by contrast, is a member of many components (n:m, see "Issue membership"
+below) with ONE distinguished primary owner.
+
+**Issue membership (n:m, one primary owner).** `owns_component` is the single
+primary owner (routing/ACL anchor; per-project counts are keyed on it). The
+internal `in_component` edge (`issue → component`, meta `{via:'primary'|'citation',
+citationUid?}`, not on `relate`'s rel union) adds membership of every component
+the issue's `path` citations reach, found by longest-prefix match against
+registered `location` rows and `component.meta.path` (at most one component per
+project; no registered location, no membership). `get {fields:["primaryOwner"]}`
+returns exactly one owner; `get {fields:["memberships"]}` returns every row;
+`query {filter:{memberOfProject|memberOfComponent}}` selects by membership while
+`filter.project`/`filter.component` keep primary-owner semantics.
 
 **Resolution (`lookup`):** `lookup(q)` normalizes `q` into one `locType` and walks
 the chain:
@@ -321,7 +366,8 @@ project to log the bug against, in one call, with no search.
 
 - `query --input '{"view":"projects"}'` / `"components"` / `"locations"` — list
   registry nodes (`filter` narrows: `filter.project`, `filter.component`).
-- `query --input '{"view":"lookup","lookup":"<tool|file|url>"}'` — resolve.
+- `lookup --input '{"q":"<tool|file|url>"}'` — resolve a tool/file/url to its
+  owning project/component/location.
 - `get --input '{"registry":"project","name":"adhd"}'` — expanded detail:
   - project → `{ name, path, repoUrl, components:[{name,path}], locations:[{locType,value}] }`
   - component → `{ name, path, project:{name,path,repoUrl}, locations[] }`
@@ -511,6 +557,9 @@ for that adapter — ADR-0012 §1 note two).
 | `claim`                                                | `immediate` | CAS-merges the `claimedBy`/`claimedAt` pair against a fresh read of the same uid, taken on the transaction handle — a specific-node check-then-act, identical shape to `transition`'s current-state read                                     |
 | `upsertProject` / `upsertComponent` / `upsertLocation` | `immediate` | create-or-update by business key — the exact `findOrCreateNode` shape, composed by hand (below)                                                                                                                                              |
 | `rmLocation`                                           | `immediate` | invalidate-by-uid after confirming the row is live, for uniformity with every other verb above (one mode, one decision, never re-litigated per verb)                                                                                         |
+| `addCitation`                                          | `immediate` | resolves the issue → live `issue` row and mints the `citation` node + its `has_citation` edge + audit in one transaction; the cited file's sha is computed before the transaction opens (never a lock held across a filesystem/git read)     |
+| `removeCitation`                                       | `immediate` | invalidate-by-uid (the citation's OWN uid, never a `(target,line)` composite) after confirming the citation row is live, then invalidates its `has_citation` edge — the `rmLocation` shape, applied to `citation`                          |
+| `removeNote`                                           | `immediate` | invalidate-by-uid (the note's OWN uid) after confirming the `note` node is live, then invalidates its `has_note` edge and writes the `note-removed` audit row against the owning issue — the `removeCitation` shape, applied to `note`     |
 
 #### `findOrCreateNode` is not race-free — the write layer does not call it
 
@@ -947,8 +996,13 @@ Primitives: `queryNodes`, `countNodes`, `countBy`, `getNodesByIds`, `getEdges`
   (open) items by default; closed items only under an explicit terminal filter.
 - Keyset pagination for stable listing; `validAt` for cumulative-open curves.
 - **Hierarchical rollup (FEAT-005):** `part_of` + derived two-axis rollup.
+- **Mounted stats/rollup reads:** the status-aware priority matrix, the
+  `part_of` rollup and the cumulative-open curve above are each a first-class
+  mounted op — `priority-matrix`, `part-of-rollup`, `open-curve` on the CLI
+  (`backlog_priority_matrix`/`backlog_part_of_rollup`/`backlog_open_curve` on
+  MCP), not `query.view` members (§6.7).
 - **Registry views (§3a):** `view: projects|components|locations` (list), and
-  `view: lookup` with the `lookup` key (resolve tool/file/url →
+  the `lookup` verb (resolve a tool/file/url →
   project/component/location) — the agent navigation index, not an item list.
 
 ### 5a. Semantic search (FEAT-022)
@@ -970,6 +1024,14 @@ silently degrading to grep. The anchor issue itself is always excluded from
 its own results.
 
 ### 5b. Lazy semantic-backend init (DEBT-BACKLOG-CLI-EAGER-EMBEDDING-001)
+
+> **Historical note (pre-fix state).** The paragraphs under **The defect.**
+> below describe the state BEFORE this item was fixed, in the tense they were
+> written. They name `store/semantic-search.ts` and its
+> `enableSemanticSearchFromConfig` singleton — a module the §7a cutover
+> **deleted** (there is no `store/semantic-search.ts` in the package today).
+> The shipped design is the single lazy gate described under **The fix**
+> further down; this note exists so the defect section is not read as current.
 
 **The defect.** Two independent sites bootstrap the real embedding/vector
 stack unconditionally, on every verb dispatch, regardless of whether that
@@ -1002,37 +1064,70 @@ bootstraps (`bootstrapSemanticBackend` in `store/semantic-search.ts` vs.
 with embedding enabled pay the cold-load cost **twice**, sequentially, one
 via `getCtx()` and a second, distinct one via `writeHandle`.
 
-**Why both sites exist (do not collapse them — that is the §7a cutover's
-job, not this fix's).** `write/bootstrap.ts`'s own header states it is
-*deliberately* not built on `store/semantic-search.ts` — that module is
-"on the deletion list for an imminent hard cutover" and is coupled to types
-outside this data model. Tracing every consumer confirms the two paths now
-serve genuinely disjoint purposes:
+**Why the two bootstraps existed (and how the authoritative design resolves
+them).** `write/bootstrap.ts`'s own header states it is *deliberately* not
+built on `store/semantic-search.ts` — that module is "on the deletion list for
+an imminent hard cutover" and is coupled to types outside this data model.
+Tracing every consumer confirmed the two paths served genuinely disjoint
+purposes:
 
 - `handle.search` / `handle.embedding` (`write/bootstrap.ts`'s
   `bootstrapSemanticStoreMembers`, memoized per `StoreAdapter` in its own
-  `membersCache` `WeakMap`) is what every REAL semantic operation reads
-  today: `create-issue.ts`'s duplicate-scan gate (`scanForDuplicates`,
+  `membersCache` `WeakMap`) is what every REAL semantic operation reads:
+  `create-issue.ts`'s duplicate-scan gate (`scanForDuplicates`,
   `handle.search`), `embedding-observer.ts`'s on-write embed round-trip for
-  both `create` (`create-issue.ts`) and `update` (`write/update.ts`,
-  `handle.embedding`), `query/query.ts`'s explicit `filter.semantic`
-  branch (`queryList`, `handle.search`), and `query/views/semantic.ts`'s
-  `view:'similar'` (`handle.search`).
+  both `create` and `update` (`handle.embedding`), `query/query.ts`'s explicit
+  `filter.semantic` branch (`queryList`, `handle.search`), and
+  `query/views/semantic.ts`'s `view:'similar'` (`handle.search`).
 - The old singleton (`store/semantic-search.ts`'s
-  `configureSemanticBackend`/`isSemanticSearchReadable`) has exactly ONE
-  live consumer left: `query/query.ts`'s `resolveTextInput`, which decides
-  whether a bare `text` positional (the shared CLI-`search`/MCP/HTTP
-  free-text field, §6) auto-routes to `semantic` or `grep`
-  (`useSemantic = isSemanticSearchReadable() && handle.search !==
-  undefined`). Nothing else in the live 14-verb surface reads it —
-  `filter.semantic`, `filter.anchor`, and `view:'similar'` all gate on
-  `handle.search` alone, never on the singleton.
+  `configureSemanticBackend`/`isSemanticSearchReadable`) had exactly ONE live
+  consumer left: `query/query.ts`'s `resolveTextInput`, which decided whether a
+  bare `text` positional (the shared CLI-`search`/MCP/HTTP free-text field, §6)
+  auto-routes to `semantic` or `grep`
+  (`useSemantic = isSemanticSearchReadable() && handle.search !== undefined`).
+  Nothing else in the live 14-verb surface read it — `filter.semantic`,
+  `filter.anchor`, and `view:'similar'` all gate on `handle.search` alone,
+  never on the singleton.
 
-Because `resolveTextInput`'s routing genuinely depends on the singleton
-being populated, the fix cannot simply delete the `enableSemanticSearchFromConfig`
-call sites — that would silently and permanently route every `text` query to
-`grep`, even with a fully configured, fully populated semantic backend. Both
-bootstraps must become lazy, together, gated on the same need-predicate.
+**The authoritative design: the singleton is deleted, not wrapped.** An earlier
+draft of this section mandated keeping BOTH bootstraps — `Promise.all` over
+`bootstrapSemanticStoreMembers` and a NEW `legacySingletonReady` twin memo
+wrapping `enableSemanticSearchFromConfig` — premised on "the fix cannot simply
+delete the `enableSemanticSearchFromConfig` call sites." That premise is
+rejected. The design of record deletes those call sites (`cli.ts`'s `getCtx()`,
+`server.ts`'s `startBacklogServer`) and replaces `resolveTextInput`'s
+process-global `isSemanticSearchReadable()` latch with a per-query read of the
+REAL vector table: `handle.search.spacePopulated()` — a one-row probe of the
+live space — snapshotted onto `IQueryStoreHandle.spacePopulated` by `api.ts`'s
+`queryHandle` before the (synchronous) routing decision reads it.
+`resolveTextInput` routes to `semantic` iff `handle.search !== undefined &&
+handle.spacePopulated === true`.
+
+**Why the twin memo was rejected.**
+
+1. **It preserves a hidden process-global.** The twin memo keeps
+   `store/semantic-search.ts`'s module-level singleton registry alive as the
+   routing authority — the exact hidden global `write/bootstrap.ts`'s own
+   header says this layer deliberately eliminated (a hidden global is what let
+   the production/test divergence this module fixes go unnoticed). Routing off
+   a handle-carried, per-query probe has no hidden state.
+2. **It is not ADR-0012-correct across processes.** `isSemanticSearchReadable()`
+   is a PROCESS-global latch set once at boot from a single space probe: a host
+   that boots against an empty space (a fresh store, or one populated by another
+   process) latches `false` for its whole lifetime, so every `text:` search
+   degrades to grep even after a real embed populates the space. The per-query
+   `spacePopulated()` probe reads the durable vector table itself, so a second
+   process's `create` is visible to the first process's very next `text:`
+   query. `api.semantic-laziness.spec.ts`'s two-adapter case pins exactly this
+   (a vector written through adapter A is routed to `semantic` by a `text:`
+   query through adapter B on the same file); the twin memo cannot satisfy it.
+3. **It is the only reconciliation with the module deletion.** The §7a cutover
+   deletes `store/semantic-search.ts` (and its
+   `enableSemanticSearchFromConfig`). A design that routes off that module's
+   singleton cannot survive the module's own deletion; routing off
+   `handle.search` + `spacePopulated()` is the only seam that both removes the
+   double bootstrap AND leaves the routing decision addressable once the legacy
+   module is gone.
 
 **The fix: a single lazy gate, called only when a verb's own input needs
 it.**
@@ -1050,19 +1145,13 @@ it.**
    `upsertProject`, `upsertComponent`, `upsertLocation`, and `rmLocation`
    never need it — none of their write/query handles ever read
    `search`/`embedding`.
-2. **One combined accessor, memoized per adapter, run in parallel.**
-   `api.ts` gains `ensureSemanticReady(ctx: BacklogCtx):
-   Promise<SemanticStoreMembers>` — the sole call site for BOTH bootstraps.
-   It runs `bootstrapSemanticStoreMembers(...)` (already self-memoized via
-   its own `membersCache`) and a NEW twin memo wrapping
-   `enableSemanticSearchFromConfig(ctx.store, ctx.env.config.embedding)`
-   (a second `WeakMap<StoreAdapter, Promise<void>>`, local to `api.ts` —
-   `write/bootstrap.ts` must NOT import `store/semantic-search.ts`, per its
-   own header) via `Promise.all`, so the two independent cold loads run
-   concurrently rather than back-to-back, incidentally fixing the
-   sequential-double-cost defect noted above as a side effect. Neither
-   underlying function's own "never throws" contract changes; `Promise.all`
-   over two promises that individually never reject cannot itself reject.
+2. **One accessor, memoized per adapter.** `api.ts` gains
+   `ensureSemanticReady(ctx: BacklogCtx): Promise<SemanticStoreMembers>` — the
+   sole call site of `bootstrapSemanticStoreMembers` (already self-memoized via
+   its own `membersCache`). There is no second bootstrap to combine: the legacy
+   singleton is not part of this path, so the sequential-double-cost defect is
+   removed by the legacy call's deletion, not by running two loads in parallel.
+   `bootstrapSemanticStoreMembers`'s own "never throws" contract is unchanged.
 3. **`writeHandle`/`queryHandle` take an explicit `needsSemantic: boolean`
    and only call `ensureSemanticReady` when it is `true`; false skips the
    accessor entirely and returns a handle whose `search`/`embedding` are
@@ -1077,69 +1166,73 @@ it.**
    input shape. This keeps "what needs it" visible at the exact call site
    that wires each verb, rather than a separately maintained list that
    drifts as verbs are added.
+   `queryHandle` additionally takes `probeSpace: boolean` — `true` iff the
+   caller passed a bare `text:` positional — and, when set, awaits
+   `search.spacePopulated()` and snapshots the result onto
+   `handle.spacePopulated` before returning. That snapshot is what
+   `resolveTextInput` reads; it is the per-query replacement for the legacy
+   singleton latch (see the rejection note above).
 4. **`getCtx()` (`cli.ts`) and `startBacklogServer` (`server.ts`) stop
    calling `enableSemanticSearchFromConfig` entirely.** Opening the store
    no longer touches the embedding stack at all; only a verb dispatch that
    actually needs it does, via step 2/3 above.
 
 **Never-throws is preserved exactly.** `ensureSemanticReady` performs no
-error handling of its own — both `bootstrapSemanticStoreMembers` and
-`enableSemanticSearchFromConfig` already swallow every failure internally
-(log + degrade to absent members / `null`, §5a's and this section's own
-citations), so a `create` whose embedding backend is broken still writes
-the issue successfully with `handle.embedding` absent, exactly as before
-this fix, and a `claim`/`transition`/`delete` never even attempts the
-bootstrap, broken or not.
+error handling of its own — `bootstrapSemanticStoreMembers` already swallows
+every soft failure internally (log + degrade to absent members, §5a's and this
+section's own citations) — so a `create` whose embedding backend is broken
+still writes the issue successfully with `handle.embedding` absent, exactly as
+before this fix, and a `claim`/`transition`/`delete` never even attempts the
+bootstrap, broken or not. (A member-less result is not cached: the
+`membersCache` evicts it, so a transient failure self-heals on the next
+semantic verb rather than latching for the process lifetime.)
 
-**Implementation plan** (no design decisions left open — execute exactly):
+**Implementation (authoritative — shipped in `4d54a54f`; this is the design of
+record, and supersedes the earlier `Promise.all` + `legacySingletonReady`
+draft):**
 
 - `entrypoint/backlog/src/api.ts`:
-  - Add `import type { StoreAdapter } from '@adhd/sox-store-adapter';` and
-    `import { enableSemanticSearchFromConfig } from './store/semantic-search.js';`
-    and `import type { SemanticStoreMembers } from './write/bootstrap.js';`
-    (already imports `bootstrapSemanticStoreMembers` from the same module —
-    add the type to that same import line) and
-    `import { queryNeedsSemanticBackend } from './query/query.js';` (added
-    alongside the existing `queryIssuesWithMeta` import from the same file).
+  - Add `import type { SemanticStoreMembers } from './write/bootstrap.js';`
+    (on the existing `bootstrapSemanticStoreMembers` import line) and
+    `import { queryNeedsSemanticBackend } from './query/query.js';` (alongside
+    the existing `queryIssuesWithMeta` import from the same file).
   - Add, near the existing `writeHandle`/`queryHandle`:
     ```ts
-    const legacySingletonReady = new WeakMap<StoreAdapter, Promise<void>>();
-
     async function ensureSemanticReady(
       ctx: BacklogCtx
     ): Promise<SemanticStoreMembers> {
-      let legacy = legacySingletonReady.get(ctx.store.adapter);
-      if (!legacy) {
-        legacy = enableSemanticSearchFromConfig(
-          ctx.store,
-          ctx.env.config.embedding
-        ).then(() => undefined);
-        legacySingletonReady.set(ctx.store.adapter, legacy);
-      }
-      const [members] = await Promise.all([
-        bootstrapSemanticStoreMembers(
-          ctx.store.adapter,
-          ctx.store.graph,
-          ctx.env.config.embedding
-        ),
-        legacy,
-      ]);
-      return members;
+      return bootstrapSemanticStoreMembers(
+        ctx.store.adapter,
+        ctx.store.graph,
+        ctx.env.config.embedding
+      );
     }
     ```
+    (No `legacySingletonReady` memo and no `Promise.all` — see the rejection
+    note above.)
   - Change `writeHandle`'s signature to `(ctx: BacklogCtx, opts: {
     needsSemantic: boolean })` and its body to
     `const { search, embedding } = opts.needsSemantic ? await ensureSemanticReady(ctx) : {};`
-    (delete its direct `bootstrapSemanticStoreMembers` call). Same shape
-    for `queryHandle`: `(ctx: BacklogCtx, opts: { needsSemantic: boolean })`,
-    body `const { search } = opts.needsSemantic ? await ensureSemanticReady(ctx) : {};`.
+    (delete its direct `bootstrapSemanticStoreMembers` call).
+  - Change `queryHandle`'s signature to `(ctx: BacklogCtx, opts: {
+    needsSemantic: boolean; probeSpace: boolean })` and its body to:
+    ```ts
+    const { search } = opts.needsSemantic ? await ensureSemanticReady(ctx) : {};
+    const spacePopulated =
+      search !== undefined && opts.probeSpace
+        ? await search.spacePopulated()
+        : undefined;
+    ```
+    returning `graph`, an `assertVocabulary` thunk, and `search`/`spacePopulated`
+    spread in only when defined.
   - Update every call site:
     - `create` → `writeHandle(ctx, { needsSemantic: true })`
     - `update` → `writeHandle(ctx, { needsSemantic: true })`
     - `transition`, `claim`, `relate`, `move`, `remove` (the `delete` verb),
       `upsertProject`, `upsertComponent`, `upsertLocation`, `rmLocation` →
       `writeHandle(ctx, { needsSemantic: false })`
-    - `query` → `queryHandle(ctx, { needsSemantic: queryNeedsSemanticBackend(input) })`
+    - `query` → `queryHandle(ctx, { needsSemantic:
+      queryNeedsSemanticBackend(input), probeSpace: input.text !== undefined })`
 - `entrypoint/backlog/src/query/query.ts`: add and export, next to
   `resolveTextInput`:
   ```ts
@@ -1154,60 +1247,61 @@ bootstrap, broken or not.
     );
   }
   ```
+  Change `resolveTextInput` to
+  `const useSemantic = handle.search !== undefined && handle.spacePopulated === true;`
+  and delete its `isSemanticSearchReadable` import. Add `spacePopulated():
+  Promise<boolean>` to the `IQueryStoreHandle['search']` member shape and the
+  optional `spacePopulated?: boolean` snapshot field (point 3 above).
 - `entrypoint/backlog/src/cli.ts`: in `getCtx()`, delete the
-  `await enableSemanticSearchFromConfig(store, env.config.embedding);` line
-  and its doc comment (the concern it documented is now `api.ts`'s), and
-  remove the now-unused `enableSemanticSearchFromConfig` import.
+  `await enableSemanticSearchFromConfig(store, env.config.embedding);` line and
+  its doc comment, and remove the now-unused
+  `enableSemanticSearchFromConfig` import.
 - `entrypoint/backlog/src/server.ts`: in `startBacklogServer`, delete the
-  `await enableSemanticSearchFromConfig(store, env.config.embedding);` line
-  (line 833) and its doc comment, and remove the now-unused import. The
-  surrounding `try/catch`/serve-lock-release structure is unchanged — the
-  `try` block still exists for `openGraphBacklogStore` itself.
-- New test file `entrypoint/backlog/src/api.semantic-laziness.spec.ts`
-  (in-process, real store, real `BacklogCtx` built via `buildBacklogEnv({
-  ..., namespace: 'test' })` — the A10 test-isolation namespace, never an
-  env-var override — against a temp `dbPath`; `vi.mock('@adhd/sox-embedding-provider',
-  () => createFakeEmbeddingModule())` from
-  `src/test/helpers/fake-embedding-provider.ts`, with
-  `createEmbeddingProvider` wrapped in a `vi.fn()` spy so the test asserts
-  an **invocation count**, never wall-clock):
-  - `embedding.enabled: true` (config), `claim`/`transition`/`delete`/`move`/
-    `relate`/`upsertProject`/`upsertComponent`/`upsertLocation`/`rmLocation`
-    each called once against a real `BacklogCtx` → assert the
-    `createEmbeddingProvider` spy call count is `0` after each. (Proves
-    §5b point 1's "never needed" set.)
-  - `create` called once → assert the spy call count is exactly `1` (not
-    `0`, not `2` — proving the sequential-double-bootstrap defect is also
-    fixed) and that the created issue's stored `embedModel` metadata is
-    the fake provider's `FAKE_EMBEDDING_MODEL_ID` (proves on-write embedding
-    still genuinely runs).
-  - `update` (a body-changing edit) called once on an existing issue →
-    assert the spy call count stays at `1` for the whole test (the
-    `create` that seeded the issue plus the `update` both hit the SAME
-    memoized adapter) and the superseding row's `embedModel` is stamped.
-  - `query` with a plain `{ filter: { status: 'open' } }` (no `text`, no
-    `filter.semantic`, no `view:'similar'`, no `sort:'relevance'`) →
-    assert spy count `0`.
-  - `query` with `{ filter: { semantic: 'find the auth bug' } }` → assert
-    spy count `1` and a real ranked result set comes back (not an error).
-  - `query` with a bare `text: 'find the auth bug'` positional → assert
-    spy count `1` and the result's implied routing used `semantic` (proves
-    `resolveTextInput`'s dependency on the now-lazily-populated legacy
-    singleton still resolves correctly under laziness).
-  - **Negative control (mandatory, AGENTS.md §7):** revert `writeHandle`
-    to its pre-fix unconditional `await bootstrapSemanticStoreMembers(...)`
-    (no `opts` gate) and confirm the `claim`/`transition`/`delete` count-`0`
-    assertions go RED. Then restore the fix.
-  - **Never-throws preservation:** a second variant of the same suite
-    configures `embedding.enabled: true` with `@adhd/sox-embedding-provider`
-    mocked to `vi.mock(..., () => { throw new Error('boom'); })` (or a
-    `createEmbeddingProvider` that rejects) and asserts (a) `create` still
+  `await enableSemanticSearchFromConfig(store, env.config.embedding);` line and
+  its doc comment, and remove the now-unused import. The surrounding
+  `try/catch` structure is unchanged — the `try` block still exists for
+  `openGraphBacklogStore` itself (there is no serve-lock to release any more —
+  see STATE.md A17).
+- Test file `entrypoint/backlog/src/api.semantic-laziness.spec.ts` (in-process,
+  real store, real `BacklogCtx` built via `buildBacklogEnv({..., namespace:
+  'test' })` against a temp `dbPath`; `vi.mock('@adhd/sox-embedding-provider',
+  ...)` with the deterministic fake from
+  `test/helpers/fake-embedding-provider.ts`, and a per-call spy on
+  `createEmbeddingProvider`, so every assertion is an invocation COUNT, never
+  wall-clock):
+  - `embedding.enabled: true`, each of `claim`/`transition`/`move`/`relate`/
+    `delete`/`upsertProject`/`upsertComponent`/`upsertLocation`/`rmLocation`
+    called once → the provider spy count stays `0` after each. (Proves point
+    1's "never needed" set.)
+  - `create`, then `update`, each called once → the provider is constructed
+    exactly once across every verb (not `0`, not `2` — the
+    sequential-double-bootstrap defect is gone) and the created/superseding
+    rows carry the fake provider's model id (on-write embedding genuinely
+    runs).
+  - `query` with a plain `{ filter: { status } }` → count `0`; `query` with
+    `{ filter: { semantic } }` → count `1` and a real ranked result.
+  - **Empty-space control:** a bare `text:` against a store whose vector space
+    is still empty routes to `grep` (the `searchRanked` spy stays at `0`) —
+    proving routing keys on the live space being populated, not on a backend
+    merely existing. **Positive control:** the same `text:` routes to
+    `semantic` (`searchRanked` count `1`) after an on-write embed, with no
+    restart.
+  - **Cross-process control (ADR-0012):** a vector written through adapter A is
+    routed to `semantic` by a `text:` query issued through a SECOND adapter on
+    the same file — the property the rejected process-global latch could not
+    provide.
+  - **Negative control (mandatory, AGENTS.md §7):** revert `writeHandle` to its
+    pre-fix unconditional `await bootstrapSemanticStoreMembers(...)` (no `opts`
+    gate) and confirm the `claim`/`transition`/`delete` count-`0` assertions go
+    RED. Then restore the fix.
+  - **Never-throws preservation:** a second variant configures
+    `embedding.enabled: true` with `@adhd/sox-embedding-provider` mocked to a
+    `createEmbeddingProvider` that rejects, and asserts (a) `create` still
     returns a success envelope with the issue actually persisted
-    (`handle.embedding` absent, dup-scan reports unavailable, write
-    proceeds — §5b's "never-throws" paragraph), and (b) `claim`/`transition`
-    still succeed without ever invoking the mocked (throwing) provider at
-    all — proving the lazy gate, not the swallow-the-error path, is what
-    keeps them fast.
+    (`handle.embedding` absent, dup-scan reports unavailable, write proceeds —
+    §5b's "never-throws" paragraph), and (b) `claim`/`transition` still succeed
+    without ever invoking the mocked (throwing) provider at all — proving the
+    lazy gate, not the swallow-the-error path, keeps them fast.
 
 ### 5c. `--namespace` flag (replaces `--sandbox`)
 
@@ -1848,11 +1942,11 @@ silently.
   nothing.
 
 - **How a human or agent gets a `uid` at all — the two-step pattern.**
-  §3a's `lookup` is registry-only (project/component/location — "where does
-  this live"); it does **not** resolve issues, and conflating the two would
-  be wrong: `lookup` answers a structural question with one correct answer
-  per input, while resolving "the issue about X" is inherently a _search_
-  with zero, one, or many matches. So issue addressing is **discover, then
+  §3a's `lookup` answers structural questions with one correct answer per
+  input — registry shape (project/component/location — "where does this
+  live") and a uid or unique uid prefix — while resolving "the issue about X"
+  is inherently a _search_ with zero, one, or many matches, which is `query`'s
+  job. For a uid, `lookup` is the one verb that heals a rotted uid: given a uid or unique prefix of a superseded issue (replaced by a body edit), it returns the uid of the live head and sets `forwardedFrom` to the uid you supplied. `get`, `update`, `transition`, `claim`, `relate`, `move` and `delete` never forward: addressing a superseded uid returns `conflict` naming the live uid. So issue addressing is **discover, then
   act** — the same shape a coding agent already uses for `rg` before `Edit`:
 
   1. `query({filter:{grep:"..."} , fields:["uid","title"]})` (or
@@ -1965,11 +2059,12 @@ interface ICreateIssueInput {
   project: string; // uid or name — resolved per §6.1; REQUIRED (every issue has a component chain)
   component?: string; // uid or name, scoped within `project`; RESOLVED ONLY, never created — the write layer's hand-composed find-then-create (§4c) runs its find-half alone here: a name that resolves to an existing component under `project` is used as-is, and an unresolved name throws CatalogNotFoundError('component', name) rather than silently forking a new component (see §6.1's project-vs-component asymmetry: components are NOT auto-vivified by createIssue, use upsertComponent first). OMITTED (undefined) is a distinct third case, never an error: it resolves to `project`'s reserved default component `(root)`, already guaranteed live by `upsertProject` (§3/§4/§6.1) — every issue gets exactly one `owns_component` edge whether or not the caller names a component (§8 AC-23).
   kind?: string; // catalog name or uid; default catalog row "issue" if the project defines no default; an unresolved NAME mints a new kind catalog row (§2/§6.1's general rule — kind is open vocabulary, no allowlist) with no extra metadata beyond `name`; a uid-shaped `kind` that does not resolve instead throws CatalogNotFoundError('kind', ref) — minting never applies to a uid (§6.1)
-  status?: string; // catalog name or uid; default is the project's configured initial status (project_policy — falls back to a global default "OPEN"-equivalent catalog row); an unresolved name MINTS a new status catalog row (§2, unlike `component` above) with terminal:false — a novel status name is presumed non-terminal until an operator deliberately reconciles it, so a typo can never silently close or exclude items under an unrecognized status; a uid-shaped `status` that does not resolve instead throws CatalogNotFoundError('status', ref) — minting never applies to a uid (§6.1)
+  status?: string; // catalog name or uid; default is the project's configured initial status (project_policy — falls back to a global default "OPEN"-equivalent catalog row); an unresolved name MINTS a new status catalog row (§2, unlike `component` above) with `terminal` SEEDED from the frozen reserved-terminal table (`RESERVED_TERMINAL_STATUS_NAMES`, `catalog.ts`): a name in that table seeds `terminal:true`, every other name seeds `terminal:false` — a novel status name is presumed non-terminal until an operator deliberately reconciles it, so a typo can never silently close or exclude items under an unrecognized status; a uid-shaped `status` that does not resolve instead throws CatalogNotFoundError('status', ref) — minting never applies to a uid (§6.1)
   priority?: string; // catalog name or uid; optional; an unresolved name mints a new priority catalog row (§2) with rank set to one past the current max rank (i.e. lowest urgency) — a novel priority can never silently outrank an existing one; a uid-shaped `priority` that does not resolve instead throws CatalogNotFoundError('priority', ref) — minting never applies to a uid (§6.1)
   citations?: Citation[];
   author?: string; // catalog agent name/uid; defaults to `by`; an unresolved NAME mints a new `agent` catalog row (§6.1's general rule), exactly like `kind`/`status`/`priority` above; a uid-shaped `author` that does not resolve instead throws CatalogNotFoundError('agent', ref) — minting never applies to a uid (§6.1)
   assignee?: string; // plain metadata scalar (§6.2)
+  gitContext?: string; // plain metadata scalar (§6.2) — the item-level disclosure-contract git context (repo AGENTS.md "Cite what you read": the FIRST element of a `Citations:` block is `<active git context>`). ITEM-level, never a per-citation field; rendered once at the head of the item's `Citations:` block (§6.6). Omitted ⇒ nothing stored, every read/render path unchanged.
   awaitEmbed?: boolean;
   // duplicate-gate controls — §6.4
   duplicateAction?: 'abort' | 'force' | 'comment'; // default 'abort'
@@ -1984,8 +2079,13 @@ interface Citation {
   context?: string;
   symbol?: string;
   blastRadius?: CitationBlastRadius; // still real, still best-effort
+  revision?: string; // a git revision (branch/tag/sha) to resolve `file` against instead of the working tree — so a file that exists only on an unmerged branch is citable (`git show <revision>:<path>`); persisted as the citation node's `meta.revision`
 }
 ```
+
+`Citation` is ONE contract: the persisted `citation` node stores `file` as
+`meta.target` and `lines` as `meta.line`, and the two ends are bridged in
+exactly one place (`src/citation.ts`'s codec), never at a call site.
 
 **`children` composition (how N+1 writes land in ONE transaction):** a
 `create` call with `children` present still opens exactly the one
@@ -2013,13 +2113,14 @@ REMAINING `ICreateIssueInput` fields are each disposed of explicitly below
 — no field is silently dropped, and none is covered by a vague "every
 other field": every field maps onto exactly one of these named paths.
 
-- **`title`, `kind`, `priority`, `author`, `assignee`** — applied via a
+- **`title`, `kind`, `priority`, `author`, `assignee`, `gitContext`** —
+  applied via a
   following `touch`/edge-write against the same new node, atomically,
   inside the SAME transaction the `supersede` call opened — mirroring
   exactly the touch+edge-rewrite `update` (§6.3.3) already defines for
   each of these fields (an unresolved `kind`/`priority`/`author` NAME
   still auto-mints, §6.1's general rule, identically to a standalone
-  `update` call).
+  `update` call; `assignee`/`gitContext` are plain metadata scalars, §6.2).
 - **`project`/`component`** — handled separately, never via a generic
   edge-write: `owns_component`'s invalidate-old+write-new sequence is
   reserved to `move` (§6.3.6) specifically to guarantee at most one live
@@ -2048,8 +2149,7 @@ other field": every field maps onto exactly one of these named paths.
   second one folded into `create`.
 - **`citations`** — written as `citation` nodes + `has_citation` edges
   against the new node in the same transaction, exactly as a standalone
-  `create`'s citation handling (§6.2) — independent of `touch`, since
-  `IUpdateIssueInput` carries no `citations` field to mirror.
+  `create`'s citation handling (§6.2) — independent of `touch`.
 - **`awaitEmbed`** — applied to the new node's on-write embedding exactly
   as a standalone `create` (§4b): waits for the fire-and-forget embed
   observer when `true`, fire-and-forget otherwise.
@@ -2089,11 +2189,14 @@ AC-23),
 `InvalidArgumentError` (missing `title`/`body`/`project`, or `citations[i].file`
 empty), `StaleSupersedeError(uid)` (only when `supersedes` is given — the
 body-change CAS (§4c) lost a race to a concurrent edit of the same target;
-nothing was written, re-`get` and retry), `CitationUnverifiableError(target)`
-(policy-gated via `project_policy.citation_requires_sha`, §2, and only where
-verification is possible — a project with a known `path`; a given citation's
-`file` did not resolve to a real, hashable file and the project requires one.
-A path-less project records `sha:"unverified"` verbatim instead),
+nothing was written, re-`get` and retry),
+`CitationUnverifiableError(target, allowedExternalRoots)` (policy-gated via
+`project_policy.citation_requires_sha`, §2, and only where verification is
+possible — a project with a known `path`; a given citation's `file` did not
+resolve to a real, hashable file INSIDE the project root or any
+`citation_allowed_external_roots` entry, and the project requires one. The
+message names those roots (or the project root when the allowlist is empty). A
+path-less project records `sha:"unverified"` verbatim instead),
 `WriteContentionError`/`WriteIOError`
 (§4c — an exhausted driver-level retry on the underlying `immediate`
 transaction). `DuplicateSuppressedError` is NOT thrown — a suppressed create is a
@@ -2112,9 +2215,24 @@ interface IUpdateIssueInput {
   priority?: string; // → touch + has_priority edge rewrite
   assignee?: string; // → touch (metadata scalar, §6.2)
   author?: string; // → touch + authored_by edge rewrite
+  citations?: Citation[]; // the DESIRED citation set — a DIFF-EMITTER, never a body rewrite (see below); each citation's sha is computed before the tx opens
   awaitEmbed?: boolean;
 }
 ```
+
+**`citations` is a diff-emitter, never a rewrite.** When `citations` is given,
+`update` reads the issue's LIVE citation set inside its own `immediate`
+transaction, removes every live citation absent from the new set, and adds every
+citation in the new set that is not already live (identity is `(file, lines,
+revision)`).
+It NEVER routes a citation change through `body`/`supersede`: that would mint a
+new issue `uid` and violate §1's "uid is the only identity". When `body` is ALSO
+given, the supersede mints the new node first, its live citations are carried
+forward, and the diff is applied against the carried-forward set on the new node
+— still inside the one transaction. `citations: []` clears every live citation;
+omitting the field leaves citations untouched. It is `transition`/`create`'s own
+sha discipline: each supplied citation's `sha` (and its `citation_requires_sha`
+gate) is resolved before the transaction opens.
 
 `status` is **deliberately absent** — a status change is ALWAYS `transition`
 (§6.3.4), never `update`. This is a structural fix of DEBT-010, whose original
@@ -2132,7 +2250,7 @@ Output:
 ```ts
 interface IUpdateOutcome {
   uid: string;
-  changed: Array<'title' | 'body' | 'kind' | 'priority' | 'assignee' | 'author'>;
+  changed: Array<'title' | 'body' | 'kind' | 'priority' | 'assignee' | 'author' | 'citations'>;
   // empty array = genuine no-op, stated (BUG-BACKLOG-UPDATE-ITEM-SILENT-DISCARD-001's fix, carried forward unchanged in spirit)
 }
 ```
@@ -2163,6 +2281,7 @@ interface ITransitionInput {
   toStatus: string; // catalog name or uid
   note?: string; // REQUIRED unless project_policy.transition_requires_note is false (default true) — optional in the type; the write layer enforces the policy-gated requirement at runtime, never at the TS level (see `NoteRequiredError` below)
   citations?: Citation[]; // REQUIRED (≥1) when project_policy.citation_required is true AND toStatus resolves to a terminal status
+  gitContext?: string; // plain metadata scalar (§6.2) — the item-level disclosure-contract git context, the same field `create`'s input carries (repo AGENTS.md "Cite what you read"). Supplied ⇒ it UPDATES the issue's stored value on the metadata touch this verb already performs; omitted ⇒ the existing value is left untouched. ITEM-level, never per-citation; rendered once at the head of the item's `Citations:` block (§6.6).
 }
 ```
 
@@ -2209,20 +2328,24 @@ still closed).
 
 Errors: `IssueNotFoundError`, `CatalogNotFoundError('status', toStatus)`
 (uid-shaped `toStatus` only — an unresolved NAME instead auto-mints a new
-status catalog row with `terminal:false`, exactly as `create`'s `status`
-field (§6.3.2) and §6.1's general rule — a novel status reached via
-`transition` can no more silently close/exclude items than one reached via
-`create`),
+status catalog row with `terminal` SEEDED from the SAME frozen
+reserved-terminal table `create`'s `status` field uses (§6.3.2): a reserved
+terminal name seeds `terminal:true`, every other name `terminal:false` — a
+novel status reached via `transition` can no more silently close/exclude items
+than one reached via `create`),
 `NoteRequiredError` (policy-gated), `CitationRequiredError` (policy-gated,
 terminal-only) — together they resolve the three-way
 `requiresCitation`/`requiresReason` split (§6.2) into the single
 `project_policy.citation_required` boolean; there is no more
 terminal-done-vs-terminal-dismissed distinction to error on.
-`CitationUnverifiableError(target)` (policy-gated via
+`CitationUnverifiableError(target, allowedExternalRoots)` (policy-gated via
 `project_policy.citation_requires_sha`, §2, and only where verification is
 possible — a project with a known `path`; a given citation's `sha` resolved
-to the `"unverified"` sentinel, and the project requires a real hash. A
-path-less project records `sha:"unverified"` verbatim instead).
+to the `"unverified"` sentinel because its canonical path lay outside the
+project root AND every `citation_allowed_external_roots` entry, and the
+project requires a real hash. The message names those roots (or the project root
+when the allowlist is empty). A path-less project records `sha:"unverified"`
+verbatim instead).
 `ClaimHeldError(heldBy, heldSince)`: a live claim (§6.3.5) is a real
 concurrency guard, not advisory metadata — a `transition` targeting an issue
 whose `claimedBy` is set to someone OTHER than `input.by` **throws** unless
@@ -2373,8 +2496,9 @@ handle (§4, `moveIssue`; §4c — never a call to the library's `invalidateEdge
 `writeEdge`, both of which run against the bare adapter and would autocommit
 outside this transaction). It is a
 DISTINCT verb from `relate` because `owns_component` is a structural
-placement (exactly one component per issue, enforced by having exactly one
-live `owns_component` edge at a time), not a peer relation — collapsing it
+placement (one PRIMARY owning component per issue, enforced by having exactly one
+live `owns_component` edge at a time; membership in further components is the
+separate n:m `in_component` join), not a peer relation — collapsing it
 into `relate`'s five-rel union would let a caller `relate(issue, component,
 'owns_component', 'add')` without ever invalidating the old edge, silently
 producing two live `owns_component` edges for one issue. Keeping `move` a
@@ -2494,7 +2618,7 @@ interface IIssueQueryInput {
   after?: string; // opaque keyset cursor from a prior page's `nextCursor` — see rule 5
   view?: 'list' | 'ready' | 'graph' | 'order' | 'stale' | 'similar' | 'overlap'
     | 'projects' | 'components' | 'locations'; // §5's existing view union, carried forward, plus §3a's registry LIST views (`projects`/`components`/`locations` — every live project/component/location row, optionally scoped by `filter.project`/`filter.component`)
-  format?: 'json' | 'markdown'; // default 'json'; 'markdown' renders this same page as issue-titled headers + `[target sha:…]` citations, never a second code path (§6.6) — only supported for the four item-list views (`list`/`ready`/`stale`/`similar`); any other view rejects it with `InvalidArgumentError('format', ...)`
+  format?: 'json' | 'markdown'; // default 'json'; 'markdown' renders this same page as issue-titled headers + `[target sha:…]` citations, never a second code path (§6.6) — and, when the card carries one, the item-level `gitContext` once at the head of its `Citations:` block (`Citations: [<active git context>]`, the disclosure format's first element). Only supported for the four item-list views (`list`/`ready`/`stale`/`similar`); any other view rejects it with `InvalidArgumentError('format', ...)`
 }
 
 interface IIssueFilter {
@@ -2522,7 +2646,7 @@ interface IIssueFilter {
 ```
 plain (cheap, always included when requested):
   uid, title, kind, status, priority, project, component,
-  createdAt, updatedAt, assignee, author, closedAt
+  createdAt, updatedAt, assignee, author, closedAt, gitContext
 pseudo (opt-in only — never in the default card, each costs a real extra read):
   body, citations, notes, auditTrail, blockers, related,
   _score, _vector
@@ -2537,7 +2661,9 @@ every genuine `pseudo` field (`citations`/`notes`/`auditTrail`/`blockers`/
 excluded for context-size reasons, §6.2's 'context-blow defense', not read
 cost). Classifying it `pseudo` under this section's own stated criterion
 ('each costs a real extra read') was inconsistent with `assignee`'s `plain`
-classification given they are mechanistically identical.
+classification given they are mechanistically identical. `gitContext` is
+`plain` for the same reason — a sibling of `assignee` in the same metadata
+blob, read in the same single-row fetch.
 
 Default (`fields` omitted): `['uid', 'kind', 'title', 'status', 'priority']`
 — the five-field terse card (`DEFAULT_CARD_FIELDS`), keyed on `uid`.
@@ -2672,31 +2798,34 @@ not carry (§7). Every action once carried under `admin` is accounted for:
 | Admin action                                                                                       | Disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `import`, the phase-status/phase-setting actions, `reconcile_repo`, and the model-transform action | none of these have any surface here at all — this application layer carries no markdown `import`, no phase-tracking machinery, and no repo-reconciliation module                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `render`, `export`                                                                                 | folded into `query`'s output: `format:'markdown'` (new) alongside the existing `format:'json'` — a plain read, not an admin mutation. Markdown headers render the issue **title** (never `uid`); citations render `[target sha:…]` (unchanged from the current surface's stated projection rule)                                                                                                                                                                                                                                                                                                 |
+| `render`, `export`                                                                                 | folded into `query`'s output: `format:'markdown'` (new) alongside the existing `format:'json'` — a plain read, not an admin mutation. Markdown headers render the issue **title** (never `uid`); citations render `[target sha:…]` (unchanged from the current surface's stated projection rule), and the item-level `gitContext` renders once at the head of the `Citations:` block when present (`Citations: [<active git context>]`, the disclosure format's first element)                                                                                                                                                                                                                                                                    |
 | `archive`                                                                                          | no longer a mutation at all — see §6.2's `ArchiveOpts` row: `status.terminal` is the only exclusion signal the default projection needs                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `merge`                                                                                            | 1:1 mapping onto `relate('duplicate_of')` + `delete` — §6.2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `embedding_backfill`                                                                               | already specified: §4b's `reembed` (batch, backfill-only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `embedding_health`, `list_near_duplicates`                                                         | fold into `query`'s `view:"similar"` (§5a) — a health/near-duplicate report is exactly "run the similarity view over the whole corpus," not a distinct admin code path                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `doctor`, `prune`, `run_dedup_sweep`, `cluster_into_plans`, `promote_cluster_to_plan`              | **not part of this consumer surface.** These are one-shot/periodic maintenance operations, not a product feature a caller addresses by `uid`. Per this repo's own package-scaffolding rule (reusable tooling belongs in a script or plugin; a one-shot data transform is a throwaway script — never a mounted verb), if any of these are still needed operationally they are scripts run directly against `src/write/`/`src/query/`, never re-admitted as a 20th grab-bag `admin` action — that grab-bag shape is precisely what the named, individually-typed verb surface (§4, §6.3) replaces. |
 | `skill`, `version`                                                                                 | both are host-adjacent, store-free introspection — same carve-out class as `install`/`install-skill`/`serve` (server.ts:139's `BACKLOG_HOST_COMMANDS`), extended to include them, rather than mounted as data verbs. Neither opens the store (DEBT-BACKLOG-CLI-EAGER-STORE-OPEN-001's whole point), so nothing changes about how they run — only that they are formally carved out instead of living inside `admin`.                                                                                                                                                                             |
-| `batch`                                                                                            | not backlog-specific code — `apigen-plugin-batch`'s generic `batch_action` fan-out is inherited automatically the moment this application layer's nine verbs mount through the same apigen plugin surface (`usePlugins:[batchPlugin]`, unchanged from server.ts's current wiring). Nothing to design here.                                                                                                                                                                                                                                                                                       |
+| `batch`                                                                                            | not backlog-specific code — `apigen-plugin-batch`'s generic `batch_action` fan-out is inherited automatically the moment this application layer's verbs mount through the same apigen plugin surface (`usePlugins:[batchPlugin]`, unchanged from server.ts's current wiring). Nothing to design here.                                                                                                                                                                                                                                                                                       |
 
 ### 6.7 Transport surfaces
 
-CLI/MCP/HTTP each mount the nine issue verbs plus §3a's registry verbs
+CLI/MCP/HTTP each mount the issue verbs (the nine plus `add-citation`/`remove-citation`/`remove-note`) plus §3a's registry verbs
 through the same one-descriptor→four-projection mechanism `server.ts`
 already uses (`describeMountedSurface`/`project(op)`) — unchanged
 mechanism, new operation list. MCP tool names follow the existing
 `backlog_<verb>` convention (`backlog_get`, `backlog_query`, `backlog_create`,
-`backlog_update`, `backlog_transition`, `backlog_claim`, `backlog_relate`,
+`backlog_update`, `backlog_add_citation`, `backlog_remove_citation`,
+`backlog_transition`, `backlog_claim`, `backlog_relate`,
 `backlog_move`, `backlog_delete`, plus `backlog_lookup` and the registry
 CRUD verbs from §3a). CLI commands follow the same leaf-name convention
 (`backlog get`, `backlog query`, ...). Every response is `uid`-keyed;
 `BACKLOG.md`/markdown projection renders issue **titles** as headers (never
-`uid`s) with `[target sha:…]` citations, per §6.6's `format:'markdown'`.
-Web UI list/detail/stats views read the catalogs and edges directly through
-`query`'s `view`/`groupBy` axes, exactly as the current surface's stats
-views already do — no separate web-specific query path.
+`uid`s) with `[target sha:…]` citations, per §6.6's `format:'markdown'` — the
+item-level `gitContext`, when present, leading that `Citations:` block once.
+Web UI list/detail views read the catalogs and edges directly through
+`query`'s `view` axes and the three mounted stats/rollup reads
+(`priority-matrix`/`part-of-rollup`/`open-curve`), exactly as every transport
+does — no separate web-specific query path.
 
 ## 7. Removed application-layer machinery
 
@@ -2943,3 +3072,60 @@ Library-tier changes beyond the `graph-store` 0.9.1 uid-surfacing patch (already
 committed); data-model
 changes beyond this spec; multi-tenancy/auth (identity = `agent` catalog;
 access control out of scope).
+
+
+## Appendix — S02 / S11 additions (additive; ADR-0007 breaking #7/#8 shipped)
+
+- **Citation gate = existence, not membership (#8).** A citation to an EXISTING
+  file anywhere on disk (out of the project root, a worktree-only path) is
+  `verified`; a directory, a missing target, an unresolved `revision`, a path-less
+  project, or an abstract anchor (`url:`/`registry:`/`query:`) is persisted
+  `unverified-with-reason` (`get {fields:["citations"]}` returns `verification` and
+  `unverifiedReason`). A missing target is still refused when
+  `project_policy.citation_requires_sha`. A citation is never dropped and never
+  refused-and-omitted.
+- **Ambiguous prefix (#7).** An ambiguous uid prefix on ANY uid-taking verb is
+  `ambiguous_reference` with `error.details.candidates` and `details.ref`; reads
+  follow the supersession chain, writes refuse a superseded uid naming the head.
+- **SUPERSEDED.** `transition {toStatus:"SUPERSEDED", supersededBy?, reason?}`:
+  `reason` is the closed enum `prior-model-premise-deletion |
+  imported-never-transitioned | deliberate-plan-retirement |
+  status-token-correction | obsolete-by-obsolescence` (out-of-enum is
+  `invalid_argument`); `supersededBy` writes a `supersedes` edge retired →
+  successor in the SAME transaction (an unresolvable successor leaves the status
+  unchanged). A reasonless SUPERSEDED still succeeds and returns
+  `warnings:["superseded-without-reason"]`. `get {fields:["supersededBy",
+  "supersedeReason"]}` and `query {filter:{status:"SUPERSEDED"}, fields:[...]}`
+  read them back.
+- **Actor mismatch.** A `transition`, or a `renew` by a non-holder, of an item
+  whose live claim is held by someone else is `validation` with
+  `details.reason:"actor_mismatch"` and `heldBy`/`heldSince`. Claim-verb
+  contention itself stays `conflict` (a lease race, remedy `force`).
+- **Orphaned parent.** `part-of-rollup` carries `orphanedParent` when the root's
+  own status is terminal and it still has open transitive `part_of` descendants;
+  `query {view:"orphaned-parents"}` lists every such parent store-wide.
+- **Registry integrity.** `query {view:"registry-orphans"}` returns typed
+  findings: `duplicate-identity` (normalized repoUrl / path / name-suffix),
+  `component-project-mismatch`, `empty-project`. `merge-project` folds a duplicate
+  into its survivor with a recorded Redirect; the finding then disappears.
+- **Sessions, op-events, reservations (S11).** Any mutating verb accepts
+  `sessionId` (and `parentSessionId`); the first one creates the `session` node,
+  and every call appends exactly one append-only `op_event` `{sessionId, agent,
+  op, targetUid, delta, t}` (independent of `auditTrail`). `claim`/`renew`/
+  `release` persist a `reservation` `{issueUid, paths[], holder, sessionId,
+  claimedAt, leaseExpiry}` (paths = the item's path citations plus
+  `claim.paths`). `query {view:"reservations", filter:{pathPrefix, project,
+  component, sessionId, holder}, now?}` lists ACTIVE reservations (`leaseExpiry >
+  now`, `now` injectable); `query {view:"sessions"}` lists sessions; the
+  `timeline {sessionId}` verb returns the session, its descendants and the ordered
+  ops. Without `sessionId` it returns every session's ops in the window `[since, now]`
+  (`since` defaults to 7 days before now; `session` is `null`). Spellings `list reservation` / `get session` belong to the unshipped
+  CLI-HIERARCHY verb tree; the shipped spellings are the views above.
+- **Optional inputs.** A default applies only when its key is omitted. `claim.action`
+  defaults to `claim`, `relate.action` to `add`, `obligate.on_fail` to `block`, and
+  `open-curve.at` to the current instant. An explicit `null` or unknown value is
+  rejected (`validation` or `invalid_argument`), never silently defaulted.
+- **Reads.** `get {fields:["specRevisionFragment"]}` returns the HEAD revision's
+  fragment verbatim; `query {projection:"byCitationPath", path:P}` returns every
+  live item citing P (exact path equality, relative paths resolved per project
+  root).

@@ -57,10 +57,15 @@ __pycache__/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
-calc-server.*
+# The calc MCP fixture's runtime log (the fixture itself is a tracked test
+# asset at entrypoint/agent-mcp/test/fixtures/integration/calc-server.mjs).
+# A bare `calc-server.*` ignored the .mjs fixture too, which is how backlog
+# 305a63d4's dangling reference went undetected. Ignore only the log.
+calc-server.log
 
 .nx/cache
 .nx/workspace-data
+.nx/test-gates
 
 # Claude Code local state. Only the genuinely local/huge/personal pieces are
 # ignored here -- .claude/settings.json (team-wide hooks/permissions),
@@ -162,9 +167,31 @@ packages/agent/*/tsconfig.tsbuildinfo
 # by just re-running any instrumented nx target; never meaningful to track.
 /metrics.json
 
+# tools/nx-plugins/test/metrics/store.mjs's per-test history lives in ~/.adhd/test-timings/ (outside any checkout);
+# this entry only covers pointing ADHD_TEST_METRICS_FILE into a checkout.
+/test-metrics.jsonl
+/test-metrics.jsonl.1
+/.test-metrics.jsonl.lock
+/test-metrics.jsonl.lock
+
 # Stray repo-root scratch artifact repeatedly swept into commits during agent
 # dispatch (DEBT-PROCESS-001 part b) — belt-and-braces guard. Anchored to the
 # repo root only: legitimate `subject.txt` fixtures created by tests live
 # under nested scratch git repos (e.g. apigen-engine-runtime's isolated-git
 # test-support), never at the real repo root, so this must not shadow those.
 /subject.txt
+
+.claude/worktrees
+.nx/polygraph
+.nx/self-healing
+.nx/migrate-runs
+# Agent research traces — scratch working papers, same class as the
+# agent-scratch section above; they are working notes, not repo artifacts.
+.research-trace/
+
+# Manual .mcp.json backups (agent-created copies, not source)
+.mcp.json.bak-*
+
+# vite/vitest temp config timestamp files
+vite.config.*.timestamp*
+vitest.config.*.timestamp*

@@ -35,9 +35,8 @@ export type {
   PairwiseOverlapMap,
   PlanKind,
   Provenance,
-  ProviderConfig,
+  PartialBinding,
   ProviderType,
-  RetryConfig,
   SentinelFanoutConfig,
   SentinelRole,
   Shape,
@@ -65,6 +64,8 @@ export {
   WRITE_CLASS_ACTIONS,
 } from './lib/types.js';
 
+export { describeNonDispatchDag, isPlanStateMachineDag } from './lib/shape.js';
+
 export {
   assertValidDagJson,
   assertValidSnapshot,
@@ -72,4 +73,15 @@ export {
   validateSnapshot,
 } from './lib/validate.js';
 
-export { migrateDag } from './lib/migrate.js';
+export {
+  migrateDag,
+  upgradeDagToCurrent,
+  CURRENT_DAG_SCHEMA_VERSION,
+} from './lib/migrate.js';
+
+export {
+  grantCovers,
+  LANE_NAMES,
+  LANE_TOOL_REQUIREMENTS,
+  unsatisfiedLaneGroups,
+} from './lib/lanes.js';

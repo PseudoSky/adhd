@@ -3,12 +3,13 @@
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "sourceRoot": "entrypoint/backlog/src",
   "projectType": "library",
+  "changelogVocabulary": "tools/vocabulary-policy.mjs",
+  "//changelogVocabulary": "Consumed by the `version` executor (tools/nx-plugins/build/executors/version/impl.js, `scrubGeneratedChangelog`): a path (relative to this project root) to a module exporting `scrubChangelog(text)`, applied to the GENERATED CHANGELOG.md after `nx release changelog` writes it. The changelog is a projection of git commit subjects, so a commit that REMOVES a banned term names it — which this package's own vocabulary-gate then scans. Fixing it at the generator keeps the shipped changelog clean while the gate keeps scanning it in full (no exemption). The same module is the SINGLE SOURCE both gates import (tools/gate/vocabulary-gate.mjs, scripts/check-vocabulary.mjs), so the term list cannot drift. Declared for @adhd/backlog ONLY — other packages whose changelogs legitimately name such terms as external dependencies are deliberately left untouched.",
   "release": {
     "version": {
-      "generatorOptions": {
-        "packageRoot": "{projectRoot}",
-        "currentVersionResolver": "git-tag"
-      }
+      "currentVersionResolver": "git-tag",
+      "preserveLocalDependencyProtocols": false,
+      "manifestRootsToUpdate": ["{projectRoot}"]
     }
   },
   "tags": [
@@ -20,19 +21,69 @@
     "access:domain"
   ],
   "targets": {
-    "test": {
-      "executor": "@nx/vite:test",
-      "//dependsOn": "the real-MCP stdio test (server.mcp.spec.ts) spawns the BUILT dist/index.js as a child process (a real MCP client can only talk to a real process, never an in-process stdio hijack) and verify-dist-load parity checks also read dist/ — the default targetDefaults.test dependsOn is only [\"^build\"] (dependencies), so backlog's OWN build must be added explicitly or dist/ is stale/missing when tests run. `assets` is ALSO required (BUG-013 FIX A): `@nx/vite:build`'s own `options.assets` is a documented no-op for this executor (verified against its build.impl.js — it never reads options.assets at all), so `dist/skill/SKILL.md` only exists once the separate, package.json-`assets`-array-driven `@adhd/nx-assets:copy` target (`tools/nx-plugins/assets/`) has run — the published-layout regression test (server.published-layout.spec.ts) and the install-skill/install CLI subprocess tests all need it present in dist/.",
-      "dependsOn": [
-        "^build",
-        "build",
-        "assets"
-      ],
-      "outputs": [
-        "{workspaceRoot}/coverage/entrypoint/backlog"
-      ],
+    "build": {
+      "//": "OVERRIDE of the @nx/vite-inferred `build` so ONE target emits BOTH `dist/api.d.ts` (vite/dts) and `dist/api.ir.json` (the bake-at-build IR artifact, design doc Revision 3). The second command runs the built bin's hidden `ir-artifact` subcommand, which extracts the just-written `api.d.ts` and writes the artifact beside it in the SAME `dist/`. A SEPARATE target would have to declare the same `{projectRoot}/dist` output and could clobber this one's cache snapshot; keeping both in one target makes `dist/` a single atomic output. Mirrors the inferred target otherwise: `executor: nx:run-commands` + `cwd: {projectRoot}` + `vite build` (main's inferred `cwd` was the literal `entrypoint/backlog`; `{projectRoot}` is the equivalent, path-independent form), `cache: true`, `outputs: [{projectRoot}/dist]`, `dependsOn: [^build, typecheck]`, `inputs: [production, ^production]` — `typecheck` is kept because the artifact step runs the built bin, so a type error must fail the build before it does. `parallel: false` is REQUIRED: the artifact command depends on `vite build` having finished writing `api.d.ts`; that ordering is now expressed as the `&&` inside the single locked command. CACHED + LOCK (cache-dag AC9, 2026-10-07; supersedes the 2026-09-26 UNCACHEABLE decision): the whole target (vite build + the `ir-artifact` bake) is `cache: true`, so an unchanged-input run is a cache hit and the bake (measured 18-48s) is NOT regenerated. The 2026-09-26 hazard was nx's restore of the bare-directory `{projectRoot}/dist` output being a `remove(dist); copy(cached, dist)` swap that transiently unlinked dist/index.js, dist/api.ir.json and dist/api.d.ts under the `e2e` lane. That swap only happens when the on-disk dist differs from the cached snapshot (nx 23 prints `existing outputs match the cache, left as is` otherwise); the in-tree dist is also mutated by `assets`/`dist-manifest` for every package, so the same behaviour already applies workspace-wide. The command still runs under the shared `backlog-dist` lock, so a real (miss) build stays mutually exclusive with the `e2e` lane; a restore on a hit does not take the lock — the e2e lane must not run concurrently with an nx invocation that may restore this dist (the lane is paused by owner directive; see the cache-dag report for the measured restore behaviour).",
+      "executor": "nx:run-commands",
+      "cache": true,
+      "outputs": ["{projectRoot}/dist"],
+      "dependsOn": ["^build", "typecheck"],
+      "inputs": ["production", "^production"],
       "options": {
-        "configFile": "entrypoint/backlog/vite.config.ts"
+        "cwd": "{projectRoot}",
+        "command": "node tools/with-dist-lock.mjs sh -c \"vite build && node dist/index.js ir-artifact --out dist/api.ir.json\""
+      }
+    },
+    "test": {
+      "//": "Override of the inferred `test` target (dependsOn + the lock-wrapped command; executor/cache/outputs come from inference — the @nx/vitest plugin replaces main's removed `@nx/vite:test` executor, and its coverage output matches vite.config.ts's reportsDirectory, which main's explicit output did not). Backlog's OWN `build` + `assets` are load-bearing: the remaining default-lane specs (e.g. src/mcp-discoverability-real-ops.spec.ts reads dist/api.d.ts) and the vocabulary-gate pack the real built dist/, and `assets` (BUG-013 FIX A) is what copies dist/skill/SKILL.md in. `vocabulary-gate` (C-22) makes both vocabulary acceptance gates run on every `nx affected -t test`. `lint`/`^build` mirror the workspace `test` targetDefaults, which an explicit dependsOn otherwise replaces. `typecheck-spec` was ADDED 2026-09-26 (backlog 98142eab instance 3): `tsconfig.spec.json` had no compiling target at all, so the spec corpus carried type errors no gate could see — a check that could not fail. Removing it from this list silently restores a green-without-checking gate. `e2e` was REMOVED from this list 2026-09-28 (backlog-e2e-cache-separation): coupling the resource-heavy lane into `test.dependsOn` while `e2e` was `cache:false` made every `nx affected -t test` — including every `git push` via `.githooks/pre-push` and both CI workflows — run all the `.e2e.ts` suites UNCACHED, defeating the separation's entire purpose (a fast local/default lane). `e2e` is now reached AT THE GATE instead: the gate's target list is canonicalised in `tools/gate/lane-gate.mjs` (`GATE_TARGETS = ['test','e2e']`), which `.githooks/pre-push` and both CI workflows all derive their `nx affected` targets from, and `e2e` is itself cached, so reachability is preserved while the per-push cost is not. `tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs` (invoked by the hook and both workflows) fails if any of them stops invoking every target in that list. The command is wrapped in the shared `backlog-dist` lock (`entrypoint/backlog/tools/with-dist-lock.mjs`) because this lane's `server.startup-path.spec.ts` / `mcp-discoverability-real-ops.spec.ts` read the SHARED in-tree `dist/api.ir.json` / `dist/api.d.ts` — which a concurrent `build` swaps and an `e2e` lane renames away — so the lane must be mutually exclusive with both.",
+      "dependsOn": ["lint", "^build", "build", "assets", "vocabulary-gate", "typecheck-spec", "traceability"],
+      "options": {
+        "cwd": ".",
+        "command": "node entrypoint/backlog/tools/with-dist-lock.mjs vitest run --config {projectRoot}/vite.config.ts"
+      },
+      "inputs": [
+        "default",
+        "!{projectRoot}/**/*.e2e.ts",
+        "^production",
+        {
+          "externalDependencies": ["vitest", "better-sqlite3", "drizzle-orm"]
+        }
+      ]
+    },
+    "e2e": {
+      "//": "On-demand RESOURCE lane (backlog-e2e-separation): the resource-heavy `src/**/*.e2e.ts` suites extracted out of `test` — real subprocess spawns, the real fastembed model, real bound-port HTTP/MCP servers, and the CPU/mem/disk/io hogs — each paired 1:1 with a cheap `*.spec.ts` stub left in the default lane (see the stub `Resource lane:` tags and vitest.e2e.config.ts). REACHABILITY (FIXED 2026-09-26 — backlog 98142eab instance 2; RE-WIRED 2026-09-28 — backlog-e2e-cache-separation): this target MUST REMAIN REACHABLE FROM THE PUSH/CI GATE, but is deliberately NO LONGER in `test.dependsOn`. History: `98142eab` first made it reachable by adding `e2e` to `test.dependsOn`; combined with `e2e`'s then-`cache:false`, that meant every `nx affected -t test` — every `git push` via `.githooks/pre-push`, and both CI workflows — ran all the `.e2e.ts` suites UNCACHED, defeating the separation's entire purpose (a fast default lane). The fix preserves reachability AT THE GATE while restoring the speed: the gate's target list is canonicalised in `tools/gate/lane-gate.mjs` (`GATE_TARGETS = ['test','e2e']`), and `.githooks/pre-push` + both CI workflows derive their `nx affected` targets from it, and `e2e` is itself cached (see CACHE below) so a repeat run is a free cache hit. The PREVIOUS-to-98142eab state — unreachable from every target, absent from `nx.json` `targetDefaults`, only runnable by an explicit `nx run backlog:e2e` — made the `.e2e.ts` suites dead config: a regression in any of them reported nothing, which is exactly how two agents came to relocate load-bearing suites into `.spec.ts` just to get coverage. It remains a SEPARATE target/config (its own vitest.e2e.config.ts, distinct cache + coverage, the resource-heavy suites); the fix is reachability, not merging. Do NOT remove `e2e` from `GATE_TARGETS` in `tools/gate/lane-gate.mjs` — that re-creates the silent-green defect (and `tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs` exists to catch exactly that). `dependsOn:[\"build\"]` is the ONLY dependency the suites need: every one either spawns the built `dist/index.js` or loads the real model/store/server, and the three published-layout/install-skill suites that read `dist/skill/SKILL.md` are satisfied by `build` ALONE — vite.config.ts's copySkillDirPlugin writes it on a bare `nx build backlog` (verified 2026-09-24: dist/skill/SKILL.md present after build, dist/README.md absent) — so `assets` and `vocabulary-gate` are NOT dependencies. CACHE (2026-09-28 — backlog-e2e-cache-separation): `cache: true` WITH NO `outputs` declared. The old `cache: false` was only ever justified by the MISSING `inputs` (the target declared none, so nx could not see a dependency change and any cached result would be unsound); it was NOT justified by the output-clobber fear — that fear applies ONLY when `outputs` IS set: with zero declared `outputs`, nx caches the task HASH and the terminal output and restores NOTHING to disk, so `build`'s `dist/` is untouched (verified 2026-09-28 by running the lane twice — the second a cache hit — and diffing `dist/` before/after: byte-identical). `inputs` mirror `test.inputs` MINUS the `!{projectRoot}/**/*.e2e.ts` exclusion (this lane is exactly those files): `default` + `^production` + the same `externalDependencies` (`vitest`, `better-sqlite3`, `drizzle-orm`). `default` is intentionally the whole project tree, so the set can only OVER-invalidate (safe), never under-invalidate. Coverage stays opt-in. TARGET NAME (backlog-e2e-separation review): the lane deliberately KEEPS the name `e2e` for repo-wide consistency — the 12 sibling apigen packages (apigen-cli, -core-client, -engine-conformance, -engine-runtime, -plugin-api-express, -plugin-api-fastify, -plugin-cli-output, -plugin-java-javalin, -plugin-mcp, -plugin-py-flask, -plugin-py-grpc, python-env) name their identical resource lane `e2e` across 5 branches, so renaming only this one would split the same concept into two names. LATENT COLLISION (accepted, documented): `nx.json`'s @nx/cypress/plugin reserves `targetName: \"e2e\"` (and `ciTargetName: \"e2e-ci\"`), so IF a cypress project is ever added (none exists today — zero cypress.config.*, zero *.cy.*) a `nx run-many -t e2e` would sweep both semantics. A global `targetDefaults.e2e` MUST NEVER be added to cross-wire them: `targetDefaults` is keyed by target NAME only (nx-schema.json `targetDefaults.additionalProperties`, no project filter), so it cannot be scoped to this project — the project-scoped home for every default here IS this `targets.e2e` block, which is why the full config lives inline above rather than in nx.json. CONCURRENCY (2026-09-26): the lane runs under the shared `backlog-dist` lock (`entrypoint/backlog/tools/with-dist-lock.mjs`), mutually exclusive with `build` — it spawns the real bin and reads/renames the SHARED in-tree `dist/`, which a concurrent `build` (cache-restore swap, or `vite build`) would otherwise wipe mid-suite (observed: `ENOENT dist/index.js`, `built artifact missing: dist/api.ir.json`; see `build`'s own comment for the destructive-restore mechanism). INVARIANT: this target MUST REMAIN REACHABLE FROM THE PUSH/CI GATE — `e2e` must stay in `GATE_TARGETS` in `tools/gate/lane-gate.mjs`, which the pre-push hook and both CI workflows all consume (they no longer reach it through `test.dependsOn`, removed 2026-09-28 to stop the heavy lane running uncached on every push); and `publish` reaches it via the conditional in `tools/nx-plugins/build/plugin.js` (`hasE2e ? [\"e2e\"] : []`), so a broken heavy suite cannot be published; never add a global `targetDefaults.e2e`. `passWithNoTests` is deliberately ABSENT so a mis-collected lane (a broken glob, a config/file move) fails loudly instead of exiting green on zero collected files (AGENTS.md §7: never make it quietly skip).",
+      "executor": "nx:run-commands",
+      "dependsOn": ["build"],
+      "options": {
+        "cwd": ".",
+        "command": "node entrypoint/backlog/tools/with-dist-lock.mjs vitest run --config {projectRoot}/vitest.e2e.config.ts"
+      },
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        {
+          "externalDependencies": ["vitest", "better-sqlite3", "drizzle-orm"]
+        }
+      ]
+    },
+    "vocabulary-gate": {
+      "//": "C-22: both vocabulary acceptance gates, as one Nx task. `tools/gate/vocabulary-gate.mjs` scans src/ (code AND text assets such as src/write/CONTRACT.md) plus the package's top-level markdown (SPEC/DESIGN/DATA_MODEL/RAG-SPEC/README/CHANGELOG); `scripts/check-vocabulary.mjs` npm-packs the REAL artifact (package.json `files`: dist + CHANGELOG.md + skill) and scans the tarball — the only scan that catches a banned token reaching a consumer through dist/*.d.ts, which reproduces source doc comments verbatim and never appears in src/. Wired into test.dependsOn so the PR workflows' `nx affected -t test` runs it on every PR touching this package. dependsOn build+assets so the packed artifact is the real shipped one, never a stale dist/. cache:true mirrors the verify-dist-load convention — deterministic given `inputs: [\"default\"]`: a src/doc change re-runs it, and a dist/ change re-runs it too because nx folds the build/assets dependency task hashes into this task's hash, so dist/ (a dependency OUTPUT, not an input) needs no explicit input entry. NOTE: check-vocabulary.mjs takes NO path arg here deliberately — cwd is already {projectRoot} and the script defaults to process.cwd(); passing {projectRoot} again double-prefixes the path, npm pack spawns with a nonexistent cwd, and the failure surfaces as the misleading 'spawnSync npm ENOENT' (verified while authoring this target). backlog-e2e-separation review (HIGH finding): two MORE static policy gates run here, so they are default-running and never depend on the resource `e2e` lane — `tools/gate/embedding-usage-gate.mjs` censuses the real-vs-fake embedding policy across BOTH `*.spec.ts` and `*.e2e.ts` (its live assertion had been left in the resource-only `vocabulary-gate.e2e.ts`, with no Nx target at all), and `tools/gate/spawn-isolation-gate.mjs` is the static/parsing half of the spawn-isolation guard (every `spawn(process.execPath, [DIST_INDEX, …]` site must import an isolation helper), which had lost its only default-running executor when `spawn-isolated-bin.e2e.ts` moved to the resource lane. Both are pure reads/regexes with no child spawn and no model load, so they belong in the fast lane; do NOT move either back into an e2e suite.",
+      "executor": "nx:run-commands",
+      "dependsOn": ["build", "assets"],
+      "cache": true,
+      "inputs": ["default"],
+      "options": {
+        "cwd": "{projectRoot}",
+        "commands": [
+          "node tools/gate/vocabulary-gate.mjs",
+          "node scripts/check-vocabulary.mjs",
+          "node tools/gate/embedding-usage-gate.mjs",
+          "node tools/gate/spawn-isolation-gate.mjs"
+        ],
+        "parallel": false
+      },
+      "metadata": {
+        "description": "Runs the package's static policy gates: the two vocabulary acceptance gates (src-tree scan + packed-tarball scan) — non-zero exit on any banned humanId/migration/sqlite reference anywhere, and on v1/v2 outside generated bundles — plus the embedding-usage census (real-vs-fake) and the spawn-isolation guard. All four are cheap static reads; runs on every PR touching the package via test.dependsOn."
       }
     },
     "typecheck": {
@@ -42,32 +93,45 @@
         "default",
         "^production",
         {
-          "externalDependencies": [
-            "typescript"
-          ]
+          "externalDependencies": ["typescript"]
         }
       ],
       "options": {
         "command": "tsc -p entrypoint/backlog/tsconfig.lib.json --noEmit"
       }
     },
-    "build": {
-      "executor": "@nx/vite:build",
-      "outputs": [
-        "{options.outputPath}"
+    "typecheck-spec": {
+      "//": "Closes backlog 98142eab instance 3 / 55e54233: `tsconfig.spec.json` had NO compiling target anywhere in the workspace (nx.json's `production` namedInput excludes it; no target referenced it), so the spec corpus carried type errors no gate could ever see — a check that could not fail. This target runs the REAL tsc over the spec corpus and FAILS when any file's error count rises above the committed baseline (tools/nx-plugins/build/executors/typecheck-spec/backlog.baseline.json), and FAILS when the tsconfig stops type-checking a file its own `include` matches (the anti-narrowing coverage floor). The 197 pre-existing errors are BASELINED (not excluded): the ratchet fails on any increase, allows improvements, and the baseline may only go DOWN — fix errors then re-run with --write-baseline. Wired into `test.dependsOn` so `nx affected -t test` runs it. `inputs: [default]` covers {projectRoot}/** and sharedGlobals (which includes tools/nx-plugins/build/**, so the ratchet script + baseline hash in).",
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "externalDependencies": ["typescript"]
+        }
       ],
       "options": {
-        "outputPath": "entrypoint/backlog/dist",
-        "main": "entrypoint/backlog/src/index.ts",
-        "tsConfig": "entrypoint/backlog/tsconfig.lib.json",
-        "assets": [
-          "entrypoint/backlog/*.md"
-        ]
+        "cwd": ".",
+        "command": "node tools/nx-plugins/build/executors/typecheck-spec/ratchet.mjs --tsconfig entrypoint/backlog/tsconfig.spec.json --baseline tools/nx-plugins/build/executors/typecheck-spec/backlog.baseline.json"
+      }
+    },
+    "traceability": {
+      "//": "QA-STRATEGY.md §6: the AC→test traceability artifact is GENERATED, never hand-curated, and 'its computation is a gate'. This target runs the generator in --check mode: it re-derives all 107 measured AC bindings (S01–S12) from QA-STRATEGY.md §3, asserts the AC count is still 107, re-checks that every `bound` test file still exists on disk, and fails when the committed docs/plan/backlog-consolidation/ac-traceability.json differs from the generated body (drift). Wired into test.dependsOn so `nx affected -t test` runs it. Inputs cover the generator, the source corpus the bindings resolve against, the strategy it parses, and the artifact it compares — a src rename that un-binds an AC, or a hand edit to the artifact, re-runs and fails the gate.",
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "default",
+        "{workspaceRoot}/docs/plan/backlog-consolidation/QA-STRATEGY.md",
+        "{workspaceRoot}/docs/plan/backlog-consolidation/ac-traceability.json"
+      ],
+      "options": {
+        "cwd": ".",
+        "command": "node entrypoint/backlog/scripts/gen-ac-traceability.mjs --check"
       }
     },
     "assets": {
       "//": "BUG-013 FIX A hardening (original): the globally-inferred @adhd/nx-assets:copy target (tools/nx-plugins/assets/plugin.js) declares NO `outputs` at all, so a later cache HIT on THIS project's `build` target (whose own declared `outputs` is the whole `dist/` dir) silently restores build's own cached dist/ SNAPSHOT — taken before `assets` ever ran — wiping whatever `assets` had already copied in (dist/skill/, dist/README.md, dist/CHANGELOG.md), with no re-copy on `assets`'s own subsequent cache hit (nothing declared to restore). Declaring explicit `outputs`/`inputs` here was meant to fix that. Scoped to backlog only — the SAME underlying gap (already tracked as BUG-BUILD-ASSETS-CACHE-STALE-AFTER-CLEAN-001, tools/nx-plugins/build/executors/manifest) affects every OTHER `assets`-consuming project too, worked around there only for the publish/manifest path.",
-      "//bug-026": "BUG-026 FIX: the original fix above set `outputs: [\"{projectRoot}/dist\"]` — the WHOLE directory, the exact same literal path `build`'s own outputs (`{options.outputPath}`) claims. nx's cache restore for a directory-shaped output does `remove(dir); copy(cachedDir, dir)` (node_modules/nx/src/tasks-runner/cache.js `copyFilesFromCache`) — a full SWAP, not a merge. `test`'s dependsOn is `[\"^build\", \"build\", \"assets\"]`: when only `build`'s inputs change (source fix, cache MISS -> fresh rebuild) while `assets`'s own inputs (README/CHANGELOG/skill/package.json) don't (cache HIT), nx restores `assets`'s STALE recorded snapshot of the ENTIRE dist dir over the freshly-built one, silently reverting `dist/index.js` to whatever it was when `assets` last ran (measured 2026-08-18: a 4-day-stale artifact missing BUG-020's fix). FIX: scope `outputs` to ONLY the files this target's own executor (tools/nx-plugins/assets/executors/copy/impl.js) actually writes — never the bare shared `dist` directory `build` also owns. Regression test: tools/nx-plugins/build/bug-026-assets-output-scope.spec.mjs (reads this exact config live).",
+      "//bug-026": "BUG-026 FIX: the original fix above set `outputs: [\"{projectRoot}/dist\"]` — the WHOLE directory, the exact same literal path `build`'s own outputs (`{options.outputPath}`) claims. nx's cache restore for a directory-shaped output does `remove(dir); copy(cachedDir, dir)` (node_modules/nx/src/tasks-runner/cache.js `copyFilesFromCache`) — a full SWAP, not a merge. `test`'s dependsOn is `[\"^build\", \"build\", \"assets\", \"vocabulary-gate\"]` (vocabulary-gate added C-22; it depends on build+assets itself and owns no dist outputs, so it does not participate in the swap ordering): when only `build`'s inputs change (source fix, cache MISS -> fresh rebuild) while `assets`'s own inputs (README/CHANGELOG/skill/package.json) don't (cache HIT), nx restores `assets`'s STALE recorded snapshot of the ENTIRE dist dir over the freshly-built one, silently reverting `dist/index.js` to whatever it was when `assets` last ran (measured 2026-08-18: a 4-day-stale artifact missing BUG-020's fix). FIX: scope `outputs` to ONLY the files this target's own executor (tools/nx-plugins/assets/executors/copy/impl.js) actually writes — never the bare shared `dist` directory `build` also owns. Regression test: tools/nx-plugins/build/bug-026-assets-output-scope.spec.mjs (reads this exact config live).",
       "outputs": [
         "{projectRoot}/dist/README.md",
         "{projectRoot}/dist/CHANGELOG.md",
@@ -86,24 +150,23 @@
       "//": "web UI prototype: spawns the real built CLI (`serve --transport http`) + a static/proxy web server (tools/run-web-ui.mjs) and owns both lifecycles. `nx serve backlog` then `open http://127.0.0.1:4173/`. Pass-through flags (e.g. `--sandbox` for an isolated store) go after `--`: `npx nx serve backlog -- --sandbox`. Long-lived dev process — never cacheable.",
       "executor": "nx:run-commands",
       "cache": false,
-      "dependsOn": [
-        "build"
-      ],
+      "dependsOn": ["build"],
       "options": {
         "command": "node entrypoint/backlog/tools/run-web-ui.mjs"
       }
     },
     "nx-release-publish": {
-      "options": {
-        "packageRoot": "{projectRoot}/dist"
-      },
+      "//": "Retired `nx release` path. `publish` no longer depends on `e2e` (owner decision 2026-10-07).",
       "dependsOn": [
         "build",
         "test",
         "verify-dist-load",
         "dist-manifest",
         "publish-hygiene"
-      ]
+      ],
+      "options": {
+        "packageRoot": "{projectRoot}/dist"
+      }
     }
   }
 }

@@ -3,7 +3,7 @@
  * embedding-usage-gate.mjs — enforces the real-vs-fake embedding test policy.
  *
  * The rule (see `src/test/helpers/fake-embedding-provider.ts`'s own header):
- * every spec file that can reach a real embedding-model load falls into
+ * every spec/e2e file that can reach a real embedding-model load falls into
  * exactly one declared bucket —
  *
  *   REAL_BY_DESIGN — named explicitly below, because its own assertions
@@ -13,7 +13,7 @@
  *   FAKED — carries the exact marker string `Embeddings mocked here` in a
  *   comment AND a `vi.mock('@adhd/sox-embedding-provider', ...)` call.
  *
- * A spec file that reaches the embedding path and is in NEITHER bucket is
+ * A spec/e2e file that reaches the embedding path and is in NEITHER bucket is
  * an undeclared real-embedding test — exactly the ambiguous middle ground
  * this gate exists to catch before it silently reintroduces multi-minute
  * test cost or an unreviewed "is this real or fake" question.
@@ -21,9 +21,8 @@
  * DETECTION SIGNAL. "Reaches the embedding path" means the file contains a
  * genuine, quoted reference to the package specifier — a static import, a
  * dynamic `import(...)`, or a `vi.mock(...)` call — OR imports
- * `bootstrapSemanticStoreMembers` (`write/bootstrap.ts`'s real bootstrap) OR
- * imports from `store/semantic-search.js` (the other real bootstrap; see
- * SPEC.md §5b on why both still exist). This is deliberately narrower than
+ * `bootstrapSemanticStoreMembers` (`write/bootstrap.ts`, the single real
+ * bootstrap). This is deliberately narrower than
  * "imports api.ts/query.ts" — nearly every spec in the package imports the
  * verb surface, regardless of whether that test's own env ever turns
  * `embedding.enabled` on, so that broader signal is pure noise (verified:
@@ -51,34 +50,50 @@ const ROOT = join(PKG, 'src');
  */
 const REAL_BY_DESIGN = new Map([
   [
-    'src/store/rag-e2e.spec.ts',
-    'the one true end-to-end proof against the real model',
+    'src/api.semantic-production-seam.e2e.ts',
+    'the PRODUCTION semantic seam (bootstrapSemanticStoreMembers + api.ts upsertProject/create/query) ' +
+      'proven end-to-end against the REAL fastembed model — no vi.mock of @adhd/sox-embedding-provider. ' +
+      'Its assertion is a route-discriminating outcome a fake cannot honestly provide: the query shares no ' +
+      'meaningful token with the created item (a grep negative control over the same text asserts it is ' +
+      'unfindable), so only the real semantic ranker can surface it. ' +
+      'It ALSO proves the create duplicate gate against the real model: a paraphrase that shares no ' +
+      'meaningful token with an original is caught (create suppressed, the original ranked FIRST), while an ' +
+      'unrelated item is not — a synonymy judgement the deterministic fake (which has no notion of ' +
+      'synonymy) cannot honestly make.',
   ],
   [
-    'src/query/text-routing.spec.ts',
-    "asserts genuine cross-vocabulary semantic similarity a fake can't provide",
+    'src/store/embed-funnel.e2e.ts',
+    'the embedding funnel’s headline invariant — N consumer PROCESSES share EXACTLY ONE self-reaping host, ' +
+      'and constructing the production seam is INERT (zero hosts) — proven against the REAL ' +
+      '@adhd/sox-embedding-provider (no vi.mock). A fake backend is in-process and has no funnel host at all, ' +
+      'so it cannot honestly provide either half: real child consumer processes ' +
+      '(src/test/helpers/embed-funnel-consumer.ts under tsx) are spawned and the parent counts the real ' +
+      'embedding-host processes and sockets they do (not) create. Verified: both assertions go RED on the ' +
+      'pre-funnel provider (0.5.0).',
+  ],
+  [
+    'src/store/embed-drain-real-model.e2e.ts',
+    'the close-time embed drain proven end-to-end against the REAL fastembed model, in-process AND through ' +
+      'a spawned dist/index.js `create` — no vi.mock of @adhd/sox-embedding-provider. Its assertion is the ' +
+      'one-shot consumer outcome a fake cannot honestly provide: a fire-and-forget `create` (awaitEmbed ' +
+      'omitted) must leave a vector that a fresh store finds by semantic rank, and the spawned bin must ' +
+      'exit 0 with no "unrecorded" on stderr. A fake backend can fake a vector the real model would never ' +
+      'produce, so only the real model proves the production path.',
   ],
 ]);
 
 /**
- * A second, equally legitimate way to avoid a real model load: inject a
- * fake `SemanticBackend` directly via `configureSemanticBackend()` rather
- * than mocking the `@adhd/sox-embedding-provider` package. No `vi.mock()`
- * marker applies here because there is nothing to mock — the seam is a
- * plain function parameter. The file's own header must state the
- * no-model-load guarantee in prose for this to count.
+ * A second, equally legitimate way to avoid a real model load: a spec that
+ * injects a fake backend through a plain function parameter rather than
+ * mocking the `@adhd/sox-embedding-provider` package. No `vi.mock()` marker
+ * applies here because there is nothing to mock. The file's own header must
+ * state the no-model-load guarantee in prose for this to count.
+ *
+ * Currently empty — the one entry that used it was the deleted
+ * `store/semantic-search.spec.ts`. The mechanism is retained deliberately:
+ * the seam may need it again.
  */
-const DECLARED_INJECTED_FAKE = new Map([
-  [
-    'src/store/semantic-search.spec.ts',
-    'the injectable-seam describe block injects a fake SemanticBackend via configureSemanticBackend() — no model load. ' +
-      'DISCLOSED EXCEPTION (STATE.md A15): the separate bootstrapSemanticBackend diagnostics test calls the REAL ' +
-      'bootstrapSemanticBackend with no mock and conditionally loads the real fastembed/onnxruntime model when the ' +
-      'optional @adhd/sox-embedding-provider/@adhd/sox-vector-store packages happen to be installed on the host ' +
-      '(RAG-SPEC.md §1.6 optional-dependency contract) — machine-dependent by design, not REAL_BY_DESIGN (it is not an ' +
-      'end-to-end proof) and not a bug; see the file\'s own header for the full account.',
-  ],
-]);
+const DECLARED_INJECTED_FAKE = new Map();
 
 const MOCK_MARKER = 'Embeddings mocked here';
 const MOCK_CALL = /vi\.mock\(\s*['"]@adhd\/sox-embedding-provider['"]/;
@@ -87,7 +102,6 @@ const MOCK_CALL = /vi\.mock\(\s*['"]@adhd\/sox-embedding-provider['"]/;
 const REAL_REFERENCE_PATTERNS = [
   /['"]@adhd\/sox-embedding-provider['"]/, // static/dynamic import or vi.mock specifier
   /\bbootstrapSemanticStoreMembers\b/, // write/bootstrap.ts's real bootstrap entry point
-  /from\s+['"][.\w/]*semantic-search(\.js)?['"]/, // the other real bootstrap (relative path varies: '../store/semantic-search.js' vs './semantic-search.js' from within store/ itself)
 ];
 
 function walk(dir) {
@@ -95,7 +109,14 @@ function walk(dir) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
     if (statSync(full).isDirectory()) out.push(...walk(full));
-    else if (entry.endsWith('.spec.ts')) out.push(full);
+    // Both suites are in scope. The resource-consuming real-model specs were
+    // extracted from `*.spec.ts` to sibling `*.e2e.ts` so the default `test`
+    // target no longer loads a model — but the census below MUST still cover
+    // them, or the move would silently blind this gate (the exact "route the
+    // gate doesn't recognize" gap its own header warns against). A real-model
+    // file is declared REAL_BY_DESIGN in either suite.
+    else if (entry.endsWith('.spec.ts') || entry.endsWith('.e2e.ts'))
+      out.push(full);
   }
   return out;
 }

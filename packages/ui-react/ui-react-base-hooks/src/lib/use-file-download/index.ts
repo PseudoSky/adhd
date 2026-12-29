@@ -121,6 +121,12 @@ export const useFileDownload = ({
   //     return null;
   // }, [data]);
 
+  // The worker URL is resolved against `import.meta.url`. In the ES build that
+  // stays native; in the cjs/umd builds Rolldown lowers it to `{}.url`, so
+  // `importMetaUrlBrowserCjs()` (wired in `vite.config.ts`) rewrites that token
+  // to a browser-valid base (`document.currentScript.src` → `location.href`).
+  // Without it the base is `undefined` and the constructor throws
+  // `TypeError: Invalid URL`. The node shim is deliberately NOT used here.
   const worker = useMemo(() => {
     if (
       typeof Worker !== 'undefined' &&
@@ -152,7 +158,7 @@ export const useFileDownload = ({
         } else if (status === 'complete') {
           const blob = new Blob([result.data], { type: result.type });
           cache.set(result.cacheKey, blob);
-          // eslint-disable-next-line react-hooks/exhaustive-deps
+           
           processDownload(blob, result.fileType);
         }
       };
@@ -175,7 +181,7 @@ export const useFileDownload = ({
     async (chunk: unknown[], fileType: FileType): Promise<Blob> => {
       switch (fileType) {
         case 'csv': {
-          // eslint-disable-next-line react-hooks/exhaustive-deps
+           
           const csvContent = await convertToCSV(chunk, options.csv);
           return new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         }

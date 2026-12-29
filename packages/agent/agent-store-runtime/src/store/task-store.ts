@@ -1,8 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 
-import { taskEventsTable, tasksTable } from "../db/schema.js";
+import { sessionsTable, taskEventsTable, tasksTable } from "../db/schema.js";
 import { logger } from "../logger.js";
 import type { Task, TaskEventType, TaskListInput, TaskStatus } from "../validation/schemas.js";
 import { taskSchema } from "../validation/schemas.js";
@@ -25,6 +25,8 @@ export class TaskStore {
         dependsOn?: string[];
         onUpstreamFailure?: "fail" | "skip";
         inputs?: Record<string, string>;
+        /** Dispatching cwd (ADR-0008 D4); persisted so a redispatch keeps it. */
+        cwd?: string;
         isEphemeral?: boolean;
         id?: string;
     }): Task {
@@ -44,6 +46,7 @@ export class TaskStore {
             depends_on: input.dependsOn ? JSON.stringify(input.dependsOn) : null,
             on_upstream_failure: input.onUpstreamFailure ?? null,
             inputs: input.inputs ? JSON.stringify(input.inputs) : null,
+            cwd: input.cwd ?? null,
             createdAt: now,
             updatedAt: now,
         }).run();
@@ -128,14 +131,52 @@ export class TaskStore {
             onUpstreamFailure: row.on_upstream_failure ?? null,
             inputs: row.inputs ? JSON.parse(row.inputs) : null,
             resumeToken: row.resume_token ?? null,
+            cwd: row.cwd ?? null,
         });
     }
 
+    /**
+     * List tasks, filtered and paginated.
+     *
+     * ORDERING CONTRACT — load-bearing, not incidental. Rows are ALWAYS
+     * returned in ascending `(created_at, rowid)` order: oldest first, with the
+     * insertion-order `rowid` as the deterministic tiebreak for equal
+     * `created_at` timestamps. The `ORDER BY` is applied BEFORE `limit`/
+     * `offset`, so pagination is stable across calls and `list(...)[0]` always
+     * returns the OLDEST matching task.
+     *
+     * `entrypoint/agent-mcp/src/streaming/chat-gateway.ts` resumes the HITL
+     * task as `list({ session_id, status: "awaiting_input" })[0]`, so changing
+     * this ordering silently changes WHICH awaiting task the chat gateway
+     * resumes. Any change here MUST update that call site.
+     *
+     * Pinned by `src/__tests__/task-store.test.ts` ("orders ascending by
+     * created_at, then rowid") — that test reds if the ordering is removed or
+     * the tiebreak is reversed.
+     */
     list(input: TaskListInput): Task[] {
         const conditions = [];
 
         if (input.session_id) {
             conditions.push(eq(tasksTable.sessionId, input.session_id));
+        }
+
+        if (input.session_ids && input.session_ids.length > 0) {
+            conditions.push(inArray(tasksTable.sessionId, input.session_ids));
+        }
+
+        if (input.agent_name) {
+            // Tasks link to an agent via their session; ephemeral tasks (null
+            // session) carry no agent name and are excluded by this filter.
+            conditions.push(
+                inArray(
+                    tasksTable.sessionId,
+                    this.db
+                        .select({ id: sessionsTable.id })
+                        .from(sessionsTable)
+                        .where(eq(sessionsTable.agentName, input.agent_name))
+                )
+            );
         }
 
         if (input.status) {
@@ -146,14 +187,14 @@ export class TaskStore {
             conditions.push(eq(tasksTable.isEphemeral, input.is_ephemeral ? 1 : 0));
         }
 
-        const rows =
-            conditions.length > 0
-                ? this.db
-                    .select()
-                    .from(tasksTable)
-                    .where(and(...conditions))
-                    .all()
-                : this.db.select().from(tasksTable).all();
+        const base = this.db.select().from(tasksTable);
+        // Deterministic order (created_at, then rowid) so limit/offset pagination
+        // is stable across calls. `limit(-1)` = SQLite "no limit".
+        const rows = (conditions.length > 0 ? base.where(and(...conditions)) : base)
+            .orderBy(tasksTable.createdAt, sql`rowid`)
+            .limit(input.limit ?? -1)
+            .offset(input.offset ?? 0)
+            .all();
 
         return rows.map(row =>
             taskSchema.parse({
@@ -174,6 +215,7 @@ export class TaskStore {
                 onUpstreamFailure: row.on_upstream_failure ?? null,
                 inputs: row.inputs ? JSON.parse(row.inputs) : null,
                 resumeToken: row.resume_token ?? null,
+                cwd: row.cwd ?? null,
             })
         );
     }

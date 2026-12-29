@@ -3,7 +3,8 @@
  * `createStoreAdapter()` (fully async) and hands the `StoreAdapter` to
  * `createGraphBackend()`, keeping the adapter handle for the CAS transaction
  * primitive (DESIGN.md §3). `.transaction(fn, { mode: 'immediate' })` (BEGIN
- * IMMEDIATE) is load-bearing — see mutate-metadata.ts for why.
+ * IMMEDIATE) is load-bearing — see `write/tx.ts`'s `executeWriteTransaction`
+ * for why.
  *
  * The adapter substrate is whatever `createStoreAdapter` selects; nothing in
  * this package names or depends on a particular one. That seam is the only
@@ -19,7 +20,9 @@ import {
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { OPEN_TYPE_POLICY } from './type-policy.js';
+import { quarantineUnsafeSidecars } from './sidecar-hardening.js';
 import { withImmediateRetry } from './immediate-retry.js';
+import { assertRecognizedStoreVocabulary } from './vocabulary-guard.js';
 import {
   embedDrainFor,
   type IEmbedDrainOptions,
@@ -28,7 +31,11 @@ import {
 import { recordUnsettledEmbedsAsFailed } from '../write/embedding-observer.js';
 
 export interface GraphBacklogStore {
-  /** Store-adapter handle — ONLY for the CAS transaction wrapper (mutate-metadata.ts). */
+  /**
+   * Store-adapter handle — reached directly by the write layer's CAS
+   * transaction wrapper (`write/tx.ts`'s `executeWriteTransaction`), the
+   * vocabulary guard, and close. All other reads/writes go through `graph`.
+   */
   readonly adapter: StoreAdapter;
   /** All non-CAS reads/writes go through this. */
   readonly graph: GraphBackend;
@@ -87,6 +94,11 @@ export async function openGraphBacklogStore(
       `openGraphBacklogStore: busyTimeoutMs must be a non-negative integer, got ${busyTimeoutMs}`
     );
   }
+  // BK7 515a2b50 SEC-F2: drop planted symlink/hardlink sidecars (a sandboxed shell may write this
+  // directory) BEFORE the unsandboxed adapter opens/truncates through them.
+  for (const q of quarantineUnsafeSidecars(dbPath)) {
+    console.error(`[backlog] removed planted ${q.reason} sidecar ${q.path}`);
+  }
   const adapter = await createStoreAdapter({ dbPath });
   // BUG-SOXGRAPH-002: the write-contention contract is adapter-owned —
   // graph-store's applySchema() no longer sets busy_timeout, so applying the
@@ -98,13 +110,36 @@ export async function openGraphBacklogStore(
   // DEBT-BACKLOG-APPLYSCHEMA-UNRETRIED-AT-OPEN-001. `applySchema()` issues DDL,
   // which takes the same write lock as every other write in this package — so
   // it gets the same bounded busy-retry every other write path gets
-  // (mutate-metadata.ts). Without it, opening a store while another process
-  // holds the write lock could fail outright: measured with 20 concurrent
-  // opens at busy_timeout=150 on a loaded box, `applySchema` threw
-  // "database is locked".
+  // (`withImmediateRetry`, immediate-retry.ts). Without it, opening a store
+  // while another process holds the write lock could fail outright: measured
+  // with 20 concurrent opens at busy_timeout=150 on a loaded box,
+  // `applySchema` threw "database is locked".
   // Production's 5000ms default left ample headroom, so this closes the gap
   // before it becomes an incident rather than after.
   await withImmediateRetry(() => graph.applySchema());
+  // Vocabulary guard (store/vocabulary-guard.ts): a store that holds live
+  // nodes but NONE of a kind this build recognizes would read as empty
+  // (`{ok:true, total:0}`) for every consumer. Refuse it at open rather than
+  // serve that emptiness. Runs AFTER `applySchema` so the `node` table
+  // exists, and is a pure read. The `catch` closes the adapter the guard's
+  // throw would otherwise leak — an open store that failed its own open must
+  // not leave a live connection behind.
+  //
+  // The CATALOG invariant guard is deliberately NOT run here. A store with a
+  // drifted status/priority catalog (an unflagged reserved terminal status, or
+  // a same-kind case-fragment duplicate) is a bounded data problem, not a
+  // reason to make every read or unrelated write fail — so it must not stand
+  // between a bad write and the data. It is PREVENTED at the write by
+  // `mintOrResolveCatalogTx`'s case-variant refusal and DETECTED loudly by the
+  // NAMED, non-zero `store-check` CLI verb (`store/catalog-invariant-guard.ts`),
+  // never as a read or write abort. Reads AND ordinary writes of a drifted
+  // store succeed; the drift is reported loudly by the check.
+  try {
+    await assertRecognizedStoreVocabulary(adapter);
+  } catch (err) {
+    await adapter.close().catch(() => undefined);
+    throw err;
+  }
   const store: GraphBacklogStore = {
     adapter,
     graph,

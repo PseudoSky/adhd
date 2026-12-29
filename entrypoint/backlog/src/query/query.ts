@@ -8,6 +8,7 @@
  * copy of the pagination machinery.
  */
 
+import { assembleIssueCardsWithExtras } from './extra-fields.js';
 import type {
   GraphBackend,
   NodeFilter,
@@ -23,14 +24,15 @@ import {
   InvalidArgumentError,
 } from '../write/errors.js';
 import {
-  assembleIssueCards,
   assertKnownIssueFields,
   isStatusTerminal,
+  resolveDependents,
 } from './card.js';
 import {
   getOutgoingEdges,
   intersectCandidateSets,
   resolveIssuePlacement,
+  resolveMembershipCandidates,
   resolveValidatedCatalogFilter,
   tryResolveComponentRef,
   tryResolveRef,
@@ -50,17 +52,24 @@ import {
   type ILocationSummary,
   type IOverlapGroup,
   type IProjectSummary,
+  type IScoreKind,
   type ITopoOrderResult,
   MAX_QUERY_LIMIT,
 } from './types.js';
-import { querySimilarView } from './views/semantic.js';
+import { querySimilarViewWithMeta } from './views/semantic.js';
+import { buildSimilarClusterBlock } from './similar-clusters.js';
 import { renderIssueCardsMarkdown } from './markdown.js';
+import { catalogFor, catalogView } from './views/catalog.js';
+import { orphanedParents } from './views/stats.js';
+import { queryReservations } from './views/reservations.js';
+import { queryByCitationPath } from './views/by-citation-path.js';
+import { querySessions } from './views/sessions.js';
 import {
   listComponents,
   listLocations,
   listProjects,
+  listRegistryFindings,
 } from './views/registry.js';
-import { isSemanticSearchReadable } from '../store/semantic-search.js';
 
 /**
  * The dependencies `query`/the view helpers need. `search` is OPTIONAL —
@@ -77,7 +86,57 @@ export interface IQueryStoreHandle {
     readonly backend: StoreSearchBackend;
     /** Embeds `filter.semantic`'s free text into the SAME vector space `backend`'s vector store was built against. */
     embedQuery(text: string): Promise<Float32Array>;
+    /**
+     * One-row probe of the REAL vector table: `true` iff at least one vector
+     * exists under this backend's own space. Per-query truth, never a
+     * process-lifetime latch — see `write/bootstrap.ts`'s
+     * {@link isVectorSpacePopulated}. `api.ts`'s `queryHandle` runs this and
+     * snapshots the result onto {@link IQueryStoreHandle.spacePopulated}
+     * before the (synchronous) routing decision reads it.
+     */
+    spacePopulated(): Promise<boolean>;
   };
+  /**
+   * Snapshot of {@link IQueryStoreHandle.search}'s `spacePopulated()` probe,
+   * taken by `api.ts`'s `queryHandle` when the caller passed a bare `text:`
+   * positional. `resolveTextInput` is synchronous, so the (async) probe
+   * result is resolved onto the handle first; a handle built directly by a
+   * test or the ETL sets it itself. Absent means "unknown" and is treated as
+   * "not populated" — routing then falls back to grep.
+   */
+  readonly spacePopulated?: boolean;
+  /**
+   * Fail-loud vocabulary guard (`store/vocabulary-guard.ts`). When present,
+   * `queryIssuesWithMeta` awaits it before dispatching any view: a store
+   * holding live nodes under a vocabulary this build does not recognize must
+   * never read as `{ok:true, total:0}`. OPTIONAL so a hand-built handle
+   * (tests, the ETL) is unaffected — `api.ts`'s `queryHandle` wires it for
+   * every real host, and it is deliberately re-run per query (not latched at
+   * open) so a long-lived process notices a store rewritten under it.
+   */
+  readonly assertVocabulary?: () => Promise<void>;
+  /**
+   * Status/priority catalog invariant check (`store/catalog-invariant-guard.ts`),
+   * exposed OPT-IN — deliberately NOT consulted by `queryIssuesWithMeta`, and
+   * therefore NEVER on the ordinary read path. A drifted catalog (an unflagged
+   * reserved terminal status, or two same-kind rows sharing a case fold) is a
+   * bounded data problem: the read path serves the store regardless, and the
+   * drift is surfaced as a NAMED, non-zero check by the `store-check` CLI verb.
+   * `api.ts`'s `queryHandle` still wires it for every real host, so a caller
+   * that WANTS to assert explicitly can call `handle.assertCatalogInvariants?.()`
+   * — but no read ever does so implicitly. (Earlier this was awaited inside
+   * `queryIssuesWithMeta`; that abort turned one drifted row into a total read
+   * outage and was removed. The write path's per-verb abort was removed the
+   * same way, so neither ordinary path is gated.)
+   */
+  readonly assertCatalogInvariants?: () => Promise<void>;
+  /**
+   * C6 test instrumentation — invoked with each verdict ladder rung the list
+   * path actually evaluates. Never consulted by production callers; wired only
+   * so the N-item list bound (AC6) can be MEASURED, not asserted. The list path
+   * must never evaluate beyond rungs 1–2.
+   */
+  readonly onVerdictRung?: (rung: number) => void;
 }
 
 function assertQueryLimit(limit: number | undefined): number {
@@ -144,7 +203,7 @@ async function resolveOpenClosedCandidates(
 }
 
 /** Resolve every edge-scoped filter dimension present in `filter` to its candidate set, then AND them together (SPEC.md §6.5 rules 3-4). Returns `undefined` when no edge-scoped filter was given at all (⇒ no `ids` restriction on the composed `NodeFilter`). */
-async function resolveEdgeScopedFilterIds(
+export async function resolveEdgeScopedFilterIds(
   graph: GraphBackend,
   filter: IIssueFilter | undefined
 ): Promise<Set<number> | undefined> {
@@ -182,6 +241,23 @@ async function resolveEdgeScopedFilterIds(
       rel: 'owns_component',
     });
     perDimension.push(new Set(edges.map((e) => e.dst)));
+  }
+
+  if (filter.memberOfProject !== undefined) {
+    perDimension.push(
+      await resolveMembershipCandidates(graph, {
+        dimension: 'project',
+        refs: Array.isArray(filter.memberOfProject) ? filter.memberOfProject : [filter.memberOfProject],
+      })
+    );
+  }
+  if (filter.memberOfComponent !== undefined) {
+    perDimension.push(
+      await resolveMembershipCandidates(graph, {
+        dimension: 'component',
+        refs: Array.isArray(filter.memberOfComponent) ? filter.memberOfComponent : [filter.memberOfComponent],
+      })
+    );
   }
 
   if (filter.kind !== undefined) {
@@ -238,6 +314,24 @@ async function resolveEdgeScopedFilterIds(
         refs: [filter.author],
       })
     );
+  }
+
+  // C9 — `similarTo` (source side of `similar_to` edges into X) and
+  // `hasSimilar` (the `dst` side of every live `similar_to` edge). `similar_to`
+  // is `issue → issue`, so both are plain edge traversals — mirrors
+  // `views/semantic.ts`'s `resolveSimilarFilterIds` branch exactly.
+  if (filter.similarTo !== undefined) {
+    const target = await tryResolveRef(graph, 'issue', filter.similarTo);
+    if (!target) return new Set(); // unresolved ref ⇒ zero matches (§6.1)
+    const edges = await graph.getEdges({
+      dst: target.id,
+      rel: 'similar_to',
+    });
+    perDimension.push(new Set(edges.map((e) => e.src)));
+  }
+  if (filter.hasSimilar === true) {
+    const edges = await graph.getEdges({ rel: 'similar_to' });
+    perDimension.push(new Set(edges.map((e) => e.dst)));
   }
 
   if (filter.plan !== undefined) {
@@ -313,28 +407,17 @@ function sortToOrderBy(
 }
 
 /**
- * `sort:'priority'` (SPEC.md §6.5) has no direct `NodeFilter` column — a
- * priority's `rank` lives on the `priority` catalog node, one edge hop away
- * (§2/§3), and `SortField` (`@adhd/sox-graph-store` `dist/index.d.ts:174`) only
- * covers `importance`/`tCreated`/`tValid`/`name`/a metadata key on the
- * ISSUE's own row — never a joined edge target. This function resolves rank
- * for a candidate page in-memory. **Documented limitation, stated rather than
- * silently approximated:** because rule 5 already bans `sort` with `after`
- * (keyset), `sort:'priority'` only ever composes with offset-based paging
- * (rule 6), which SPEC.md's own rule 6 already states is "EXPLICITLY not
- * stable under concurrent writes" — this in-memory sort adds no NEW
- * instability beyond what offset-paging already carries, but it does mean a
- * `sort:'priority'` page is computed over exactly the `limit+1` rows the
- * underlying (unsorted) fetch returned, THEN sorted — never a true store-
- * wide top-N by priority. A store-wide priority-ranked top-N would need a
- * dedicated SQL join this app-layer read surface does not have a primitive
- * for; flagged here rather than silently shipped as if it were exact.
+ * Resolve each issue's `priority.meta.rank` in one `has_priority` hop — the
+ * rank-map half of `sort:'priority'`, factored out so `queryOrder`'s
+ * deterministic tiebreak (C2 AC4) resolves rank through the SAME convention
+ * rather than a second copy of it. A missing rank (no `has_priority` edge, or a
+ * malformed pre-existing row whose `meta.rank` is not numeric) sorts LAST via
+ * `Number.MAX_SAFE_INTEGER` — the convention both callers state.
  */
-async function sortByPriorityRank(
+async function resolvePriorityRankByIssue(
   graph: GraphBackend,
-  issues: NodeRecord[],
-  direction: 'asc' | 'desc'
-): Promise<NodeRecord[]> {
+  issues: NodeRecord[]
+): Promise<Map<number, number>> {
   const edgesByIssue = await Promise.all(
     issues.map((i) => graph.getEdges({ src: i.id, rel: 'has_priority' }))
   );
@@ -361,10 +444,68 @@ async function sortByPriorityRank(
         : Number.MAX_SAFE_INTEGER
     );
   });
+  return rankByIssue;
+}
+
+/**
+ * `sort:'priority'` (SPEC.md §6.5) has no direct `NodeFilter` column — a
+ * priority's `rank` lives on the `priority` catalog node, one edge hop away
+ * (§2/§3), and `SortField` (`@adhd/sox-graph-store` `dist/index.d.ts:174`) only
+ * covers `importance`/`tCreated`/`tValid`/`name`/a metadata key on the
+ * ISSUE's own row — never a joined edge target. This function resolves rank
+ * for a candidate page in-memory. **Documented limitation, stated rather than
+ * silently approximated:** because rule 5 already bans `sort` with `after`
+ * (keyset), `sort:'priority'` only ever composes with offset-based paging
+ * (rule 6), which SPEC.md's own rule 6 already states is "EXPLICITLY not
+ * stable under concurrent writes" — this in-memory sort adds no NEW
+ * instability beyond what offset-paging already carries, but it does mean a
+ * `sort:'priority'` page is computed over exactly the `limit+1` rows the
+ * underlying (unsorted) fetch returned, THEN sorted — never a true store-
+ * wide top-N by priority. A store-wide priority-ranked top-N would need a
+ * dedicated SQL join this app-layer read surface does not have a primitive
+ * for; flagged here rather than silently shipped as if it were exact.
+ */
+async function sortByPriorityRank(
+  graph: GraphBackend,
+  issues: NodeRecord[],
+  direction: 'asc' | 'desc'
+): Promise<NodeRecord[]> {
+  const rankByIssue = await resolvePriorityRankByIssue(graph, issues);
   const sorted = [...issues].sort(
     (a, b) => rankByIssue.get(a.id)! - rankByIssue.get(b.id)!
   );
-  return direction === 'desc' ? sorted.reverse() : sorted;
+  // `rank` is INVERSE to urgency: a smaller rank is a MORE urgent priority
+  // (`catalog.ts` mints a novel priority one past the current max — the LOWEST
+  // urgency; SPEC.md §6.3.2). Rank-ascending is thus most-urgent-first.
+  // `direction` names the PRIORITY order, not the raw rank: `desc` (most urgent
+  // first) keeps the rank-ascending order; `asc` (least urgent first) reverses
+  // it. Mapping `desc` onto a raw rank-descending sort inverted the result, so
+  // `direction:"desc"` returned ascending priority (D3 `9a95be96`).
+  return direction === 'asc' ? sorted.reverse() : sorted;
+}
+
+/**
+ * The honest `meta` for an item-list page whose true pre-limit `total` is
+ * either unknowable at bounded cost (`ready`/`stale`/`similar`) or genuinely
+ * enumerated. When `hasMore` is true the scan stopped after finding one row
+ * beyond the page, so the true total is only known to be at least
+ * `returned + 1` — emitted as `total_relation:'gte'`, the ES
+ * `hits.total.relation` pattern, never a fabricated exact number
+ * (DESIGN §2 Invariant 5, §7 condition 2). When `hasMore` is false the whole
+ * candidate set was enumerated, so `total === returned` exactly.
+ */
+function itemListMeta(
+  returned: number,
+  limit: number,
+  hasMore: boolean
+): IQueryEnvelopeMeta {
+  return {
+    total: hasMore ? returned + 1 : returned,
+    total_relation: hasMore ? 'gte' : 'eq',
+    returned,
+    limit,
+    has_more: hasMore,
+  };
 }
 
 /**
@@ -401,7 +542,7 @@ async function queryList(
   }
 
   const candidateIds = await resolveEdgeScopedFilterIds(graph, input.filter);
-  if (candidateIds && candidateIds.size === 0) {
+  if (candidateIds?.size === 0) {
     // An edge-scoped filter resolved to nothing — zero matches, not an error (§6.1).
     return {
       page: { items: [], hasMore: false },
@@ -504,7 +645,22 @@ async function queryList(
         .map((r) => [byId.get(r.id)?.uid, r.score] as const)
         .filter((e): e is [string, number] => e[0] !== undefined)
     );
-    const items = await assembleIssueCards(graph, ordered, fields, scoreByUid);
+    // Score provenance (DESIGN §2 Invariant 5): a `grep`-only read's score is
+    // the FTS/BM25 magnitude `graph.searchNodes` returns; anything touching
+    // the semantic channel is the RRF/temporal fused score `searchRanked`
+    // returns. Never left untagged — a bare `_score` cannot be read safely.
+    const scoreKind: IScoreKind = semantic !== undefined ? 'rrf' : 'bm25';
+    const scoreKindByUid = new Map<string, IScoreKind>(
+      [...scoreByUid.keys()].map((uid) => [uid, scoreKind] as const)
+    );
+    const items = await assembleIssueCardsWithExtras(
+      graph,
+      ordered,
+      fields,
+      scoreByUid,
+      scoreKindByUid,
+      { rung: 2, onRung: handle.onVerdictRung }
+    );
 
     // `grep` is a genuine boolean match condition, so it narrows the
     // countable set (`countNodesFts`, run against the SAME `baseFilter` the
@@ -546,6 +702,14 @@ async function queryList(
         limit,
         ...(input.offset !== undefined ? { offset: input.offset } : {}),
         ...(truncated ? { truncated: true } : {}),
+        // AC6: `total` is the `baseFilter` count (semantic reranks, never
+        // narrows) — the honest match/candidate count, NOT the whole corpus.
+        // `has_more` tells a caller whether rows remain beyond this window; a
+        // ranked window that could not hold the whole rerank set reports
+        // `total_relation:'gte'` so "matches" is never conflated with
+        // "corpus" (DESIGN §2 Invariant 5).
+        has_more: hasMore,
+        total_relation: truncated ? 'gte' : 'eq',
       },
     };
   }
@@ -566,14 +730,20 @@ async function queryList(
   let nodes = await graph.queryNodes(pagingFilter as unknown as NodeFilter);
 
   if (input.sort === 'priority' && input.after === undefined) {
-    nodes = await sortByPriorityRank(graph, nodes, input.direction ?? 'asc');
+    // An omitted direction defaults to `'desc'` — most-urgent-first, matching
+    // `orderDir`'s default for the store-column sorts above and SPEC.md §6.5
+    // rule 6's "show me the top N by priority" (D3 `9a95be96`).
+    nodes = await sortByPriorityRank(graph, nodes, input.direction ?? 'desc');
   }
 
   const hasMore = nodes.length > limit;
   const page = hasMore ? nodes.slice(0, limit) : nodes;
   const nextCursor = hasMore ? String(page[page.length - 1].id) : undefined;
 
-  const items = await assembleIssueCards(graph, page, fields);
+  const items = await assembleIssueCardsWithExtras(graph, page, fields, undefined, undefined, {
+    rung: 2,
+    onRung: handle.onVerdictRung,
+  });
 
   // `assertQueryLimit` REJECTS (never clamps) a `limit` above
   // `MAX_QUERY_LIMIT` — there is no system-imposed cut on this path distinct
@@ -623,7 +793,7 @@ async function queryList(
 async function queryReady(
   handle: IQueryStoreHandle,
   input: IIssueQueryInput
-): Promise<IIssueCard[]> {
+): Promise<{ items: IIssueCard[]; meta: IQueryEnvelopeMeta }> {
   const { graph } = handle;
   const limit = assertQueryLimit(input.limit);
   const fields = (input.fields ??
@@ -633,7 +803,8 @@ async function queryReady(
   const scoped = candidates
     ? [...openIds].filter((id) => candidates.has(id))
     : [...openIds];
-  if (scoped.length === 0) return [];
+  if (scoped.length === 0)
+    return { items: [], meta: itemListMeta(0, limit, false) };
 
   const issues = await graph.getNodesByIds(scoped);
 
@@ -683,7 +854,10 @@ async function queryReady(
 
   const ready: NodeRecord[] = [];
   for (const issue of issues) {
-    if (ready.length >= limit) break;
+    // Stop after finding one row BEYOND the page — that extra row is the
+    // honest proof of `hasMore` (never a fabricated total, never a full-store
+    // scan; the cost model this view's doc comment describes is preserved).
+    if (ready.length >= limit + 1) break;
     if (typeof issue.metadata?.claimedBy === 'string') continue; // currently claimed — not ready
     const blockerIds = (blockerSrcsByIssue.get(issue.id) ?? []).filter((id) =>
       existingBlockerIds.has(id)
@@ -700,14 +874,20 @@ async function queryReady(
     });
     if (allBlockersTerminal) ready.push(issue);
   }
-  return assembleIssueCards(graph, ready, fields);
+  const hasMore = ready.length > limit;
+  const page = hasMore ? ready.slice(0, limit) : ready;
+  const items = await assembleIssueCardsWithExtras(graph, page, fields, undefined, undefined, {
+    rung: 2,
+    onRung: handle.onVerdictRung,
+  });
+  return { items, meta: itemListMeta(items.length, limit, hasMore) };
 }
 
 /** `view:'stale'` — SPEC.md §6.3.5: `staleClaims` becomes `query`'s `view:'stale'`, `NodeFilter.metadata: {claimedAt:{lt:...}, claimedBy:{exists:true}}`. `staleAfterMin` defaults to 30 (`project_policy.claim_stale_after_min`'s own default — this read path has no per-project policy row threaded through it, so it uses the GLOBAL default; a caller that knows the project's configured threshold passes `staleAfterMin` explicitly). `limit` is validated and applied via `assertQueryLimit`/`DEFAULT_QUERY_LIMIT`, matching every sibling view (`queryList`/`queryReady`/`queryGraph`/`queryOrder`) — it was previously ignored entirely, so this view returned every stale claim in the store regardless of what the caller asked for. */
 async function queryStale(
   handle: IQueryStoreHandle,
   input: IIssueQueryInput
-): Promise<IIssueCard[]> {
+): Promise<{ items: IIssueCard[]; meta: IQueryEnvelopeMeta }> {
   const { graph } = handle;
   const limit = assertQueryLimit(input.limit);
   const fields = (input.fields ??
@@ -721,10 +901,17 @@ async function queryStale(
     isSuperseded: false,
     ...(candidateIds ? { ids: [...candidateIds] } : {}),
     metadata: { claimedBy: { exists: true }, claimedAt: { lt: threshold } },
-    limit,
+    // One beyond the page — the fetch that makes `hasMore` honest.
+    limit: limit + 1,
   };
   const nodes = await graph.queryNodes(nodeFilter as unknown as NodeFilter);
-  return assembleIssueCards(graph, nodes, fields);
+  const hasMore = nodes.length > limit;
+  const page = hasMore ? nodes.slice(0, limit) : nodes;
+  const items = await assembleIssueCardsWithExtras(graph, page, fields, undefined, undefined, {
+    rung: 2,
+    onRung: handle.onVerdictRung,
+  });
+  return { items, meta: itemListMeta(items.length, limit, hasMore) };
 }
 
 /** The three relations `view:'graph'` projects. Declared once so the runtime check and
@@ -801,7 +988,24 @@ async function resolveStatusMap(
   return out;
 }
 
-/** `view:'order'` — SPEC.md §5's `topoOrder`, remapped onto `blocks` (X `blocks` Y ⇒ X must come before Y in a dependency-first order). Kahn's algorithm; a non-empty remainder after exhausting all zero-in-degree nodes is a cycle, reported in full (SPEC.md §7 clause 5: "must return `{ok:false, cycle:[...]}` naming all three ids"). */
+/** `view:'order'` — SPEC.md §5's `topoOrder`, remapped onto `blocks` (X `blocks` Y ⇒ X must come before Y in a dependency-first order). Kahn's algorithm; a non-empty remainder after exhausting all zero-in-degree nodes is a cycle, reported in full (SPEC.md §7 clause 5: "must return `{ok:false, cycle:[...]}` naming all three ids").
+ *
+ * C2 AC2 — KIND-SCOPE. The base node filter derives from the filter exactly as
+ * `queryList`'s does (via `resolveEdgeScopedFilterIds` above) and DROPS the
+ * `kind:'issue'` hard-scope whenever a kind-scoping dimension
+ * (`plan`/`project`/`component`/`kind`) is present — so `view:'order'` returns
+ * an order over EVERY member kind the filter selects, not only `kind:'issue'`.
+ * Only an UNFILTERED order keeps `kind:'issue'`, the bound a whole-store read
+ * needs. `blocks` edges are considered only when both endpoints are in-set.
+ *
+ * C2 AC4 — DETERMINISTIC TIEBREAK. Among equal in-degree ready nodes the queue
+ * is a priority queue ordered by: (1) transitive outbound dependent count
+ * DESCENDING (`resolveDependents` over the in-set `blocks` graph — the Wave-1
+ * card walk reused, not re-derived), (2) `priority.meta.rank` ASCENDING
+ * (missing rank sorts last, via `resolvePriorityRankByIssue`), (3) uid
+ * ASCENDING (a strict total order, since uid is unique). This replaces Wave 1's
+ * plain FIFO; the Kahn core, the cycle arm, and the AC2 kind-scope are
+ * unchanged. */
 async function queryOrder(
   handle: IQueryStoreHandle,
   input: IIssueQueryInput
@@ -809,9 +1013,23 @@ async function queryOrder(
   const { graph } = handle;
   const limit = assertQueryLimit(input.limit ?? MAX_QUERY_LIMIT);
   const candidateIds = await resolveEdgeScopedFilterIds(graph, input.filter);
+  // C2 AC2 — see this function's doc comment. Drop `kind:'issue'` when the
+  // filter itself scopes the kind; keep it only for an unfiltered whole-store
+  // order (no plan/project/component/kind dimension present).
+  const kindScopedByFilter =
+    input.filter?.plan !== undefined ||
+    input.filter?.project !== undefined ||
+    input.filter?.component !== undefined ||
+    input.filter?.kind !== undefined;
+  if (candidateIds?.size === 0) {
+    // A kind-scoping filter resolved to nothing — an empty order, not a cycle
+    // (mirrors `queryList`'s empty-candidate short-circuit; `ids: []` must
+    // never be passed through as an unconstrained read).
+    return { ok: true, order: [] };
+  }
   // Current rows only — see `queryList`'s `baseFilter`.
   const nodeFilter: Record<string, unknown> = {
-    kind: 'issue',
+    ...(kindScopedByFilter ? {} : { kind: 'issue' }),
     isSuperseded: false,
     ...(candidateIds ? { ids: [...candidateIds] } : {}),
     limit,
@@ -835,18 +1053,78 @@ async function queryOrder(
     }
   }
 
-  const queue = issues
-    .filter((i) => (inDeg.get(i.id) ?? 0) === 0)
-    .map((i) => i.id);
+  // C2 AC4 — the deterministic tiebreak's two extra keys, resolved once per
+  // in-set node. `dependents` reuses the Wave-1 `resolveDependents` walk
+  // (forward over outgoing `blocks`, scoped to this page's candidate set);
+  // priority rank reuses the `sortByPriorityRank` rank-map convention.
+  const dependents = new Map<number, number>();
+  for (const i of issues) {
+    dependents.set(i.id, await resolveDependents(graph, i.id, idSet));
+  }
+  const priorityRank = await resolvePriorityRankByIssue(graph, issues);
+
+  // Ready-queue order: dependents DESC → priority rank ASC → uid ASC. The uid
+  // key makes this a strict total order (uid is unique), so the pop sequence is
+  // fully deterministic regardless of heap internals.
+  const compareReady = (a: number, b: number): number => {
+    const da = dependents.get(a) ?? 0;
+    const db = dependents.get(b) ?? 0;
+    if (da !== db) return db - da;
+    const ra = priorityRank.get(a) ?? Number.MAX_SAFE_INTEGER;
+    const rb = priorityRank.get(b) ?? Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    const ua = uidById.get(a)!;
+    const ub = uidById.get(b)!;
+    if (ua < ub) return -1;
+    if (ua > ub) return 1;
+    return 0;
+  };
+  const heap: number[] = [];
+  const heapPush = (id: number): void => {
+    heap.push(id);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (compareReady(heap[i], heap[parent]) < 0) {
+        [heap[i], heap[parent]] = [heap[parent], heap[i]];
+        i = parent;
+      } else break;
+    }
+  };
+  const heapPop = (): number => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let smallest = i;
+        if (l < heap.length && compareReady(heap[l], heap[smallest]) < 0)
+          smallest = l;
+        if (r < heap.length && compareReady(heap[r], heap[smallest]) < 0)
+          smallest = r;
+        if (smallest === i) break;
+        [heap[i], heap[smallest]] = [heap[smallest], heap[i]];
+        i = smallest;
+      }
+    }
+    return top;
+  };
+
+  for (const i of issues) {
+    if ((inDeg.get(i.id) ?? 0) === 0) heapPush(i.id);
+  }
   const order: number[] = [];
   const remaining = new Map(inDeg);
-  while (queue.length > 0) {
-    const id = queue.shift()!;
+  while (heap.length > 0) {
+    const id = heapPop();
     order.push(id);
     for (const next of blockedBy.get(id) ?? []) {
       const d = (remaining.get(next) ?? 0) - 1;
       remaining.set(next, d);
-      if (d === 0) queue.push(next);
+      if (d === 0) heapPush(next);
     }
   }
 
@@ -895,7 +1173,7 @@ async function queryOverlap(
   const groups = new Map<string, Set<string>>();
   for (const uid of uids) {
     const issue = await graph.getNodeByUid(uid);
-    if (!issue || issue.kind !== 'issue') continue;
+    if (issue?.kind !== 'issue') continue;
 
     if (axis === 'file') {
       const outgoing = await getOutgoingEdges(graph, issue.id);
@@ -971,16 +1249,45 @@ async function queryLocations(
 }
 
 /**
+ * Whether a `query` verb's own input touches the semantic channel at all —
+ * the need-predicate `api.ts`'s `query` call site passes as
+ * `queryHandle(ctx, { needsSemantic: queryNeedsSemanticBackend(input) })`
+ * (SPEC.md §5b point 1). Structural, not a maintained list: it names the
+ * SAME "semantic inputs" vocabulary `env.ts`'s `embedding.enabled` doc
+ * comment already names, plus a bare `text` positional — deciding whether
+ * `text` auto-routes to `semantic` or `grep` itself requires the backend to
+ * be live, so a `text` query must bootstrap it even though it may end up on
+ * the grep route.
+ *
+ * A verb that returns `false` never derives a semantic backend: no embedding
+ * provider construction, no vector-store open, no cold ONNX load.
+ */
+export function queryNeedsSemanticBackend(input: IIssueQueryInput): boolean {
+  return (
+    input.text !== undefined ||
+    input.filter?.semantic !== undefined ||
+    input.filter?.anchor !== undefined ||
+    input.view === 'similar' ||
+    input.sort === 'relevance' ||
+    (input.fields ?? []).includes('_vector')
+  );
+}
+
+/**
  * Normalises `input.text` (the natural-language query shared by every mount —
  * CLI `search`, MCP, HTTP) into `filter.semantic` or `filter.grep`, exactly
  * ONCE, so every caller gets identical routing rather than each transport
- * reimplementing it. Routes to `semantic` when {@link isSemanticSearchReadable}
- * is true AND the store handle actually carries a `search` backend (a
- * readable-but-handle-less combination cannot happen in practice, but the
- * grep fallback keeps this total rather than throwing on it); otherwise
- * routes to `grep`. The matching default `sort` (`'relevance'` /
- * `'textMatch'`) is only applied when the caller did not pass `sort`
- * explicitly — an explicit `sort` always wins.
+ * reimplementing it. Routes to `semantic` when the store handle actually
+ * carries a `search` backend AND that backend's space is populated
+ * ({@link IQueryStoreHandle.spacePopulated}, the per-query snapshot of
+ * {@link IQueryStoreHandle.search}'s `spacePopulated()` probe taken by
+ * `api.ts`'s `queryHandle`); otherwise routes to `grep`. A non-empty handle
+ * whose space is still empty must NOT route to semantic: over an empty vector
+ * table `searchRanked` returns zero candidates, which is an empty page — worse
+ * than the grep fallback — so populated-ness is load-bearing, not an
+ * optimization. The matching default `sort` (`'relevance'` / `'textMatch'`)
+ * is only applied when the caller did not pass `sort` explicitly — an
+ * explicit `sort` always wins.
  *
  * Exported (in addition to being called internally by {@link queryIssues})
  * so the sort-precedence rule above can be unit-tested directly: the ranked
@@ -1012,7 +1319,8 @@ export function resolveTextInput(
     throw new InvalidArgumentError('text', 'must not be blank');
   }
 
-  const useSemantic = isSemanticSearchReadable() && handle.search !== undefined;
+  const useSemantic =
+    handle.search !== undefined && handle.spacePopulated === true;
   const { text, ...rest } = input;
 
   return {
@@ -1029,19 +1337,19 @@ export function resolveTextInput(
 export interface IQueryIssuesOutcome {
   result: IIssueQueryResult;
   /**
-   * Present only for `view:'list'` — the only view whose result is a
-   * filtered/paginated row set with an honestly countable pre-limit total
-   * (`envelope.ts`'s {@link IQueryEnvelopeMeta}). `view:'ready'` computes
-   * readiness in-memory and stops enumerating once `limit` candidates are
-   * found (`queryReady`'s own doc comment: removing that early exit to count
-   * a true pre-limit total would reintroduce the O(candidates) cost its
-   * grouped-relation-fetch design exists to avoid), `view:'stale'` applies no
-   * limit at all so every row it returns already IS the total, and
-   * `view:'similar'`/`'graph'`/`'order'`/`'overlap'` are a ranking, a graph
-   * projection, a topological order, and an axis grouping respectively — none
-   * of them a filtered row set with a "how many matched" count. Adding a
-   * `meta` to any of those would mean inventing a number this module cannot
-   * stand behind.
+   * Present for the four ITEM-LIST views (`list`/`ready`/`stale`/`similar`) —
+   * the only views whose result is a filtered row set with an honestly
+   * reportable completeness flag (`envelope.ts`'s {@link IQueryEnvelopeMeta}).
+   *
+   * `list` reports an exact pre-limit `total`; the other three derive `has_more`
+   * by fetching one row beyond the page and, when more exist, report `total`
+   * with `total_relation:'gte'` — an honest lower bound, never a fabricated
+   * exact number (DESIGN §2 Invariant 5, §7 condition 2). `graph`/`order`/
+   * `overlap` deliberately carry NO `meta`: they are a graph, a topological
+   * order, and an axis grouping — none a filtered row set with a "how many
+   * matched" count. Adding a `meta` to any of those would mean inventing a
+   * number this module cannot stand behind (see `meta-wire.e2e.ts`, whose
+   * `view:'graph'`-has-no-`meta` assertion is load-bearing).
    */
   meta?: IQueryEnvelopeMeta;
 }
@@ -1057,16 +1365,42 @@ async function dispatchQueryView(
   handle: IQueryStoreHandle,
   input: IIssueQueryInput
 ): Promise<IQueryIssuesOutcome> {
+  // B2 (ADR-0007 D7): the citation-by-path projection is selected by
+  // `projection`, not `view`, and short-circuits the view switch.
+  if (input.projection !== undefined) {
+    if (input.projection !== 'byCitationPath') {
+      throw new InvalidArgumentError(
+        'projection',
+        `must be "byCitationPath" (got ${JSON.stringify(input.projection)})`
+      );
+    }
+    const r = await queryByCitationPath(handle.graph, input);
+    return {
+      result: {
+        view: 'by-citation-path',
+        projection: 'byCitationPath',
+        path: r.path,
+        items: r.items,
+      },
+      meta: {
+        total: r.total,
+        total_relation: 'eq',
+        returned: r.items.length,
+        limit: r.limit,
+        has_more: r.hasMore,
+      },
+    };
+  }
   const view = input.view ?? 'list';
   switch (view) {
     case 'list': {
       const { page, meta } = await queryList(handle, input);
       return { result: { view: 'list', ...page }, meta };
     }
-    case 'ready':
-      return {
-        result: { view: 'ready', items: await queryReady(handle, input) },
-      };
+    case 'ready': {
+      const { items, meta } = await queryReady(handle, input);
+      return { result: { view: 'ready', items }, meta };
+    }
     case 'graph':
       return {
         result: { view: 'graph', graph: await queryGraph(handle, input) },
@@ -1075,21 +1409,92 @@ async function dispatchQueryView(
       return {
         result: { view: 'order', order: await queryOrder(handle, input) },
       };
-    case 'stale':
-      return {
-        result: { view: 'stale', items: await queryStale(handle, input) },
-      };
-    case 'similar':
+    case 'stale': {
+      const { items, meta } = await queryStale(handle, input);
+      return { result: { view: 'stale', items }, meta };
+    }
+    case 'similar': {
+      // C9 — the additive cluster block is produced only for a SCOPED read
+      // (`filter.project`/`filter.component`); an anchor/semantic-only call is
+      // byte-for-byte unchanged (no extra work, same result shape).
+      const hasScope =
+        input.filter?.project !== undefined ||
+        input.filter?.component !== undefined;
+      const hasAnchorOrSemantic =
+        input.filter?.anchor !== undefined ||
+        input.filter?.semantic !== undefined;
+      const clusters = hasScope
+        ? await buildSimilarClusterBlock(handle, input)
+        : undefined;
+      // A scoped read with no anchor/semantic is the C9 cluster-block query:
+      // return it (empty `items`) rather than throwing. Every other shape keeps
+      // `querySimilarViewWithMeta`'s existing behaviour and errors.
+      if (hasScope && !hasAnchorOrSemantic) {
+        const limit = input.limit ?? DEFAULT_QUERY_LIMIT;
+        return {
+          result: {
+            view: 'similar',
+            items: [],
+            ...(clusters ? { clusters } : {}),
+          },
+          meta: itemListMeta(0, limit, false),
+        };
+      }
+      const { items, hasMore, limit } = await querySimilarViewWithMeta(
+        handle,
+        input
+      );
       return {
         result: {
           view: 'similar',
-          items: await querySimilarView(handle, input),
+          items,
+          ...(clusters ? { clusters } : {}),
         },
+        meta: itemListMeta(items.length, limit, hasMore),
       };
+    }
     case 'overlap':
       return {
         result: { view: 'overlap', groups: await queryOverlap(handle, input) },
       };
+    case 'reservations': {
+      const r = await queryReservations(handle.graph, input, (f) =>
+        resolveEdgeScopedFilterIds(handle.graph, f)
+      );
+      return {
+        result: { view: 'reservations', items: r.items },
+        meta: {
+          total: r.total,
+          total_relation: 'eq',
+          returned: r.items.length,
+          limit: r.limit,
+          has_more: r.hasMore,
+        },
+      };
+    }
+    case 'sessions': {
+      const r = await querySessions(handle.graph, input);
+      return {
+        result: { view: 'sessions', items: r.items },
+        meta: {
+          total: r.total,
+          total_relation: 'eq',
+          returned: r.items.length,
+          limit: r.limit,
+          has_more: r.hasMore,
+        },
+      };
+    }
+    case 'registry-orphans': {
+      const findings = await listRegistryFindings(handle.graph);
+      return { result: { view: 'registry-orphans', findings, total: findings.length } };
+    }
+    case 'orphaned-parents': {
+      const r = await orphanedParents(handle, {
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      });
+      return { result: { view: 'orphaned-parents', ...r } };
+    }
     case 'projects':
       return {
         result: { view: 'projects', items: await queryProjects(handle, input) },
@@ -1108,6 +1513,22 @@ async function dispatchQueryView(
           items: await queryLocations(handle, input),
         },
       };
+    case 'kinds':
+      // C8 — the generated catalog view over the validating registry. A
+      // read-only projection: no store rows are written and the store is
+      // never opened a second time.
+      return {
+        result: { view: 'kinds', catalogs: await catalogView(handle.graph) },
+      };
+    case 'catalogs': {
+      // C8 — one catalog's terms; omitted `input.catalog` ⇒ every term (the
+      // same set `view:'kinds'` carries), so the two views can never disagree.
+      const terms =
+        input.catalog !== undefined
+          ? await catalogFor(handle.graph, input.catalog)
+          : (await catalogView(handle.graph)).terms;
+      return { result: { view: 'catalogs', terms } };
+    }
     default: {
       const exhaustive: never = view;
       throw new BacklogValidationError(
@@ -1146,6 +1567,18 @@ export async function queryIssuesWithMeta(
   handle: IQueryStoreHandle,
   rawInput: IIssueQueryInput = {}
 ): Promise<IQueryIssuesOutcome> {
+  // Vocabulary guard BEFORE any view dispatch: a store whose live nodes are
+  // all of an unrecognized kind must fail loudly here rather than let
+  // `queryList` (and every other view) report a misleading zero. Optional —
+  // see `IQueryStoreHandle.assertVocabulary`.
+  await handle.assertVocabulary?.();
+  // NOTHING here consults the status/priority catalog invariant guard. A
+  // drifted catalog is a bounded data problem and must never turn every read
+  // into an outage; it is PREVENTED at the write by the mint's case-variant
+  // refusal and surfaced as a NAMED, non-zero check by the `store-check` CLI
+  // verb. The optional `IQueryStoreHandle.assertCatalogInvariants` member
+  // remains for a caller that wants to assert explicitly — the read path never
+  // does so implicitly.
   const input = resolveTextInput(handle, rawInput);
   const outcome = await dispatchQueryView(handle, input);
 

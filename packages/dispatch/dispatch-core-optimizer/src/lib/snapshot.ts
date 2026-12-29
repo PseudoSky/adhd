@@ -83,7 +83,7 @@ function deriveKiEstimate(
   if (op.type === 'tool-call') return 0;
 
   const shape = op.shape;
-  if (!shape || shape.kind === null) return 0;
+  if (shape?.kind == null) return 0;
 
   const kind = shape.kind;
 
@@ -315,6 +315,18 @@ function deriveMilestoneStatus(
       if (result.op_id === guardOpId && result.guard_result === 'pass') {
         return 'complete';
       }
+    }
+  }
+
+  // awaiting_input: the dispatch's agent-mcp task suspended for human input
+  // (HITL, 03145a46) and has not since completed (the 'complete' check above
+  // already wins if it has). Checked before the 'failed' check because a
+  // suspended unit's ops/guards are recorded 'skipped' — never 'failed' — so
+  // this is what makes the suspension visible instead of collapsing to
+  // 'pending'. `dispatch-cli status` reads this + the entry's `suspension`.
+  for (const entry of entries) {
+    if (entry.suspension) {
+      return 'awaiting_input';
     }
   }
 
@@ -1030,7 +1042,7 @@ function buildOpenQuestions(
 
   for (const [slug, m] of Object.entries(milestones)) {
     const dagM = dag.milestones[slug];
-    if (dagM === undefined || dagM.pending === null) continue;
+    if (dagM?.pending == null) continue;
 
     const surfaced = m.status === 'pending-surfaced';
 

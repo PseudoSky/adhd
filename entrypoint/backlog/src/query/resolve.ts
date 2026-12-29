@@ -39,10 +39,18 @@ import type {
 import {
   BacklogValidationError,
   CatalogNotFoundError,
-  IssueNotFoundError,
   StaleSupersedeError,
 } from '../write/errors.js';
 import { isUidShaped } from '../write/catalog.js';
+import { followRedirect } from './redirect.js';
+import {
+  classifyUidRef,
+  isUidPrefixShaped,
+  missingUidError,
+  queryLiveUidPrefixCandidates,
+  selectUniqueUidCandidate,
+  tooShortUidError,
+} from '../write/uid-prefix.js';
 
 export { isUidShaped };
 
@@ -55,24 +63,164 @@ export interface IResolvedRef {
 }
 
 /**
+ * The shared core of uid resolution on the READ path: exact match, else a
+ * UNIQUE uid prefix (via `write/uid-prefix.ts`'s candidate query). Returns
+ * `null` when nothing live matches the expected kind — the caller decides
+ * whether that is a hard error ({@link resolveUidPrefix}) or an
+ * unresolved-name fallback ({@link tryResolveUidPrefix}). A prefix matching
+ * two or more live nodes throws `AmbiguousReferenceError` from
+ * {@link selectUniqueUidCandidate}, naming every candidate; it never
+ * auto-selects.
+ *
+ * The prefix candidate read runs inside a read-only `graph.transaction`, which
+ * is the only way to issue raw SQL through a `GraphBackend` without reaching
+ * into its private adapter (`GraphTransaction` is a documented structural
+ * superset of the raw transaction surface).
+ */
+async function resolveUidPrefixImpl(
+  graph: GraphBackend,
+  ref: string,
+  expectedKind: string | undefined
+): Promise<NodeRecord | null> {
+  const exact = await graph.getNodeByUid(ref);
+  if (exact) {
+    if (
+      exact.tInvalid !== undefined ||
+      (expectedKind !== undefined && exact.kind !== expectedKind)
+    ) {
+      return null;
+    }
+    return exact;
+  }
+
+  if (classifyUidRef(ref) !== 'prefix') return null;
+
+  const candidates = await graph.transaction((tx) =>
+    queryLiveUidPrefixCandidates(tx, ref)
+  );
+  const narrowed =
+    expectedKind !== undefined
+      ? candidates.filter((c) => c.kind === expectedKind)
+      : candidates;
+  const chosen = selectUniqueUidCandidate(ref, narrowed);
+  if (!chosen) return null;
+
+  const record = await graph.getNodeByUid(chosen.uid);
+  return record && record.tInvalid === undefined ? record : null;
+}
+
+/**
+ * Resolve `ref` to exactly one LIVE node, by exact uid or by a UNIQUE uid
+ * prefix. Exact match is the fast path and always wins.
+ *
+ * Errors: `AmbiguousReferenceError` when a prefix matches ≥2 live nodes (the
+ * candidates are carried on the error and named in its message);
+ * `IssueNotFoundError` (kind `issue`) / `CatalogNotFoundError` (any other
+ * kind) when an exact uid or prefix matches nothing; `InvalidArgumentError`
+ * when `ref` is a uid attempt shorter than the minimum prefix length.
+ */
+export async function resolveUidPrefix(
+  graph: GraphBackend,
+  ref: string,
+  opts?: { expectedKind?: string }
+): Promise<NodeRecord> {
+  if (classifyUidRef(ref) === 'too-short') throw tooShortUidError(ref);
+  const record = await resolveUidPrefixImpl(graph, ref, opts?.expectedKind);
+  if (!record) {
+    throw missingUidError(
+      opts?.expectedKind,
+      ref,
+      classifyUidRef(ref) === 'prefix'
+    );
+  }
+  return record;
+}
+
+/**
+ * Like {@link resolveUidPrefix}, but `null` instead of a not-found error when
+ * nothing matches — for callers that treat a uid miss as "fall through to a
+ * name lookup." An AMBIGUOUS prefix still throws (never silently picks one),
+ * and a too-short uid attempt returns `null` so a genuine short business name
+ * is not swallowed.
+ */
+export async function tryResolveUidPrefix(
+  graph: GraphBackend,
+  ref: string,
+  opts?: { expectedKind?: string }
+): Promise<NodeRecord | null> {
+  if (classifyUidRef(ref) === 'too-short') return null;
+  return resolveUidPrefixImpl(graph, ref, opts?.expectedKind);
+}
+
+/**
  * Resolve `uid` → the live `issue` node, or throw {@link IssueNotFoundError}
  * (SPEC.md §6.1: "a `uid` with no matching live node throws
  * `IssueNotFoundError(uid)`"). This is the READ-PATH counterpart of
  * `write/tx.ts`'s `getNodeByUidTx` — safe to call standalone because it is
  * not composing a check-then-act write around the result.
+ *
+ * Accepts an exact uid or a UNIQUE uid prefix (see {@link resolveUidPrefix});
+ * a superseded node — whether reached by exact uid or prefix — throws the same
+ * {@link StaleSupersedeError} pointing at the chain head.
  */
 export async function resolveIssueByUid(
   graph: GraphBackend,
   uid: string
 ): Promise<NodeRecord> {
-  const record = await graph.getNodeByUid(uid);
-  if (!record || record.kind !== 'issue' || record.tInvalid) {
-    throw new IssueNotFoundError(uid);
-  }
+  const record = await resolveUidPrefix(graph, uid, { expectedKind: 'issue' });
   if (record.isSuperseded) {
     throw new StaleSupersedeError(uid, await currentUidOf(graph, record));
   }
   return record;
+}
+
+/**
+ * Resolve a token to the LOGICAL node it names TODAY: follow a one-hop merge
+ * redirect (C1's soft-retired project/component rows), then walk the
+ * `SUPERSEDES` chain to its head. NEVER throws on a superseded uid — that is
+ * the whole point of the split from {@link resolveIssueByUid}, which throws
+ * `StaleSupersedeError` because its callers (`get`, `card` blockers, `stats`)
+ * want to be told a reference is stale, not silently forwarded.
+ *
+ * This is the non-throwing resolver C3's attestation `subject.id` uses: an
+ * attestation written against a uid that a later body-edit superseded must
+ * still name the SAME logical item, and a caller holding a stale citation
+ * wants today's issue, not the next-oldest corpse.
+ *
+ * Delegates the chain walk to {@link currentUidOf} rather than re-implementing
+ * it (ADR-0002 — one concept, one implementation). Returns the head
+ * `NodeRecord`; when the chain dead-ends with no live successor it returns the
+ * node it started from, which is the most useful answer available.
+ */
+export async function resolveLogicalIssue(
+  graph: GraphBackend,
+  ref: string
+): Promise<NodeRecord> {
+  const record = await resolveUidPrefix(graph, ref);
+  const redirected = await followRedirect(graph, record);
+  const current = redirected ?? record;
+  if (!current.isSuperseded) return current;
+
+  const headUid = await currentUidOf(graph, current);
+  if (headUid === undefined) return current;
+  const head = await graph.getNodeByUid(headUid);
+  return head && head.tInvalid === undefined ? head : current;
+}
+
+/**
+ * Normalise any issue uid (possibly superseded) to its SUPERSEDES-chain HEAD
+ * uid. Returns the input unchanged for an already-live uid.
+ *
+ * ONE concept, ONE implementation: this delegates to {@link resolveLogicalIssue}
+ * (which returns the head `NodeRecord`) — it is NOT a second chain walk
+ * (ADR-0002). Used by C3's attestation read path so an attestation filed
+ * against a uid a later body edit superseded still names the SAME logical item.
+ */
+export async function resolveLogicalIssueId(
+  graph: GraphBackend,
+  uid: string
+): Promise<string> {
+  return (await resolveLogicalIssue(graph, uid)).uid;
 }
 
 /**
@@ -93,7 +241,7 @@ export async function resolveIssueByUid(
  * chain that dead-ends immediately yields `undefined` — which
  * {@link StaleSupersedeError} documents as "not known here".
  */
-async function currentUidOf(
+export async function currentUidOf(
   graph: GraphBackend,
   superseded: NodeRecord
 ): Promise<string | undefined> {
@@ -136,10 +284,15 @@ export async function tryResolveRef(
   expectedKind: string,
   ref: string
 ): Promise<IResolvedRef | null> {
-  if (isUidShaped(ref)) {
-    const record = await graph.getNodeByUid(ref);
-    if (!record || record.kind !== expectedKind || record.tInvalid) return null;
-    return { id: record.id, uid: record.uid, name: record.name ?? ref, record };
+  if (isUidShaped(ref) || isUidPrefixShaped(ref)) {
+    const record = await tryResolveUidPrefix(graph, ref, { expectedKind });
+    if (record) {
+      return { id: record.id, uid: record.uid, name: record.name ?? ref, record };
+    }
+    // A full uid that matches nothing is NOT a business name — never fall
+    // through. A prefix-shaped ref with no uid match MAY be a genuine
+    // business name that happens to read as hex, so it falls through.
+    if (isUidShaped(ref)) return null;
   }
   const matches = await graph.queryNodes({
     kind: expectedKind,
@@ -148,8 +301,37 @@ export async function tryResolveRef(
     limit: 1,
   });
   const record = matches[0];
-  if (!record) return null;
-  return { id: record.id, uid: record.uid, name: record.name ?? ref, record };
+  if (record) {
+    return { id: record.id, uid: record.uid, name: record.name ?? ref, record };
+  }
+  // C1 (AC5) — a soft-RETIRED project/component's old name must still resolve
+  // to its canonical survivor via a ONE-HOP redirect. This runs ONLY after the
+  // live-name lookup missed, so it can never change the result of a name that
+  // resolves to a live row (the blast-radius audit condition on `tryResolveRef`).
+  // The retired row is `t_invalid`-stamped, so it is invisible to every list
+  // view; it is reachable here by name, and `followRedirect` hands back the
+  // live survivor (a redirect→redirect chain throws, never chains silently).
+  if (expectedKind === 'project' || expectedKind === 'component') {
+    const retired = await graph.queryNodes({
+      kind: expectedKind,
+      name: ref,
+      liveOnly: false,
+      metadata: { redirectTo: { exists: true } },
+      limit: 5,
+    });
+    for (const row of retired) {
+      const target = await followRedirect(graph, row);
+      if (target) {
+        return {
+          id: target.id,
+          uid: target.uid,
+          name: target.name ?? ref,
+          record: target,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 /** Like {@link tryResolveRef}, but throws {@link CatalogNotFoundError} on a miss — for call sites that need "this reference must already exist." */
@@ -169,7 +351,7 @@ export async function tryResolveComponentRef(
   projectUid: string,
   ref: string
 ): Promise<IResolvedRef | null> {
-  if (isUidShaped(ref)) {
+  if (isUidShaped(ref) || isUidPrefixShaped(ref)) {
     const resolved = await tryResolveRef(graph, 'component', ref);
     if (!resolved || resolved.record.metadata?.projectUid !== projectUid)
       return null;
@@ -465,4 +647,31 @@ export function intersectCandidateSets(
     acc = next;
   }
   return acc;
+}
+
+/**
+ * (A-AC5) Candidate issue ids for the membership filters `memberOfProject` /
+ * `memberOfComponent`: ANY-of over `refs`. Membership is the n:m `in_component`
+ * edge (issue → component); a PROJECT's members are the issues in any component
+ * it owns (`owns_project`). An unresolved ref contributes nothing (read-path
+ * rule §6.1). The existing `project`/`component` filters keep PRIMARY-owner
+ * semantics and do not use this helper.
+ */
+export async function resolveMembershipCandidates(
+  graph: GraphBackend,
+  input: { dimension: 'project' | 'component'; refs: readonly string[] }
+): Promise<Set<number>> {
+  const union = new Set<number>();
+  for (const ref of input.refs) {
+    const resolved = await tryResolveRef(graph, input.dimension, ref);
+    if (!resolved) continue;
+    const componentIds =
+      input.dimension === 'component'
+        ? [resolved.id]
+        : (await graph.getEdges({ src: resolved.id, rel: 'owns_project' })).map((e) => e.dst);
+    for (const cid of componentIds) {
+      for (const e of await graph.getEdges({ dst: cid, rel: 'in_component' })) union.add(e.src);
+    }
+  }
+  return union;
 }

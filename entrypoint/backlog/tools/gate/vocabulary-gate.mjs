@@ -8,7 +8,10 @@
  * surviving mention is either dead code or a stale comment describing a
  * world that no longer exists. Both are defects.
  *
- * SCOPE: `src/` — the code that ships — AND the package's own top-level
+ * SCOPE: `src/` — the code that ships AND its non-code text assets
+ * (`.md`/`.json`/`.yaml`/`.sql`/…; a code-only walk left
+ * `src/write/CONTRACT.md`, 757 lines of shipped contract prose, invisible to
+ * both path and content scanning) — AND the package's own top-level
  * markdown (`SPEC.md`, `DESIGN.md`, `DATA_MODEL.md`, `RAG-SPEC.md`,
  * `README.md`, `CHANGELOG.md`). The docs were once excluded here with the
  * note "handled by a docs rewrite, not by grep", and that is precisely how a
@@ -31,61 +34,51 @@
  * `.d.ts` reproduces its source doc comments verbatim, so a banned term can
  * reach a consumer through generated output that never appears in `src/`.
  *
- * Run: node tools/gate/vocabulary-gate.mjs   (exit 0 clean, 1 dirty)
+ * Run: node tools/gate/vocabulary-gate.mjs [pkgDir]
+ *   (exit 0 clean, 1 dirty). `pkgDir` defaults to this package; pass one to
+ *   scan a fixture instead (used by src/vocabulary-gate.spec.ts).
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
+import { SRC_TERMS } from '../vocabulary-policy.mjs';
 
-const PKG = new URL('../..', import.meta.url).pathname;
+// Defaults to this package. An explicit path argument overrides it so a test
+// can point the gate at a fixture instead of the live tree (C-22).
+const PKG = process.argv[2]
+  ? resolve(process.argv[2])
+  : new URL('../..', import.meta.url).pathname;
 const ROOT = join(PKG, 'src');
 
 /**
- * Each term carries its own rationale, so a future reader knows what the gate
- * is actually protecting rather than guessing from a bare regex.
+ * The term table lives in the package's single-source policy module
+ * (`tools/vocabulary-policy.mjs`). The SAME terms must also drive the
+ * packed-tarball gate and the version executor's generated-CHANGELOG scrub;
+ * two hand-synchronised copies already existed, and a third would guarantee
+ * drift. Importing from one source keeps this gate's DETECTION byte-identical
+ * while making a newly-added term automatically enforced on authored prose
+ * AND scrubbed out of generated prose. Each term still carries its own
+ * rationale in that module.
  */
-const TERMS = [
-  // The lookbehind is [a-z0-9] rather than \b so an `UNDERSCORE_v2`-shaped
-  // document name is CAUGHT -- `_` is a word character, so \b treats `_v2` as
-  // mid-word and misses it, which is how a whole set of stale spec-document
-  // references survived an earlier sweep.
-  // `(?!\.\d)` exempts a THIRD-PARTY version string -- an embedding model id
-  // like `bge-base-en-v1.5` is a real external identifier, not this package
-  // naming its own surface. `server.v2.spec.ts` is NOT exempted: `v2` there is
-  // followed by `.s`, not by a digit, so the two cases separate cleanly
-  // without a hand-maintained allowlist that would rot.
-  {
-    name: 'v1',
-    re: /(?<![a-z0-9])v1\b(?!\.\d)/i,
-    why: 'there is no v1 to contrast against — only backlog',
-  },
-  {
-    name: 'v2',
-    re: /(?<![a-z0-9])v2\b(?!\.\d)/i,
-    why: 'the replacement IS backlog; calling it v2 implies a v1 still exists',
-  },
-  {
-    name: 'humanId',
-    re: /human[_-]?id/i,
-    why: 'human ids were removed from the data model entirely',
-  },
-  {
-    name: 'migration',
-    re: /\bmigrat(e|ed|ing|ion|ions)\b/i,
-    why: 'a hard replacement has no migration path by construction',
-  },
-  {
-    name: 'sqlite',
-    re: /sqlite|better[_-]?sqlite/i,
-    why: 'the store adapter is the only DB seam; no direct sqlite dependency, import, or reference',
-  },
-];
+const TERMS = SRC_TERMS;
+
+/**
+ * Extensions whose contents are text the term regexes can meaningfully scan.
+ * Code first, then the non-code text assets under `src/` — a `.md`/`.json`/
+ * `.yaml`/`.sql` file ships the same vocabulary as a `.ts` one, and the
+ * earlier code-only filter made `src/write/CONTRACT.md` (757 lines) invisible
+ * to both path and content scanning. `.map` is deliberately absent: it is
+ * generated output, not authored text, and the sources it embeds are already
+ * scanned at their source.
+ */
+const SCANNABLE_EXT =
+  /\.(ts|mts|cts|tsx|js|mjs|cjs|jsx|md|markdown|json|jsonc|ya?ml|sql|txt|toml|sh|css|html)$/i;
 
 function walk(dir) {
   const out = [];
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
     if (statSync(full).isDirectory()) out.push(...walk(full));
-    else if (/\.(ts|mts|js|mjs)$/.test(entry)) out.push(full);
+    else if (SCANNABLE_EXT.test(entry)) out.push(full);
   }
   return out;
 }

@@ -1,24 +1,22 @@
 {
   "mcpServers": {
-    "agent-mcp": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["entrypoint/agent-mcp/dist/src/index.js"],
-      "env": {
-        "ADHD_ENV_SCOPE": "project",
-        "ADHD_AGENT_CONFIG": ".adhd/agent-mcp/config.json",
-        "ADHD_AGENT_REGISTRY_DB_PATH": ".adhd/agent-mcp/production/data/registry.db"
-      }
-    },
     "agent-mcp-published": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@adhd/agent-mcp@latest"]
+      "args": ["-y", "--prefer-online=false", "@adhd/agent-mcp@latest"]
     },
-    "backlog": {
+    "backlog-published": {
       "type": "stdio",
-      "command": "node",
-      "args": ["entrypoint/backlog/dist/index.js", "serve", "--transport", "mcp"]
+      "command": "npx",
+      "args": [
+        "-y",
+        "--prefer-online=false",
+        "@adhd/backlog@latest",
+        "serve",
+        "--transport",
+        "mcp",
+        "--allow-production-write"
+      ]
     }
   }
 }

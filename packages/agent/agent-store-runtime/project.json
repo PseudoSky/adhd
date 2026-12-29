@@ -5,10 +5,9 @@
   "projectType": "library",
   "release": {
     "version": {
-      "generatorOptions": {
-        "packageRoot": "{projectRoot}",
-        "currentVersionResolver": "git-tag"
-      }
+      "currentVersionResolver": "git-tag",
+      "preserveLocalDependencyProtocols": false,
+      "manifestRootsToUpdate": ["{projectRoot}"]
     }
   },
   "tags": [
@@ -20,41 +19,11 @@
   ],
   "targets": {
     "build": {
-      "executor": "@nx/js:tsc",
-      "outputs": [
-        "{options.outputPath}"
-      ],
+      "//": "Override of the `build` target inferred by @nx/js/typescript (see that plugin's registration in nx.json for why the inferred `tsc --build tsconfig.lib.json` cannot run in this workspace). The `drizzle/**/*` asset glob is covered by the inferred `assets` target.",
+      "outputs": ["{projectRoot}/dist"],
       "options": {
-        "outputPath": "packages/agent/agent-store-runtime/dist",
-        "main": "packages/agent/agent-store-runtime/src/index.ts",
-        "tsConfig": "packages/agent/agent-store-runtime/tsconfig.lib.json",
-        "clean": true,
-        "assets": [
-          {
-            "input": "packages/agent/agent-store-runtime",
-            "glob": "drizzle/**/*",
-            "output": "."
-          }
-        ]
-      }
-    },
-    "test": {
-      "executor": "@nx/vite:test",
-      "cache": true,
-      "inputs": [
-        "default",
-        "^production",
-        {
-          "externalDependencies": [
-            "vitest"
-          ]
-        }
-      ],
-      "outputs": [
-        "{workspaceRoot}/coverage/packages/agent/agent-store-runtime"
-      ],
-      "options": {
-        "vitestConfig": "packages/agent/agent-store-runtime/vite.config.ts"
+        "cwd": ".",
+        "command": "node node_modules/typescript/bin/tsc -p {projectRoot}/tsconfig.lib.json --outDir {projectRoot}/dist --rootDir {projectRoot} --baseUrl {projectRoot} --composite false --noEmitOnError"
       }
     },
     "typecheck": {

@@ -1,3 +1,39 @@
+## 0.1.3 (2026-10-03)
+
+### 🚀 Features
+
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([b2022986](https://github.com/PseudoSky/adhd/commit/b2022986))
+
+### 🩹 Fixes
+
+- **deps:** align stale specifiers with installed versions (unblocks nx affected lint) ([f9e49bec](https://github.com/PseudoSky/adhd/commit/f9e49bec))
+- **nx:** finish the ESLint v9 flat-config migration and unblock the gate ([4ccdb53e](https://github.com/PseudoSky/adhd/commit/4ccdb53e))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.1.1 (2026-09-24)
+
+
+### 🩹 Fixes
+
+- **project-graph:** suppress phantom @nx/js:tsc project-reference edges to workspace-base-vite-paths
+
+- **apigen-cli:** restore 2768 files mass-deleted by 0117eb22 (BUG-APIGEN-052)
+
+
+### 🔥 Performance
+
+- **test:** bound vitest thread pools to curb CPU oversubscription (DEBT-TEST-CPU-OVERSUBSCRIBED-001)
+
+
+### ❤️  Thank You
+
+- parity-harness-self-test
+- pseudosky
+- Sky
+
 ## 0.0.4 (2026-07-24)
 
 This was a version bump only for workspace-base-tools to align it with other projects, there were no code changes.

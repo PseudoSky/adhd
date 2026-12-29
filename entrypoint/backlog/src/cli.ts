@@ -19,12 +19,13 @@
  * lazy `() => BacklogCtx` thunk for exactly this reason — see its own doc
  * comment.
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { Scope } from '@adhd/environment-base-spec';
 import { cliPlugin } from '@adhd/apigen-plugin-cli-output';
 import { batchPlugin } from '@adhd/apigen-plugin-batch';
+import { tracingPlugin } from './tracing.js';
 import type { Descriptor, Operation, Plugin } from '@adhd/apigen-core-client';
 import { project } from '@adhd/apigen-engine-naming';
 import type { BacklogCtx } from './api.js';
@@ -33,25 +34,47 @@ import {
   closeGraphBacklogStoreSafe,
   type GraphBacklogStore,
 } from './store/graph-backlog-store.js';
-import { enableSemanticSearchFromConfig } from './store/semantic-search.js';
 import { installSignalCleanup } from './store/signal-cleanup.js';
 import {
   buildBacklogEnv,
   resolveBacklogDbPath,
   backlogEnvironmentSpec,
+  isLiveProductionStore,
+  nonProductionDbOverrideEscape,
 } from './env.js';
 import {
   buildBacklogApigenPackage,
   requireRun,
-  testSilentLogger,
+  cliLogger,
 } from './server.js';
 import { runInstallSkillCommand } from './install-skill.js';
 import { runInstallCommand } from './install.js';
 import { runServeCommand } from './serve.js';
 import { readBacklogVersionInfo } from './version-info.js';
+import {
+  backlogDistDir,
+  EXPECTED_EXTRACTOR_VERSION,
+  writeBakedIrArtifact,
+} from './ir-artifact.js';
 import { errorEnvelope, exitCodeForEnvelope, isOutcomeEnvelope } from './envelope.js';
+import {
+  detectCliInputEnvelopeViolation,
+  detectCliPositionalViolation,
+  renderCliInputEnvelopeMessage,
+  renderCliPositionalMessage,
+  translateGetPositional,
+} from './cli-input-envelope.js';
 import { buildSearchArgv } from './search-shortcut.js';
 import { suggestClosestCatalogNames } from './query/resolve.js';
+import {
+  inspectStoreVocabulary,
+  RECOGNIZED_NODE_KINDS,
+  StoreVocabularyMismatchError,
+} from './store/vocabulary-guard.js';
+import {
+  assertCatalogInvariants,
+  CatalogInvariantError,
+} from './store/catalog-invariant-guard.js';
 
 /**
  * Derives the internal command-path PREFIX every `client.ts` operation
@@ -97,7 +120,7 @@ export function resolveCommandPrefix(
  * two can never drift apart (that drift is exactly what made the old
  * hand-maintained `MOUNT_COMMAND_NAMESPACES` constant go stale).
  */
-export const USE_PLUGINS: readonly Plugin[] = [batchPlugin];
+export const USE_PLUGINS: readonly Plugin[] = [tracingPlugin, batchPlugin];
 
 /**
  * Derives the set of top-level command segments reserved by every mount
@@ -235,6 +258,37 @@ export interface RunBacklogCliOpts {
    *  caller's `optsIn.namespace`) sets this directly; a programmatic caller
    *  may also pass it without going through argv at all. */
   namespace?: string;
+  /**
+   * (S02 AC14) The explicit TYPED production-write gate. `true` opens a write
+   * against the LIVE production store; absent/false refuses it loudly. A
+   * parsed `--allow-production-write` (recognized anywhere in argv, like
+   * `--namespace`) sets this. NEVER an env toggle (RSD-18 / ADR-0013).
+   */
+  allowProductionWrite?: boolean;
+}
+
+/**
+ * (S02 AC14) Strips the standalone boolean `--allow-production-write` token
+ * from argv (recognized anywhere, like `--help`/`--namespace`) and reports
+ * whether it was present. A value-less switch: `--allow-production-write=true`
+ * is deliberately NOT accepted (no accidental value parsing), so an unknown
+ * `--allow-production-write=…` is left in argv for the apigen parser to reject
+ * loudly rather than silently interpreted.
+ */
+export function stripAllowProductionWriteFlag(argv: readonly string[]): {
+  argv: string[];
+  allowProductionWrite: boolean;
+} {
+  let allowProductionWrite = false;
+  const rest: string[] = [];
+  for (const arg of argv) {
+    if (arg === '--allow-production-write') {
+      allowProductionWrite = true;
+      continue;
+    }
+    rest.push(arg);
+  }
+  return { argv: rest, allowProductionWrite };
 }
 
 /**
@@ -311,17 +365,106 @@ export function stripNamespaceFlag(argv: readonly string[]): {
   };
 }
 
+/**
+ * `ir-artifact` — the HIDDEN, build-time artifact subcommand (design doc
+ * Revision 3). `nx build backlog` invokes it as the second command of the
+ * build target:
+ *
+ *     node dist/index.js ir-artifact --out dist/api.ir.json
+ *
+ * It extracts `dist/api.d.ts` DETERMINISTICALLY (no cache) and writes
+ * `outFile` as the baked IR artifact. Deliberately absent from the `--help`
+ * listing — it is a build step, not a user command — and store-free: it never
+ * opens the graph store and never resolves a path under `~/.adhd`.
+ *
+ * Living here (rather than a standalone build script) is what makes the
+ * artifact BYTE-IDENTICAL to the runtime fallback: it calls the same
+ * `buildBakedOperations` (`./extract-live.js`, dynamically imported so the hot
+ * path never loads it) that mirrors `extractApiOperationsLive`'s extraction
+ * call exactly. A separate script would have to re-derive
+ * `namespace`/`dropFileSegment: true` and could drift.
+ */
+async function runIrArtifactCommand(argv: readonly string[]): Promise<void> {
+  let out: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === '--out' || arg === '-o') {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        out = next;
+        i++;
+      }
+    } else if (arg.startsWith('--out=')) {
+      const value = arg.slice('--out='.length);
+      if (value !== '') out = value;
+    }
+  }
+  if (!out) {
+    const env = errorEnvelope(
+      'invalid_argument',
+      'ir-artifact: --out <path> is required'
+    );
+    console.error(JSON.stringify(env));
+    process.exitCode = exitCodeForEnvelope(env);
+    return;
+  }
+  const apiDts = join(backlogDistDir(), 'api.d.ts');
+  if (!existsSync(apiDts)) {
+    const env = errorEnvelope(
+      'internal',
+      `ir-artifact: ${apiDts} does not exist — run "nx build backlog" first`
+    );
+    console.error(JSON.stringify(env));
+    process.exitCode = exitCodeForEnvelope(env);
+    return;
+  }
+  const outFile = resolve(out);
+  // Dynamic import: keeps this subcommand's own module graph (and the whole
+  // `--help`/serve/verb path) free of extractor-touching code until the build
+  // step actually runs.
+  const { buildBakedOperations } = await import('./extract-live.js');
+  const operations = await buildBakedOperations(apiDts);
+  await writeBakedIrArtifact({
+    apiDts,
+    outFile,
+    extractorVersion: EXPECTED_EXTRACTOR_VERSION,
+    operations,
+  });
+  console.log(
+    JSON.stringify({ ok: true, out: outFile, operations: operations.length })
+  );
+}
+
 export async function runBacklogCli(
   argvIn?: string[],
   optsIn: RunBacklogCliOpts = {}
 ): Promise<void> {
   const {
-    argv: userArgvEarly,
+    argv: namespaceStripped,
     namespace: parsedNamespace,
     missingValue,
     conflicting,
   } = stripNamespaceFlag(argvIn ?? process.argv.slice(2));
+  // S02 AC14: `--allow-production-write` is a typed global switch (never an env
+  // toggle). Strip it before the apigen parser sees argv, exactly like
+  // `--namespace`; a programmatic `optsIn.allowProductionWrite` wins outright.
+  const {
+    argv: userArgvEarly,
+    allowProductionWrite: parsedAllowProductionWrite,
+  } = stripAllowProductionWriteFlag(namespaceStripped);
   const opts: RunBacklogCliOpts = { ...optsIn };
+  const allowProductionWrite =
+    optsIn.allowProductionWrite ?? parsedAllowProductionWrite;
+  // S02 AC14: assign onto `opts` too — the one-shot `getCtx` below reads the
+  // LOCAL `allowProductionWrite`, but `serve` is dispatched with `opts`
+  // (`runServeCommand(userArgvEarly.slice(1), opts)`) and must carry the
+  // opt-in through `RunServeCommandOpts` into `StartOpts`. Without this line
+  // `serve` armed the production-write gate with `allowProductionWrite:false`
+  // unconditionally and refused EVERY write — including `.mcp.json`'s own
+  // configured server, which launches `serve --transport mcp` with no other
+  // way to opt in (the CRITICAL this assignment fixes).
+  opts.allowProductionWrite = allowProductionWrite;
 
   // D1/D3: reject a malformed `--namespace` BEFORE doing anything else with
   // it — never silently fall through to `buildBacklogEnv`'s own default (an
@@ -457,23 +600,46 @@ export async function runBacklogCli(
         '  enabled: false\n'
     );
   }
+  // 8c5a3ba5 (G1): a non-production namespace must never alias another store
+  // through ADHD_BACKLOG_DATABASE_PATH. Checked here, after the sandbox root is
+  // settled and before anything opens or prints a store path, so `sandbox-path`
+  // cannot report an isolated-looking root over a production dbPath.
+  const dbOverrideProbe = buildBacklogEnv({
+    scope: opts.scope,
+    adhdRoot: opts.adhdRoot,
+    namespace,
+  });
+  const escapedDbOverride = nonProductionDbOverrideEscape(dbOverrideProbe);
+  if (escapedDbOverride !== undefined) {
+    const env = errorEnvelope(
+      'invalid_argument',
+      `Invalid argument "ADHD_BACKLOG_DATABASE_PATH": the "${namespace}" namespace ` +
+        `refuses a database path outside its own data directory (${dirname(dbOverrideProbe.files.db)}) ` +
+        `because it would alias another store: ${escapedDbOverride}. ` +
+        'Unset ADHD_BACKLOG_DATABASE_PATH, or point it inside the namespace data directory.'
+    );
+    console.log(JSON.stringify(env));
+    process.exitCode = exitCodeForEnvelope(env);
+    return;
+  }
   // BUG-BACKLOG-SANDBOX-IRCACHE-LEAK-001: `--namespace sandbox`'s promise is
   // "diverts the store away from the (fake) production HOME entirely, and
-  // never creates anything under it" (`cli.spec.ts`) — but `server.ts`'s
-  // `irCacheFile()` calls `resolveIrCacheFile()` with no arguments, so its
-  // module-level lazy singleton (`getExtractInvoke`, built on first
-  // extraction) always resolves the REAL, HOME-anchored default
-  // (`~/.adhd/backlog/production/cache/apigen/ir-cache/backlog-client.ir.json`)
-  // regardless of `opts.adhdRoot`. `server.ts`'s own doc comment on that
-  // singleton documents exactly this escape hatch — "Built LAZILY on first
-  // use so callers/tests can point `APIGEN_IR_CACHE_FILE`… at test values
-  // before the first extraction" — so this redirects it into the same
-  // sandbox tmpdir rather than inventing a second isolation mechanism.
-  // Guarded on `adhdRoot` (not the namespace name) so an explicit
-  // `runBacklogCli(argv, {adhdRoot})` caller (tests) gets the same
+  // never creates anything under it" (`cli.spec.ts`) — including the
+  // extract-stage IR cache. The cache file is resolved by
+  // `extract-live.ts`'s `irCacheFile({ adhdRoot, instanceId })` (moved there
+  // from `server.ts` by the bake-at-build work), which now forwards BOTH to
+  // `resolveIrCacheFile`, so a sandbox run that threads `adhdRoot` would
+  // already resolve its cache under the sandbox root. This standalone env pin
+  // is kept as the stronger, EARLIER guarantee: `getExtractInvoke`'s memoized
+  // singleton is configured from whichever `opts` the FIRST extraction in this
+  // process passes (that function's own doc names this constraint), so pinning
+  // `APIGEN_IR_CACHE_FILE` here — before any extraction can run — guarantees
+  // the isolated path even for a caller that reaches extraction without
+  // threading `adhdRoot`. Guarded on `adhdRoot` (not the namespace name) so an
+  // explicit `runBacklogCli(argv, {adhdRoot})` caller (tests) gets the same
   // isolation `--namespace sandbox` gets on the CLI. Never overrides an
-  // already-set `APIGEN_IR_CACHE_FILE` — an explicit caller override (e.g.
-  // an integration test pointing at its own throwaway file) always wins.
+  // already-set `APIGEN_IR_CACHE_FILE` — an explicit caller override (e.g. an
+  // integration test pointing at its own throwaway file) always wins.
   if (
     opts.adhdRoot !== undefined &&
     process.env['APIGEN_IR_CACHE_FILE'] === undefined
@@ -515,6 +681,95 @@ export async function runBacklogCli(
     );
     return;
   }
+  // `ir-artifact` (design doc Revision 3) — the HIDDEN build-time subcommand.
+  // Intercepted here, BEFORE the apigen package/command table is ever built
+  // (mirroring `sandbox-path` above), so a bare `node dist/index.js ir-artifact
+  // --out …` never extracts the mounted surface for its own sake and never
+  // opens the store. Store-free by construction: it touches only the build
+  // output under `dist/`, never anything under `~/.adhd`.
+  if (userArgvEarly[0] === 'ir-artifact') {
+    await runIrArtifactCommand(userArgvEarly.slice(1));
+    return;
+  }
+  // `store-check` (BUG-BACKLOG-005) — the explicit, operator-facing diagnostic for
+  // a store whose node vocabulary this build does not recognize, AND the NAMED
+  // check for a store whose status/priority catalog violates a read-critical
+  // invariant. It opens the store (read-only), reports the expected vocabulary
+  // against the kinds actually present, and runs `assertCatalogInvariants` —
+  // exiting non-zero on either a vocabulary mismatch or a catalog violation.
+  // Without the vocabulary half a full store whose items sit under another
+  // build's vocabulary reads as `{ok:true, total:0}`, leaving an operator
+  // guessing why a healthy store looks empty. Without the catalog half a
+  // drifted catalog (an unflagged reserved terminal status, or a same-kind
+  // case-fragment duplicate) is invisible until it mis-classifies a read. The
+  // catalog violation's message is the guard's OWN — it names every offending
+  // row (uid + name; fold + both spellings) and the exact repair — printed
+  // VERBATIM here so an operator can act without opening source. This is the
+  // deliberate counterpart to the removed read-path abort: the drift is
+  // reported loudly and named, while ordinary reads keep serving the store.
+  if (userArgvEarly[0] === 'store-check') {
+    const env = buildBacklogEnv({
+      scope: opts.scope,
+      adhdRoot: opts.adhdRoot,
+      cwd: opts.cwd,
+      namespace: opts.namespace,
+    });
+    env.ensureDirs();
+    const dbPath = resolveBacklogDbPath(env);
+    let store: GraphBacklogStore | undefined;
+    try {
+      store = await openGraphBacklogStore(dbPath, env.config.db.busyTimeoutMs);
+      // Named catalog check, BEFORE reporting ok — a violation must exit
+      // non-zero rather than print a misleading success.
+      await assertCatalogInvariants(store.adapter);
+      const { total, observed } = await inspectStoreVocabulary(store.adapter);
+      console.log(
+        JSON.stringify({
+          ok: true,
+          dbPath,
+          total,
+          kinds: observed,
+          expectedKinds: [...RECOGNIZED_NODE_KINDS],
+        })
+      );
+      return;
+    } catch (err) {
+      if (err instanceof StoreVocabularyMismatchError) {
+        console.error(
+          JSON.stringify({
+            ok: false,
+            dbPath,
+            error: { code: 'store_vocabulary_mismatch', message: err.message },
+            observed: err.observed,
+            expectedKinds: err.recognized,
+          })
+        );
+        process.exitCode = 1;
+        return;
+      }
+      if (err instanceof CatalogInvariantError) {
+        // The guard's message verbatim: it names every offending row and the
+        // repair, so printing it unmodified is the whole point.
+        console.error(err.message);
+        console.error(
+          JSON.stringify({
+            ok: false,
+            dbPath,
+            error: {
+              code: 'catalog_invariant_violation',
+              message: err.message,
+            },
+            violations: err.violations,
+          })
+        );
+        process.exitCode = 1;
+        return;
+      }
+      throw err;
+    } finally {
+      if (store) await closeGraphBacklogStoreSafe(store);
+    }
+  }
   // BUG-BACKLOG-001: `install-skill`/`install`/`serve` are intercepted below,
   // BEFORE the apigen package/command table is built, so `cliPlugin.run()`'s
   // own `--help`/`-h` rendering (and the identical no-args listing) can never
@@ -538,6 +793,9 @@ export async function runBacklogCli(
     );
     console.log(
       '  sandbox-path             Report the resolved store path (store-free) — see --namespace below'
+    );
+    console.log(
+      '  store-check              Report the store vocabulary this build expects vs. the kinds present, and assert the status/priority catalog invariants; non-zero on a mismatch or a catalog violation'
     );
     console.log('');
     console.log(
@@ -630,6 +888,21 @@ export async function runBacklogCli(
     searchArgv = outcome.argv;
   }
 
+  // `get <uid>` (4d24f105 AC10.2) is the same kind of argv translation:
+  // `get <uid>` -> `get --input '{"uid":"<uid>"}'`. A malformed positional
+  // form is rejected here with the exact working invocation.
+  if (searchArgv === undefined) {
+    const getOutcome = translateGetPositional(userArgvEarly);
+    if (getOutcome.kind === 'error') {
+      console.error(
+        JSON.stringify({ code: 'invalid_argument', message: getOutcome.message })
+      );
+      process.exitCode = 2;
+      return;
+    }
+    if (getOutcome.kind === 'argv') searchArgv = getOutcome.argv;
+  }
+
   // Opened lazily, at most once, only if `getCtx()` is actually invoked (a
   // dispatched command reaching a real function) — never for `--help`,
   // no-args, an unknown command, or a bad-flag rejection, all of which `run()`
@@ -647,16 +920,31 @@ export async function runBacklogCli(
       // BUG-002: open through `resolveBacklogDbPath` so ADHD_BACKLOG_DATABASE_PATH
       // (→ config.db.path) actually redirects the store; `env.files.db` is only
       // the fallback.
+      const dbPath = resolveBacklogDbPath(env);
       const store = await openGraphBacklogStore(
-        resolveBacklogDbPath(env),
+        dbPath,
         env.config.db.busyTimeoutMs
       );
-      // RAG-SPEC.md §1.6 — opt-in semantic search. A no-op (and silent) unless
-      // `embedding.enabled`; never throws, so a missing/broken embedding stack
-      // can never stop the CLI from running. See
-      // `enableSemanticSearchFromConfig`'s contract.
-      await enableSemanticSearchFromConfig(store, env.config.embedding);
-      opened = { store, ctx: { store, env } };
+      // S02 AC14: attach the production-write gate ONLY when this invocation
+      // actually resolves the live production store; an isolated run
+      // (`--namespace sandbox`/`test`, an explicit root/db override, a non-global
+      // scope) is left ungated.
+      const productionWrite = isLiveProductionStore({
+        namespace: opts.namespace,
+        scope: opts.scope,
+        adhdRoot: opts.adhdRoot,
+        dbPathOverride: env.config.db.path,
+      })
+        ? { isProductionStore: true, allowProductionWrite }
+        : undefined;
+      opened = {
+        store,
+        ctx: {
+          store,
+          env,
+          ...(productionWrite !== undefined ? { productionWrite } : {}),
+        },
+      };
     }
     return opened.ctx;
   };
@@ -697,6 +985,48 @@ export async function runBacklogCli(
       pkg.id
     );
 
+    const prefixedArgv = prefixCommand(userArgv, prefix, reservedNamespaces);
+
+    // The MCP envelope shape (`{input:{…}}` / `{data:{input:{…}}}`) is a
+    // natural mistake on a CLI whose `--input` actually takes the BARE params
+    // object, and it previously surfaced only as the shared validate-Layer's
+    // AJV union dump — which names a path this CLI does not have and never
+    // says what to type instead. Reject it here, before dispatch, with the
+    // verb's own concrete example. This is a loud rejection, not a second
+    // accepted shape: the envelope is never unwrapped into the CLI contract.
+    const inputEnvelope = detectCliInputEnvelopeViolation(
+      prefixedArgv,
+      operations,
+      pkg.schemas
+    );
+    if (inputEnvelope) {
+      const env = errorEnvelope(
+        'invalid_argument',
+        renderCliInputEnvelopeMessage(inputEnvelope)
+      );
+      console.error(JSON.stringify(env));
+      process.exitCode = exitCodeForEnvelope(env);
+      return;
+    }
+
+    // Any other positional after a verb used to die as the bare `Unexpected
+    // positional argument` with no remedy (4d24f105 AC10.2); name the working
+    // `--input` form instead.
+    const positional = detectCliPositionalViolation(
+      prefixedArgv,
+      operations,
+      pkg.schemas
+    );
+    if (positional) {
+      const env = errorEnvelope(
+        'invalid_argument',
+        renderCliPositionalMessage(positional)
+      );
+      console.error(JSON.stringify(env));
+      process.exitCode = exitCodeForEnvelope(env);
+      return;
+    }
+
     await requireRun(cliPlugin)({
       packages: [pkg],
       operations,
@@ -709,7 +1039,7 @@ export async function runBacklogCli(
       // CLI, since `@adhd/apigen-plugin-cli-output`'s `run()` only mounts
       // plugins it's explicitly handed via `readUsePlugins(input.options)`.
       options: {
-        argv: prefixCommand(userArgv, prefix, reservedNamespaces),
+        argv: prefixedArgv,
         usePlugins: [...USE_PLUGINS],
         // The issue verbs (api.ts's `IOutcomeEnvelope` shape) REPORT failure in the envelope
         // rather than throwing, so without this hook every `{ok:false}` still
@@ -720,7 +1050,7 @@ export async function runBacklogCli(
           isOutcomeEnvelope(result) ? exitCodeForEnvelope(result) : undefined,
       },
       signal: opts.signal ?? new AbortController().signal,
-      logger: testSilentLogger(),
+      logger: cliLogger(),
     });
 
     // BUG-BACKLOG-BATCH-DISCOVERABILITY-001: a per-verb `--help` (e.g.
@@ -741,7 +1071,7 @@ export async function runBacklogCli(
       console.log(
         'See also: `adhd-backlog batch action` — run this SAME operation over ' +
           'many items in one call instead of N one-at-a-time invocations ' +
-          '(skill/SKILL.md §5).'
+          '(skill/REFERENCE.md §8).'
       );
     }
     // BUG-BACKLOG-QUERY-SIMILAR-ANCHOR-UNDOCUMENTED-001: `query`'s per-verb
@@ -761,7 +1091,7 @@ export async function runBacklogCli(
           'throws invalid_argument.\n' +
           '  - view:"projects" | "components" | "locations" list the project/' +
           'component/location registry (optionally scoped by filter.project/' +
-          'filter.component) — see skill/SKILL.md §3a for worked examples.'
+          'filter.component) — see skill/REFERENCE.md §3a for worked examples.'
       );
     }
   } finally {

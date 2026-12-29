@@ -51,10 +51,22 @@
 // `extractorVersion` bump that busts every stale entry, so this cache can
 // never become a reason to defer it.
 //
-// `versionHint` (ExtractCall) is deliberately NOT trusted in the key: a
+// `versionHint` (ExtractCall) is deliberately NOT trusted AS the key: a
 // caller-supplied identity tag could be wrong or malicious, and a shared
-// cache must never key on an unverified hint. The layer always hashes the
-// real file contents itself (on the slow-gate path).
+// cache must never key on an unverified hint alone. It is folded in as extra
+// material only (a different hint is at worst a spurious MISS); the layer
+// always hashes the real file contents itself (on the slow-gate path).
+//
+// WHAT THE KEY COVERS — the whole `ExtractCall` (`callIdentity`: host,
+// namespace, versionHint, every `extractorOptions` entry except the run-scoped
+// `session`) plus the bytes of the source and of every dependency file. The
+// dependency set is whatever the extractor REPORTED reading
+// (`ExtractResult.sourceFiles`, `@adhd/apigen-core-client`'s `extract()`, which
+// includes the resolved tsconfig `extends` chain); an extractor that reports
+// nothing gets a source-only key and a source-only staleness record. The layer
+// never derives a dependency list itself. An option that changes the extracted
+// IR must therefore travel in the call (see `ExtractCall.extractorOptions`),
+// not hide in the terminal step.
 
 import { createHash } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
@@ -63,7 +75,7 @@ import type {
   ExtractMiddleware,
   Operation,
 } from '@adhd/apigen-core-client';
-import { collectLocalImportPaths } from '@adhd/apigen-core-client';
+import { sourceFilesOf, withSourceFiles } from '@adhd/apigen-core-client';
 import { createSingleFileBackend } from './backends/single-file-backend';
 
 /**
@@ -80,9 +92,16 @@ export interface CachedExtractStaleness {
   contentKey: string;
   /** Absolute path + mtimeMs of the source file at write time. */
   source: { path: string; mtimeMs: number };
-  /** Absolute path + mtimeMs of every transitive local import at write time
-   *  (the same `collectLocalImportPaths` walk `computeCacheKey` already uses). */
+  /** Absolute path + mtimeMs of every other file the result depends on at write
+   *  time: the files the extractor REPORTED reading (`ExtractResult.sourceFiles`;
+   *  empty for an extractor that reports none); plus the tsconfig the call
+   *  names, if any. */
   deps: Array<{ path: string; mtimeMs: number }>;
+  /** Hash of the call's extraction-affecting inputs ({@link callIdentity}).
+   *  Compared on the fast gate, which otherwise only stats files. Absent on an
+   *  entry written before the key covered call options — such an entry is
+   *  never trusted (the slow gate's key differs, so it re-extracts). */
+  callKey?: string;
 }
 
 /** One cached extraction result, exactly as `runExtractor` would produce it. */
@@ -92,8 +111,19 @@ export interface CachedExtractEntry {
   operations: Operation[];
   /** Which extractor build produced this (e.g. apigen-core-client's version). */
   extractorVersion: string;
-  /** ISO timestamp — provenance/audit only, never part of the key. */
-  createdAt: string;
+  /*
+   * NOTE — deliberately NO wall-clock timestamp field. An earlier revision
+   * carried a required `createdAt: new Date().toISOString()`, stamped by all
+   * three writers. Nothing ever READ it, but it made every emitted artifact
+   * differ byte-for-byte across two builds of identical source — which broke
+   * content-hash change detection for any package whose published `dist/`
+   * contains one (the artifact hashed unstable forever, so `version` could
+   * never take its no-bump fast path and re-bumped + republished on every
+   * release). Removing the field from the shared shape forces every writer to
+   * stop stamping it. If a provenance instant is ever genuinely wanted, derive
+   * it from the commit (SOURCE_DATE_EPOCH / git commit date), never the wall
+   * clock — identical source must yield identical bytes.
+   */
   /**
    * RUNTIME CACHE mode only — absent for an ARTIFACT-mode entry (a build
    * artifact is never staleness-checked at read time) and absent for an
@@ -103,6 +133,37 @@ export interface CachedExtractEntry {
    * what makes "switch modes without a migration" true.
    */
   staleness?: CachedExtractStaleness;
+  /**
+   * BAKE-AT-BUILD provenance — present only on an artifact emitted by
+   * `entrypoint/backlog`'s build (`dist/api.ir.json`; design doc Revision 3).
+   * Records the source `.d.ts` this artifact was extracted from (`path`), its
+   * sha256 (`sha256`), and its byte length (`bytes`) at bake time, so the
+   * consumer can refuse to serve a baked artifact whose source has since
+   * drifted (never-serve-stale). `path` is the DIST-RELATIVE POSIX path of
+   * that entry file within the artifact's own `dist/` (always `api.d.ts`) —
+   * stable across machines, never an absolute build-machine path (an absolute
+   * path would make the artifact non-reproducible, and is useless to a
+   * consumer on whose machine it does not exist). It is provenance/audit only:
+   * the reader re-hashes the CURRENT source it is about to describe and
+   * compares that hash, never the recorded path. Additive and optional:
+   * an artifact that predates this field simply has no provenance and is
+   * treated as unvalidatable (a miss) by the bake reader.
+   *
+   * `deps` is the FULL extracted surface, not just the entry file: a map from
+   * `dist`-relative POSIX `.d.ts` path to sha256, covering every sibling
+   * declaration extraction resolves a type through. `api.d.ts` alone is
+   * insufficient — a drifted imported `.d.ts` (e.g. `dist/write/*.d.ts`)
+   * changes the extracted operations while `api.d.ts` stays byte-identical.
+   * Optional at the type level (older writers omit it) but the bake reader
+   * treats its absence as unvalidatable (a miss), mirroring how it treats a
+   * missing `artifactSource` itself.
+   */
+  artifactSource?: {
+    path: string;
+    sha256: string;
+    bytes: number;
+    deps?: Record<string, string>;
+  };
 }
 
 /**
@@ -115,7 +176,27 @@ export interface CachedExtractEntry {
 export interface IrCacheBackend {
   /** Fetch a cached entry by key, or `undefined` on miss. MUST NOT throw on miss. */
   get(key: string): Promise<CachedExtractEntry | undefined>;
-  /** Store an entry. Backends may fire-and-forget; the layer never blocks on put. */
+  /**
+   * Store an entry. The layer AWAITS this on the MISS path, so it MUST resolve
+   * only once the entry is published and its bytes have been fsync(2)'d — not
+   * merely once a buffered write was issued (temp file + fsync + rename
+   * complete). A backend whose `put` resolves early defeats the guarantee the
+   * bake-at-build work depends on (design doc Revision 3); the single-file
+   * backend achieves it via `atomicWriteJson`'s fsync-before-rename.
+   *
+   * SCOPE — this is a crash-of-PROCESS / crash-of-OS guarantee, NOT a
+   * power-loss one. `FileHandle.sync()` is `fsync(2)` (Node exposes no
+   * `fdatasync`), which pushes the file's content+metadata into the kernel's
+   * buffers; on some platforms (e.g. macOS/APFS) `fsync(2)` does not force the
+   * drive's own write cache to media — that needs `F_FULLFSYNC`, which Node
+   * does not expose. So a successful write is proven against the process being
+   * SIGKILLed or the OS crashing, but not against a sudden power cut. That is
+   * exactly the failure the awaited-write fix closes
+   * (`ir-cache.durability.e2e.ts`).
+   *
+   * A `put` rejection is still non-fatal to the extraction: the layer swallows
+   * it and serves the freshly-computed operations.
+   */
   put(key: string, entry: CachedExtractEntry): Promise<void>;
 }
 
@@ -160,11 +241,96 @@ async function statMtimeMs(path: string): Promise<number | undefined> {
 }
 
 /**
+ * Canonical (key-sorted) JSON-able form of an options value. `undefined`,
+ * functions and symbols are dropped; a non-plain object (a `Map`, a class
+ * instance) contributes only its constructor name — it has no stable content
+ * to key on, and silently serializing its identity-dependent guts would make
+ * every call a MISS.
+ */
+function canonicalize(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => canonicalize(v) ?? null);
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null) {
+    return { __nonPlain: (value as object).constructor?.name ?? 'object' };
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(value).sort()) {
+    const c = canonicalize((value as Record<string, unknown>)[k]);
+    if (c !== undefined) out[k] = c;
+  }
+  return out;
+}
+
+/**
+ * Hash of every input of `call` that can change the extracted operations other
+ * than the source files' bytes: `host`, `namespace`, the caller-supplied
+ * `versionHint`, and the whole `extractorOptions` bag (`dropFileSegment`,
+ * `tsconfig` path, …). `extractorOptions.session` is excluded: it is a
+ * run-scoped handle that never affects the result, and its internals change on
+ * every run. The tsconfig file's CONTENT is tracked separately, as a dependency.
+ *
+ * `versionHint` is folded in as ADDITIONAL key material only — the layer still
+ * hashes the real file contents itself, so an untrusted hint can only cause a
+ * spurious MISS, never a wrong HIT.
+ */
+export function callIdentity(call: ExtractCall): string {
+  const { session: _session, ...options } = call.extractorOptions ?? {};
+  void _session;
+  return sha256(
+    JSON.stringify(
+      canonicalize({
+        host: call.host,
+        namespace: call.namespace ?? '',
+        versionHint: call.versionHint ?? '',
+        extractorOptions: options,
+      })
+    )
+  );
+}
+
+/** The tsconfig path the call names, if any. */
+function tsconfigOf(call: ExtractCall): string | undefined {
+  const t = call.extractorOptions?.['tsconfig'];
+  return typeof t === 'string' ? t : undefined;
+}
+
+/**
+ * Every file besides `call.source` that the result for `call` depends on:
+ * `reported` (the extractor's own `sourceFiles`, or nothing when it
+ * reported none: the layer never walks imports itself) plus the tsconfig the
+ * call names. Sorted and de-duplicated.
+ */
+function dependencyPaths(call: ExtractCall, reported: readonly string[]): string[] {
+  const all = new Set(reported);
+  const tsconfig = tsconfigOf(call);
+  if (tsconfig !== undefined) all.add(tsconfig);
+  all.delete(call.source);
+  return [...all].sort();
+}
+
+/** sha256 of a file, or a fixed marker when it no longer exists (a deleted dependency changes the key). */
+async function sha256FileOrMissing(filePath: string): Promise<string> {
+  try {
+    return await sha256File(filePath);
+  } catch {
+    return 'missing';
+  }
+}
+
+/**
  * Compute the content/version-addressed cache key for one `ExtractCall`.
- * Deterministic for identical input; changes if the source file OR any of its
- * transitive local imports changes, if the extractor version changes, or if
- * the entry format version changes. `collectLocalImportPaths` returns a
- * sorted path list, so the key is stable across calls and machines.
+ * Deterministic for identical input; changes if the source file OR any
+ * dependency file changes, if the extractor version changes, if the entry
+ * format version changes, or if any extraction-affecting input of the call
+ * changes ({@link callIdentity}).
+ *
+ * `depPaths` is the dependency set to hash: the files the extractor reported
+ * reading, or the recorded set on the slow gate. When omitted the key covers
+ * `call.source` (and the named tsconfig) only. The result is sorted, so the key
+ * is stable across calls and machines.
  *
  * This is the SLOW-GATE fallback (RUNTIME CACHE mode) and the sole key
  * formula ARTIFACT mode's cross-mode-compatible reader falls back to when no
@@ -173,36 +339,36 @@ async function statMtimeMs(path: string): Promise<number | undefined> {
  */
 export async function computeCacheKey(
   call: ExtractCall,
-  extractorVersion: string
+  extractorVersion: string,
+  depPaths: readonly string[] = []
 ): Promise<string> {
   const sourceHash = await sha256File(call.source);
   const h = createHash('sha256');
   h.update(`formatVersion:${CURRENT_FORMAT_VERSION}\n`);
   h.update(`extractorVersion:${extractorVersion}\n`);
-  h.update(`host:${call.host}\n`);
-  h.update(`namespace:${call.namespace ?? ''}\n`);
+  h.update(`call:${callIdentity(call)}\n`);
   h.update(`source:${sourceHash}\n`);
-  for (const depPath of collectLocalImportPaths(call.source)) {
-    if (depPath === call.source) continue; // the entry file is already hashed
-    h.update(`dep:${depPath}:${await sha256File(depPath)}\n`);
+  for (const depPath of dependencyPaths(call, depPaths)) {
+    h.update(`dep:${depPath}:${await sha256FileOrMissing(depPath)}\n`);
   }
   return h.digest('hex');
 }
 
 /**
  * Build a fresh `staleness` snapshot for `call`, given its already-computed
- * `contentKey` — a cheap `stat()` per source/dep path, no hashing. Used both
- * when writing a fresh entry (MISS) and when refreshing an existing entry's
- * mtimes after a slow-gate HIT (so the NEXT read takes the fast gate).
+ * `contentKey` and the `depPaths` it was computed over — a cheap `stat()` per
+ * source/dep path, no hashing. Used both when writing a fresh entry (MISS) and
+ * when refreshing an existing entry's mtimes after a slow-gate HIT (so the NEXT
+ * read takes the fast gate).
  */
 async function buildStalenessSnapshot(
   call: ExtractCall,
-  contentKey: string
+  contentKey: string,
+  depPaths: readonly string[]
 ): Promise<CachedExtractStaleness> {
   const sourceMtimeMs = (await statMtimeMs(call.source)) ?? 0;
   const deps: Array<{ path: string; mtimeMs: number }> = [];
-  for (const depPath of collectLocalImportPaths(call.source)) {
-    if (depPath === call.source) continue;
+  for (const depPath of dependencyPaths(call, depPaths)) {
     const mtimeMs = await statMtimeMs(depPath);
     if (mtimeMs !== undefined) deps.push({ path: depPath, mtimeMs });
   }
@@ -210,12 +376,13 @@ async function buildStalenessSnapshot(
     contentKey,
     source: { path: call.source, mtimeMs: sourceMtimeMs },
     deps,
+    callKey: callIdentity(call),
   };
 }
 
 /**
  * FAST GATE (design doc R2.3 step 3): `stat()` the recorded source path and
- * every recorded dep path directly — no `collectLocalImportPaths` call, no
+ * every recorded dep path directly — no dependency derivation, no
  * hashing, just `fs.stat` on a short, already-known list of paths. Returns
  * `true` only if `call.source` still matches the recorded source path AND
  * every current `mtimeMs` matches the recorded one.
@@ -225,6 +392,7 @@ async function fastGateHits(
   staleness: CachedExtractStaleness
 ): Promise<boolean> {
   if (staleness.source.path !== call.source) return false;
+  if (staleness.callKey !== callIdentity(call)) return false;
   const currentSourceMtime = await statMtimeMs(staleness.source.path);
   if (currentSourceMtime === undefined || currentSourceMtime !== staleness.source.mtimeMs) {
     return false;
@@ -253,9 +421,16 @@ async function fastGateHits(
  *   compare; match → HIT (+ fire-and-forget mtime-refresh write so the next
  *   read is fast again); mismatch → MISS.
  * - MISS → `next()` runs the real extractor; the result is written through
- *   ATOMICALLY (temp file + `rename()`) and fire-and-forget (a slow/failing
- *   backend must never add latency to a MISS or fail the run — a write
- *   failure is swallowed, never fatal).
+ *   ATOMICALLY and DURABLY (temp file + fsync + `rename()`; process/OS-crash
+ *   scope — see `put`'s contract above), and the layer
+ *   AWAITS that write before resolving (design doc Revision 3). A failing
+ *   backend is still non-fatal — the failure is swallowed and the freshly
+ *   computed operations are returned — but a SUCCESSFUL write is guaranteed
+ *   complete and its bytes fsync'd by the time the caller sees the result, so a
+ *   process killed immediately afterwards cannot lose it
+ *   (`ir-cache.durability.e2e.ts`).
+ *   The slow-gate mtime-refresh write below stays fire-and-forget: it is a
+ *   pure optimization of a HIT, not a correctness path.
  *
  * Wire it as the only middleware of an extract invoker:
  *
@@ -277,20 +452,34 @@ export function createIrCacheLayer(
   const backend = createSingleFileBackend(opts.cache);
   const extractorVersion = opts.extractorVersion;
 
-  async function writeThrough(
-    call: ExtractCall,
-    operations: Operation[],
-    precomputedContentKey?: string
-  ): Promise<void> {
-    const contentKey = precomputedContentKey ?? (await computeCacheKey(call, extractorVersion));
-    const staleness = await buildStalenessSnapshot(call, contentKey);
+  /**
+   * The dependency set of a fresh `result`: the files its extractor REPORTED
+   * reading (`ExtractResult.sourceFiles`); an extractor that reports none
+   * (a bare `Operation[]`) yields an empty set, so the key and staleness
+   * record cover the source file alone.
+   */
+  function reportedFiles(result: readonly Operation[]): readonly string[] {
+    return sourceFilesOf(result) ?? [];
+  }
+
+  async function writeThrough(call: ExtractCall, operations: Operation[]): Promise<void> {
+    const depPaths = reportedFiles(operations);
+    const contentKey = await computeCacheKey(call, extractorVersion, depPaths);
+    const staleness = await buildStalenessSnapshot(call, contentKey, depPaths);
     await backend.put(opts.cache, {
       formatVersion: CURRENT_FORMAT_VERSION,
       operations,
       extractorVersion,
-      createdAt: new Date().toISOString(),
       staleness,
     });
+  }
+
+  /** A cached result, re-labelled with the files it depends on so outer layers see what the extractor reported. */
+  function served(call: ExtractCall, entry: CachedExtractEntry): Operation[] {
+    return withSourceFiles(entry.operations, [
+      call.source,
+      ...(entry.staleness?.deps.map((d) => d.path) ?? []),
+    ]);
   }
 
   return async (call, next) => {
@@ -310,46 +499,58 @@ export function createIrCacheLayer(
     // "switch modes without a migration" true — no manual step, just one
     // real extraction to bootstrap the fast path).
     if (
-      !entry ||
-      entry.formatVersion !== CURRENT_FORMAT_VERSION ||
+      entry?.formatVersion !== CURRENT_FORMAT_VERSION ||
       entry.extractorVersion !== extractorVersion ||
       !entry.staleness
     ) {
       const result = await next();
-      void writeThrough(call, result).catch(() => {
+      try {
+        // AWAITED (design doc Revision 3): the entry is published and its
+        // bytes fsync(2)'d by the time this resolves, so a caller that exits
+        // (or is killed) right after seeing the result cannot lose the write
+        // (process/OS-crash durability — see `put`'s contract above).
+        await writeThrough(call, result);
+      } catch {
         // Cache write failures are non-fatal — a failed put must never fail
         // the extraction (or the CLI run that drove it).
-      });
+      }
       return result;
     }
 
     // Step 3 — FAST GATE: stat() only, no hashing.
     if (await fastGateHits(call, entry.staleness)) {
-      return entry.operations;
+      return served(call, entry);
     }
 
     // Step 4 — SLOW GATE: a real staleness snapshot exists but at least one
     // mtime disagrees with it — only a genuine content-hash compare can
     // resolve whether this is a real change or a harmless touch (e.g. a
     // fresh git checkout / CI restore that didn't preserve mtimes).
-    const contentKey = await computeCacheKey(call, extractorVersion);
+    // The dependency set to re-hash is the RECORDED one: any change to a file
+    // the previous extraction read changes the key, and an import edge added
+    // by an edit must pass through an already-recorded file (or the entry).
+    const recordedDeps = entry.staleness.deps.map((d) => d.path);
+    const contentKey = await computeCacheKey(call, extractorVersion, recordedDeps);
     if (contentKey === entry.staleness.contentKey) {
       // HIT — content genuinely unchanged despite the mtime touch. Refresh
       // the staleness snapshot fire-and-forget so the NEXT read is fast.
-      void buildStalenessSnapshot(call, contentKey)
+      void buildStalenessSnapshot(call, contentKey, recordedDeps)
         .then((staleness) => backend.put(opts.cache, { ...entry, staleness }))
         .catch(() => {
           // Refresh-write failures are non-fatal — the slow gate will
           // simply be paid again next time, never a correctness issue.
         });
-      return entry.operations;
+      return served(call, entry);
     }
 
     // MISS — genuine content change.
     const result = await next();
-    void writeThrough(call, result, contentKey).catch(() => {
+    try {
+      // AWAITED and durable — see the format-mismatch branch above.
+      await writeThrough(call, result);
+    } catch {
       // See the format-mismatch branch above — never fatal.
-    });
+    }
     return result;
   };
 }

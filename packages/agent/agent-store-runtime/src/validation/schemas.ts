@@ -34,7 +34,10 @@ export const agentDefinitionStoredSchema = z
       .object({
         type: z.enum(['anthropic', 'openai', 'claudecli']),
       })
-      .passthrough(),
+      .passthrough()
+      // Optional: an agent may hold no provider (D-G(2)); the binding then comes
+      // from the session / task / host-default tiers of the selection chain.
+      .optional(),
     systemPrompt: z.string().optional(),
     mcpServers: z.record(z.string(), z.unknown()).default({}),
     permissions: z
@@ -83,12 +86,22 @@ export const taskSchema = z.object({
   onUpstreamFailure: z.enum(['fail', 'skip']).optional().nullable(),
   inputs: z.record(z.string(), z.string()).optional().nullable(),
   resumeToken: z.string().uuid().optional().nullable(),
+  cwd: z.string().optional().nullable(),
 });
 
 export type { Task, TaskStatus, TaskEventType } from '@adhd/agent-base-types';
 
 export type TaskListInput = {
   session_id?: string;
+  /** Plural, OR-matched form of `session_id` (df109078) — track several sessions at once. */
+  session_ids?: string[];
+  /** Only tasks whose session belongs to this agent (df109078). Ephemeral tasks
+   *  carry no session and are therefore excluded by this filter. */
+  agent_name?: string;
   status?: z.infer<typeof taskSchema>['status'];
   is_ephemeral?: boolean;
+  /** Pagination (f2b004eb). `limit`/`offset` are applied after a deterministic
+   *  ordering so pages are stable across calls. */
+  limit?: number;
+  offset?: number;
 };

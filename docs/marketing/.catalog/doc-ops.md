@@ -245,3 +245,48 @@ Dispatching doc-cartographer (fresh run for metrics delta), doc-consumer (canoni
 2. Template conformance (every doc matches its skeleton; every README claim resolves to shipped receipt or "pending release" marker; high-cardinality README test)
 3. Link integrity (all relative links in updated/new sections resolve to real files via pathname resolution, not reasoning)
 4. Fresh-agent consumer test (docs sufficient for real user tasks without reading source)
+
+---
+
+## REVISE `PUBLISHING.md` — 2026-09-29T03:09:23Z
+
+reason: `PUBLISHING.md`'s "Big-release pre-flight" section asserted the `e2e` target is in **no** target's `dependsOn` and instructed "Do not add it to `test.dependsOn`" — both false for `entrypoint/backlog` since 2026-09-26 (backlog `98142eab`, instance 2), which wires `e2e` into `test.dependsOn`. Following the stale instruction would remove a real publish gate. Verified against the resolved graph (`npx nx show project backlog --json`): `test => ["lint","^build","build","assets","vocabulary-gate","typecheck-spec","e2e"]`; `e2e => ["build"]`; `publish => ["test","^test","version","^publish","dist-manifest","verify-dist-load","publish-hygiene"]`; `nx-release-publish => ["build","test","verify-dist-load","dist-manifest","publish-hygiene"]`. Also corrected the `publish` dependsOn list (omitted `^publish`) and dropped an unverifiable `37`-suite count (config says 33 and 37; actual `.e2e.ts` files = 42).
+
+removed_or_moved (verbatim):
+
+```
+`nx affected -t test` (and the pre-commit/pre-push hooks that wrap it) is the **fast gate**: it runs each package's default `test` target only, and the default target deliberately excludes the resource-consuming suites — real subprocess spawns, bound-port HTTP/MCP servers, the real fastembed embedding model, and CPU/memory hogs. Those live in a separately-named `e2e` lane per package (e.g. `entrypoint/backlog`'s `src/**/*.e2e.ts`, collected by its `e2e` target and its `vitest.e2e.config.ts`).
+
+**Before a big release, run the resource lanes explicitly:**
+
+npx nx run-many -t e2e            # every package that declares an e2e target
+npx nx run backlog:e2e            # one package — the per-project form
+
+This is deliberate, not an oversight: the `e2e` target is in **no** target's `dependsOn` and is absent from `nx.json` `targetDefaults`, and it has **no automatic CI runner** — it never runs under `nx affected -t test` or the fast hooks. It is run as this explicit checklist step instead. Do **not** add it to `test.dependsOn` and do **not** add a global `targetDefaults.e2e` (the latter is keyed by target name only, so it cannot be scoped to one project).
+```
+
+- `publish` dependsOn: `[test, ^test, version, dist-manifest, verify-dist-load, publish-hygiene]` → `[test, ^test, version, ^publish, dist-manifest, verify-dist-load, publish-hygiene]`
+
+Checked & found correct: `e2e` is absent from `nx.json` `targetDefaults`; the four GATE 2 smoke packages (`agent-mcp`, `apigen-cli`, `backlog`, `decompile-cli`) all exist, all declare `bin`, all carry `dist-manifest`/`verify-dist-load`/`publish-hygiene`; the other 12 packages declaring an `e2e` target do not wire it into `test.dependsOn`.
+
+---
+
+## CREATE `docs/playbooks/real-mcp-testing.md` — 2026-10-06T00:25:54Z
+
+reason: user-request (dispatch-2026-10-04-9c4e): "make a playbook so other agents could repeat the real testing + test that agents that get the agent dispatching tools can successfully use them (there should already be a playbook or testing script for this somewhere)." No `docs/playbooks/` directory and no pre-existing real-MCP-testing playbook existed (verified: `ls docs/playbooks` ENOENT; `rg -l playbook docs` had no testing runbook). The existing "script somewhere" is `entrypoint/dispatch-cli/src/test/integration/run-live-guarded.ts` (guarded live runner, landed 676f94d2) + `live-guard-core.ts` + the five-AC suite. The playbook is the procedure around that runner, not a duplicate of it: it cites (does not restate) `docs/TEST-STRATEGY.md`, the runner, the guard primitives, the five-AC suite, the package `README.md`/`AGENTS.md` gate record, `agent-mcp-registry.ts`, and `agent_verify_mcp`. Every command is grounded in a real file (runner header 69-75 + README §"Guarded live runner" 261-273; `dist-manifest` target at `entrypoint/agent-mcp/project.json`; `tsx` root devDependency; `claude auth status` at `run-live-guarded.ts:245`). The one captured output quoted (the non-gated skip notice) is a real run executed during authoring; the PASS-table and `[guard]` lines are presented as fixed formats from `printTable`/`RunMonitor.tick`, with run-dependent numbers shown as placeholders rather than invented. Section list: Prerequisites; The guardrails and why; The exact command; The delegation test; Proving the guards themselves; Failure playbook; Repeatability. All 9 relative links resolve (executed a pathname resolver: 0 dead).
+
+removed_or_moved (verbatim, if any):
+
+```
+(none — new file)
+```
+
+## EDIT `docs/TEST-STRATEGY.md` — 2026-10-06T00:25:54Z
+
+reason: add the one-line pointer from the "Environments — live e2e" section to the new playbook (explicitly requested). Purely additive: an insertion after the "fail loudly" paragraph, before "## Automation architecture". No text removed or moved.
+
+removed_or_moved (verbatim, if any):
+
+```
+(none — additive insertion; prior paragraph unchanged)
+```

@@ -1,9 +1,10 @@
 /**
  * immediate-retry.ts — bounded, jittered exponential-backoff retry wrapper
  * around `adapter.transaction(fn, { mode: 'immediate' })` (DEBT-BACKLOG-
- * CONCURRENCY-BUSY-RETRY-001). `mutate-metadata.ts` and
- * `graph-backlog-store.ts`'s schema apply are the write paths that reach the
- * `immediate` mode directly, and both funnel through this wrapper.
+ * CONCURRENCY-BUSY-RETRY-001). The write layer's `executeWriteTransaction`
+ * (`write/tx.ts`) and `graph-backlog-store.ts`'s schema apply are the write
+ * paths that reach the `immediate` mode directly, and both funnel through
+ * this wrapper.
  *
  * It retries ONLY busy-shaped errors, and it does not classify them itself:
  * `@adhd/sox-store-adapter`'s `isBusyError`/`isConcurrentConflict` duck-type
@@ -12,6 +13,13 @@
  * classification behind that seam is the point: every driver-specific error
  * shape lives on the adapter's side of it, and nothing here needs to know
  * which substrate raised the error.
+ *
+ * This wrapper retries a THROWN busy/locked error; it neither sets nor
+ * introspects a `busy_timeout` PRAGMA. The busy-timeout budget is a separate,
+ * adapter-owned concern applied at connect time (`graph-backlog-store.ts`
+ * applies the caller's value via `adapter.pragmaSet('busy_timeout', N)` after
+ * the factory's init; a substrate may apply its own equivalent). Nothing here
+ * reads a PRAGMA or classifies an error by one.
  *
  * Any other thrown error (including `NotFoundError`, `ClaimContentionError`)
  * propagates immediately, unretried — and the semantic `'held'`

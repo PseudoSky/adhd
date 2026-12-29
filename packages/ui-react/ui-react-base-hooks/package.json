@@ -1,6 +1,6 @@
 {
   "name": "@adhd/ui-react-base-hooks",
-  "version": "2.3.2",
+  "version": "2.3.5",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "private": false,
@@ -14,7 +14,7 @@
     }
   },
   "dependencies": {
-    "react": "18.2.0",
+    "react": "19.3.0",
     "xlsx": "^0.18.5"
   },
   "files": [

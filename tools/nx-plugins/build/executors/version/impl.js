@@ -34,7 +34,7 @@
  * only the mechanism moved from "fetch + per-file diff every run" to
  * "cache-hash compare, backfill only on a miss".
  *
- * dependsOn ["build", "assets", "^version"]: needs the built + doc-complete
+ * dependsOn ["build", "assets", <runtime-dep version tasks>]: needs the built + doc-complete
  * dist to hash (`build`+`assets`), and needs every internal @adhd/*
  * dependency to have ALREADY settled its own version first (`^version` —
  * topological). Runs per-project (each writes only its own package.json —
@@ -60,7 +60,7 @@
  * running the FULL `@nx/dependency-checks` ESLint rule (missing/obsolete/
  * external-version-mismatch, not just internal-range drift) a SECOND time
  * for the same project, every single `version` run. That was provably
- * redundant: `version`'s own `dependsOn:["build","assets","^version"]`
+ * redundant: `version`'s own `dependsOn:["build","assets",<runtime-dep version tasks>]`
  * (tools/nx-plugins/build/plugin.js) means `build` — whose own
  * `dependsOn:["^build","lint"]`, whose own `dependsOn:["sync-deps"]`
  * (nx.json targetDefaults) — has ALREADY run the real `sync-deps` for this
@@ -91,18 +91,36 @@
  * "never commits" contract as the version bump itself. A dry run previews
  * via `--dry-run` (never writes); a changelog-generation failure fails the
  * whole task, same as a `sync-deps` reconciliation failure does below.
+ *
+ * FORBIDDEN-VOCABULARY SCRUB (immediately after a REAL changelog write): the
+ * changelog is a GENERATED projection of commit subjects, and a commit that
+ * removes a package's forbidden term must NAME it — landing the term in the
+ * shipped changelog, which that package's own vocabulary gate scans. A package
+ * opts into a fix at the generator by declaring `changelogVocabulary` in its
+ * `project.json` (a module exporting `scrubChangelog`); `@adhd/backlog` points
+ * it at `tools/vocabulary-policy.mjs`, the single source its gates share. No
+ * declaration -> no scrub (packages whose changelogs legitimately name such
+ * terms are untouched). See `scrubGeneratedChangelog` for the full rationale
+ * and the loud-failure contract.
  */
 const { spawnSync } = require('node:child_process');
 const { existsSync, readFileSync, writeFileSync, rmSync } = require('node:fs');
 const { join, relative } = require('node:path');
+const { pathToFileURL } = require('node:url');
 // semver is a transitive dep of nx, resolved from the workspace root
 // node_modules (confirmed: `require.resolve('semver')` from this exact file
 // location resolves cleanly — no vendoring/inline-compare fallback needed).
 const semver = require('semver');
 const { bumpVersion, normalizedHash } = require('./compare-published');
 const { writeDistManifest } = require('../manifest/generate-manifest');
-const { readState, updatePublishedState } = require('../../lib/published-state');
-const { reconcilePackage, describeNetworkCalls } = require('../reconcile/reconcile-core');
+const {
+  readState,
+  updatePublishedState,
+} = require('../../lib/published-state');
+const {
+  reconcilePackage,
+  describeNetworkCalls,
+} = require('../reconcile/reconcile-core');
 const { withMetrics } = require('../../../lib/metrics');
 
 /**
@@ -142,10 +160,119 @@ const NX_BIN = require.resolve('nx/bin/nx.js');
 function lastChangelogCommit(context, changelogRelPath, rec) {
   const cmd = ['git', 'log', '-1', '--format=%H', '--', changelogRelPath];
   const res = rec
-    ? rec.time(cmd.join(' '), () => sh('git', cmd.slice(1), { cwd: context.root }))
+    ? rec.time(cmd.join(' '), () =>
+        sh('git', cmd.slice(1), { cwd: context.root })
+      )
     : sh('git', cmd.slice(1), { cwd: context.root });
   const sha = (res.stdout || '').trim();
   return res.status === 0 && sha ? sha : null;
+}
+
+/**
+ * Neutralise a package's own forbidden vocabulary in its GENERATED
+ * `{projectRoot}/CHANGELOG.md`, after `nx release changelog` has written it.
+ *
+ * WHY (the defect this closes): the changelog is a GENERATED projection of git
+ * commit subjects. A commit whose *purpose* is to remove a forbidden term must
+ * NAME that term to describe itself — so the term lands, verbatim, in the
+ * shipped changelog. The package's own vocabulary gate (e.g. `@adhd/backlog`'s
+ * `vocabulary-gate`) then scans that changelog and fails on the fix's own
+ * commit message; the failure recurs for every such commit, and no hand-reword
+ * is durable because the next `nx release changelog` regenerates the section
+ * from history. Fixing it here — the one durable seam — keeps the SHIPPED
+ * changelog clean while the gate keeps scanning it in full. It is deliberately
+ * NOT a changelog exemption: a shipped changelog IS user-facing prose, and the
+ * gate's purpose is to keep forbidden vocabulary out of it.
+ *
+ * SCOPE — a package opts in by declaring `changelogVocabulary` in its
+ * `project.json`, a path (relative to the project root) to a module exporting
+ * `scrubChangelog(text) -> text`. Nothing is declared for packages whose
+ * changelogs legitimately name such terms as external dependencies (e.g.
+ * `better-sqlite3` in `@adhd/agent-mcp` / `@adhd/apigen-cli`), so their
+ * historical record is untouched. `@adhd/backlog` declares
+ * `tools/vocabulary-policy.mjs`, which is also the single source its two
+ * vocabulary gates import — one policy, never able to drift.
+ *
+ * FAILURE IS LOUD, never a silent skip: a declared-but-unloadable policy, a
+ * missing changelog, or a scrub that cannot produce a clean string fails the
+ * whole task (same contract as a changelog-generation failure), so a dirty
+ * changelog is never written past this step.
+ *
+ * @param {import('@nx/devkit').ExecutorContext} context
+ * @param {string} projectRoot
+ * @returns {Promise<boolean>} success
+ */
+async function scrubGeneratedChangelog(context, projectRoot) {
+  const projectJsonPath = join(context.root, projectRoot, 'project.json');
+  if (!existsSync(projectJsonPath)) return true; // no project.json -> no declared policy
+  let projectJson;
+  try {
+    projectJson = JSON.parse(readFileSync(projectJsonPath, 'utf8'));
+  } catch (err) {
+    console.error(
+      `version: could not parse ${relative(
+        context.root,
+        projectJsonPath
+      )} to read a changelog vocabulary policy: ${err.message}`
+    );
+    return false;
+  }
+  const policyRel = projectJson.changelogVocabulary;
+  if (!policyRel) return true; // package declares no policy -> nothing to scrub
+  const policyAbs = join(context.root, projectRoot, policyRel);
+
+  let scrubChangelog;
+  try {
+    if (!existsSync(policyAbs))
+      throw new Error(`no such file: ${relative(context.root, policyAbs)}`);
+    // The policy is a package-local ESM module; load it by absolute file URL.
+    const mod = await import(pathToFileURL(policyAbs).href);
+    if (typeof mod.scrubChangelog !== 'function')
+      throw new Error('module does not export scrubChangelog()');
+    scrubChangelog = mod.scrubChangelog;
+  } catch (err) {
+    console.error(
+      `version: changelog vocabulary policy for ${
+        context.projectName
+      } could not be loaded (${relative(context.root, policyAbs)}): ${
+        err.message
+      }`
+    );
+    return false;
+  }
+
+  const changelogPath = join(context.root, projectRoot, 'CHANGELOG.md');
+  if (!existsSync(changelogPath)) {
+    console.error(
+      `version: ${
+        context.projectName
+      } declares a changelog vocabulary policy but ${relative(
+        context.root,
+        changelogPath
+      )} does not exist to scrub.`
+    );
+    return false;
+  }
+  const before = readFileSync(changelogPath, 'utf8');
+  let after;
+  try {
+    after = scrubChangelog(before);
+  } catch (err) {
+    console.error(
+      `version: changelog vocabulary scrub FAILED for ${context.projectName}: ${err.message}`
+    );
+    return false;
+  }
+  if (after !== before) {
+    writeFileSync(changelogPath, after);
+    console.error(
+      `version: neutralised forbidden vocabulary in ${relative(
+        context.root,
+        changelogPath
+      )} (the generated changelog must satisfy the package's own vocabulary gate)`
+    );
+  }
+  return true;
 }
 
 /**
@@ -163,29 +290,47 @@ function lastChangelogCommit(context, changelogRelPath, rec) {
  *                         just-decided version — matches the header nx renders)
  * @param {boolean} dryRun
  * @param {import('../../../lib/metrics').MetricsRecorder} [rec]
- * @returns {boolean} success
+ * @returns {Promise<boolean>} success
  */
-function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
-  const changelogRelPath = join(projectRoot, 'CHANGELOG.md').split('\\').join('/');
+async function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
+  const changelogRelPath = join(projectRoot, 'CHANGELOG.md')
+    .split('\\')
+    .join('/');
   const fromSha = lastChangelogCommit(context, changelogRelPath, rec);
   const args = [
-    'release', 'changelog', version,
-    '--projects', context.projectName,
-    '--to', 'HEAD',
-    '--git-commit', 'false',
-    '--git-tag', 'false',
+    'release',
+    'changelog',
+    version,
+    '--projects',
+    context.projectName,
+    '--to',
+    'HEAD',
+    '--git-commit',
+    'false',
+    '--git-tag',
+    'false',
   ];
   if (fromSha) args.push('--from', fromSha);
   else args.push('--first-release');
   if (dryRun) args.push('--dry-run');
   const res = rec
-    ? rec.time(`node ${NX_BIN} ${args.join(' ')}`, () => sh(process.execPath, [NX_BIN, ...args], { cwd: context.root }))
+    ? rec.time(`node ${NX_BIN} ${args.join(' ')}`, () =>
+        sh(process.execPath, [NX_BIN, ...args], { cwd: context.root })
+      )
     : sh(process.execPath, [NX_BIN, ...args], { cwd: context.root });
   if (res.status !== 0) {
-    console.error(`version: changelog generation FAILED for ${context.projectName}:\n${res.stderr || res.stdout}`);
+    console.error(
+      `version: changelog generation FAILED for ${context.projectName}:\n${
+        res.stderr || res.stdout
+      }`
+    );
     return false;
   }
-  console.error(`version: ${dryRun ? '[dry-run] would update' : 'updated'} ${changelogRelPath}`);
+  console.error(
+    `version: ${
+      dryRun ? '[dry-run] would update' : 'updated'
+    } ${changelogRelPath}`
+  );
   // On a dry run, `nx release changelog --dry-run`'s own diff preview is the
   // only visibility into what would actually be written — without echoing it,
   // a dry run reports NOTHING about content, unlike the version bump's own
@@ -193,7 +338,32 @@ function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
   if (dryRun && res.stdout && res.stdout.trim()) {
     console.error(res.stdout.trim());
   }
+  // A dry run writes nothing, so there is nothing to scrub — the preview stays
+  // a faithful echo of what `nx release changelog` would produce.
+  if (!dryRun && !(await scrubGeneratedChangelog(context, projectRoot)))
+    return false;
   return true;
+}
+
+/**
+ * npm package name -> Nx project configuration, from each workspace project's own
+ * `package.json#name`. Memoized per Nx context object.
+ * @param {object} context Nx executor context
+ * @returns {Map<string, object>}
+ */
+const _nameIndexCache = new WeakMap();
+function packageNameToProject(context) {
+  let index = _nameIndexCache.get(context);
+  if (index) return index;
+  index = new Map();
+  for (const proj of Object.values(context.projectsConfigurations.projects)) {
+    try {
+      const name = JSON.parse(readFileSync(join(context.root, proj.root, 'package.json'), 'utf8')).name;
+      if (name && !index.has(name)) index.set(name, proj);
+    } catch { /* project without a readable package.json is not an npm package */ }
+  }
+  _nameIndexCache.set(context, index);
+  return index;
 }
 
 /**
@@ -212,7 +382,8 @@ function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
  *
  * The filesystem, unlike the in-memory graph snapshot, is always current by
  * the time this runs (that's exactly what `^version` guarantees). This
- * function re-reconciles every declared internal `@adhd/*` range directly
+ * function re-reconciles every declared internal `@adhd/*` RUNTIME range
+ * (dependencies / peerDependencies / optionalDependencies) directly
  * against each dependency's ON-DISK `package.json`, bypassing the cached
  * graph entirely. Per DEBT-BUILD-VERSION-SYNCDEPS-REDUNDANT-001 (b), this is
  * now the ONLY internal-range reconciliation `version` performs — the
@@ -231,20 +402,25 @@ function writeChangelogEntry(context, projectRoot, version, dryRun, rec) {
  * @returns {{success: boolean}}
  */
 function reconcileInternalRangesFromDisk(context, dryRun) {
-  const projectRoot = context.projectsConfigurations.projects[context.projectName].root;
+  const projectRoot =
+    context.projectsConfigurations.projects[context.projectName].root;
   const pkgPath = join(context.root, projectRoot, 'package.json');
   let raw;
   try {
     raw = readFileSync(pkgPath, 'utf8');
   } catch (err) {
-    console.error(`version: [internal-range] could not read ${pkgPath}: ${err.message}`);
+    console.error(
+      `version: [internal-range] could not read ${pkgPath}: ${err.message}`
+    );
     return { success: false };
   }
   let pkg;
   try {
     pkg = JSON.parse(raw);
   } catch (err) {
-    console.error(`version: [internal-range] could not parse ${pkgPath}: ${err.message}`);
+    console.error(
+      `version: [internal-range] could not parse ${pkgPath}: ${err.message}`
+    );
     return { success: false };
   }
 
@@ -260,15 +436,27 @@ function reconcileInternalRangesFromDisk(context, dryRun) {
   // map is now keyed `"<field>::<depName>"`, and the replace is applied only
   // within THIS field's own `{ ... }` block of the raw text — never spilling
   // into a sibling field that happens to share a dependency name.
-  const depFields = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+  // `devDependencies` is deliberately NOT reconciled (dbdcb2cb). The `version` task's
+  // topological ordering (plugin.js `onDeps("version")`) waits only for RUNTIME dependencies'
+  // `version` tasks, so a devDependency's on-disk version is not yet settled when this runs:
+  // reading it would pin a stale range, and rewriting it churns the working tree for a field no
+  // consumer installs (generate-manifest strips it from the published manifest) and no gate
+  // checks (`sync-deps-check` passes with a stale dev range — measured). Dev-edge ranges are
+  // repaired by the explicit `nx run <project>:sync-deps` / `nx affected -t sync-deps` pass.
+  const depFields = [
+    'dependencies',
+    'peerDependencies',
+    'optionalDependencies',
+  ];
   const desiredRanges = new Map(); // "<field>::<depName>" -> desired range string
   for (const field of depFields) {
     const deps = pkg[field];
     if (!deps) continue;
     for (const [depName, currentRange] of Object.entries(deps)) {
       if (!depName.startsWith('@adhd/')) continue;
-      const depProjectName = depName.slice('@adhd/'.length);
-      const depProject = context.projectsConfigurations.projects[depProjectName];
+      // npm name -> Nx project via each project's package.json `name` (NOT by stripping
+      // the scope: `@adhd/environment` is the project `environment-core-node`).
+      const depProject = packageNameToProject(context).get(depName);
       if (!depProject) continue; // not a workspace project — leave whatever's there alone
       const depPkgPath = join(context.root, depProject.root, 'package.json');
       let depVersion;
@@ -308,14 +496,19 @@ function reconcileInternalRangesFromDisk(context, dryRun) {
         if (already === desiredRange) return match;
         changed = true;
         console.error(
-          `version: [internal-range] ${dryRun ? 'would fix' : 'fixing'} ${context.projectName}'s "${field}.${depName}" ` +
-          `${already} -> ${desiredRange} (direct on-disk read, bypassing cached project graph)`
+          `version: [internal-range] ${dryRun ? 'would fix' : 'fixing'} ${
+            context.projectName
+          }'s "${field}.${depName}" ` +
+            `${already} -> ${desiredRange} (direct on-disk read, bypassing cached project graph)`
         );
         return `${pre}${desiredRange}${post}`;
       });
     }
     if (updatedBlock !== blockContent) {
-      next = next.slice(0, blockStart) + updatedBlock + next.slice(blockStart + blockContent.length);
+      next =
+        next.slice(0, blockStart) +
+        updatedBlock +
+        next.slice(blockStart + blockContent.length);
     }
   }
 
@@ -325,7 +518,9 @@ function reconcileInternalRangesFromDisk(context, dryRun) {
   try {
     writeFileSync(pkgPath, next);
   } catch (err) {
-    console.error(`version: [internal-range] FAILED to write ${pkgPath}: ${err.message}`);
+    console.error(
+      `version: [internal-range] FAILED to write ${pkgPath}: ${err.message}`
+    );
     return { success: false };
   }
   return { success: true };
@@ -359,7 +554,9 @@ function reconcileInternalRangesFromDisk(context, dryRun) {
  */
 async function reconcileOwnInternalRanges(context, dryRun) {
   if (dryRun) {
-    console.error('version: [dry-run] checking internal @adhd/* range drift (on-disk, not applying)…');
+    console.error(
+      'version: [dry-run] checking internal @adhd/* range drift (on-disk, not applying)…'
+    );
   }
   const disk = reconcileInternalRangesFromDisk(context, dryRun);
   return { success: disk.success };
@@ -387,10 +584,16 @@ function sh(cmd, args, opts = {}) {
  * @returns {Promise<{entry: {version:string,normalizedHash:string,publishedIntegrity:string}|null, error?: string}>}
  */
 async function backfillOnMiss(context, name, version, distDir, rec) {
-  const workDir = join(context.root, 'tmp', 'nx-build-version-backfill', context.projectName);
+  const workDir = join(
+    context.root,
+    'tmp',
+    'nx-build-version-backfill',
+    context.projectName
+  );
   try {
-    const result = rec.time('reconcilePackage (npm view/pack, offline pack, maybe tar)', () =>
-      reconcilePackage({ name, version, distDir, workDir })
+    const result = rec.time(
+      'reconcilePackage (npm view/pack, offline pack, maybe tar)',
+      () => reconcilePackage({ name, version, distDir, workDir })
     );
     for (const label of describeNetworkCalls(result)) rec.network(label);
     if (result.status === 'pending') return { entry: null };
@@ -410,7 +613,9 @@ async function backfillOnMiss(context, name, version, distDir, rec) {
 }
 
 async function run(options, context) {
-  return withMetrics('version', context, (rec) => runVersion(options, context, rec));
+  return withMetrics('version', context, (rec) =>
+    runVersion(options, context, rec)
+  );
 }
 
 async function runVersion(options, context, rec) {
@@ -430,14 +635,21 @@ async function runVersion(options, context, rec) {
   // invocation (nx's task workers inherit the parent process's env), so a
   // wrapping `ADHD_NX_VERSION_DRY_RUN=1` covers dependency tasks the CLI
   // flag alone cannot reach. `pnpm release:dry` sets it; see PUBLISHING.md.
-  const dryRun = !!options.dryRun || process.env.ADHD_NX_VERSION_DRY_RUN === '1';
-  const projectRoot = context.projectsConfigurations.projects[context.projectName].root;
+  const dryRun =
+    !!options.dryRun || process.env.ADHD_NX_VERSION_DRY_RUN === '1';
+  const projectRoot =
+    context.projectsConfigurations.projects[context.projectName].root;
   const pkgRoot = join(context.root, projectRoot);
   const distDir = join(pkgRoot, 'dist');
   const srcPkgPath = join(pkgRoot, 'package.json');
 
   if (!existsSync(distDir)) {
-    console.error(`version: no built dist at ${relative(context.root, distDir)} — this target dependsOn build.`);
+    console.error(
+      `version: no built dist at ${relative(
+        context.root,
+        distDir
+      )} — this target dependsOn build.`
+    );
     return { success: false };
   }
 
@@ -457,7 +669,12 @@ async function runVersion(options, context, rec) {
 
   const raw = readFileSync(srcPkgPath, 'utf8');
   const { name, version } = JSON.parse(raw);
-  if (!name || !version) { console.error(`version: ${relative(context.root, srcPkgPath)} missing name/version.`); return { success: false }; }
+  if (!name || !version) {
+    console.error(
+      `version: ${relative(context.root, srcPkgPath)} missing name/version.`
+    );
+    return { success: false };
+  }
 
   // ZERO-NETWORK read: the committed published-state cache.
   let cached = readState(context.root)[name];
@@ -469,10 +686,14 @@ async function runVersion(options, context, rec) {
     // same logic `nx run <project>:reconcile` uses), then decide from the
     // now-populated entry. This is the ONLY network this task ever performs,
     // and it costs exactly one package, never the whole graph.
-    console.error(`version: ${name} not in published-state.json — backfilling from npm (single-package, cache miss)…`);
+    console.error(
+      `version: ${name} not in published-state.json — backfilling from npm (single-package, cache miss)…`
+    );
     const backfill = await backfillOnMiss(context, name, version, distDir, rec);
     if (backfill.error) {
-      console.error(`version: backfill FAILED for ${name}: ${backfill.error} — leaving version as-is (verify manually).`);
+      console.error(
+        `version: backfill FAILED for ${name}: ${backfill.error} — leaving version as-is (verify manually).`
+      );
       const sync = await reconcileOwnInternalRanges(context, dryRun);
       return { success: sync.success };
     }
@@ -480,7 +701,9 @@ async function runVersion(options, context, rec) {
   }
 
   if (!cached) {
-    console.error(`version: ${name}@${version} not yet on npm — release pending, no bump.`);
+    console.error(
+      `version: ${name}@${version} not yet on npm — release pending, no bump.`
+    );
     const sync = await reconcileOwnInternalRanges(context, dryRun);
     return { success: sync.success };
   }
@@ -506,12 +729,12 @@ async function runVersion(options, context, rec) {
     if (semver.lt(version, cached.version)) {
       console.error(
         `version: ERROR — ${name}'s source version (${version}) is BEHIND the published-state cache's ` +
-        `recorded version (${cached.version}). This looks like a version REGRESSION (a revert, a stale ` +
-        `branch, or a bad merge) rather than a pending release. Refusing to proceed: continuing would let ` +
-        `'publish' attempt to (re-)publish the OLD version and, on npm's "already published" rejection, ` +
-        `write-through-cache the CURRENT (regressed) dist's hash under the OLD version number — permanently ` +
-        `poisoning published-state.json and silently stalling the real release. Fix the source version (it ` +
-        `must be >= ${cached.version}) before re-running.`
+          `recorded version (${cached.version}). This looks like a version REGRESSION (a revert, a stale ` +
+          `branch, or a bad merge) rather than a pending release. Refusing to proceed: continuing would let ` +
+          `'publish' attempt to (re-)publish the OLD version and, on npm's "already published" rejection, ` +
+          `write-through-cache the CURRENT (regressed) dist's hash under the OLD version number — permanently ` +
+          `poisoning published-state.json and silently stalling the real release. Fix the source version (it ` +
+          `must be >= ${cached.version}) before re-running.`
       );
       return { success: false };
     }
@@ -534,25 +757,57 @@ async function runVersion(options, context, rec) {
   const localHash = normalizedHash(distDir);
   rec.phase('normalizedHash');
   if (cached.normalizedHash === localHash) {
-    console.error(`version: ${name}@${version} unchanged vs published (cache hit, zero network) — no bump.`);
+    console.error(
+      `version: ${name}@${version} unchanged vs published (cache hit, zero network) — no bump.`
+    );
     const sync = await reconcileOwnInternalRanges(context, dryRun);
     return { success: sync.success };
   }
 
   const next = bumpVersion(version, level);
-  console.error(`version: ${name} changed since ${version} -> bumping to ${next} (${level}) [cache hit, zero network]`);
+  console.error(
+    `version: ${name} changed since ${version} -> bumping to ${next} (${level}) [cache hit, zero network]`
+  );
   if (dryRun) {
-    console.error(`version: [dry-run] would write ${next} to ${relative(context.root, srcPkgPath)}`);
-    writeChangelogEntry(context, projectRoot, next, true, rec);
+    console.error(
+      `version: [dry-run] would write ${next} to ${relative(
+        context.root,
+        srcPkgPath
+      )}`
+    );
+    await writeChangelogEntry(context, projectRoot, next, true, rec);
     const sync = await reconcileOwnInternalRanges(context, dryRun);
     return { success: sync.success };
   }
 
   // Targeted replace of the version field only — preserve file formatting.
   const replaced = raw.replace(/("version"\s*:\s*")[^"]+(")/, `$1${next}$2`);
-  if (replaced === raw) { console.error(`version: FAILED to rewrite version field in ${srcPkgPath}.`); return { success: false }; }
+  if (replaced === raw) {
+    console.error(`version: FAILED to rewrite version field in ${srcPkgPath}.`);
+    return { success: false };
+  }
+  // ATOMIC bump + changelog (PUB-AC4): the version write and the changelog
+  // entry are one logical step. If the changelog step fails after package.json
+  // was already bumped, the next run would see `source > published` ("release
+  // pending, no bump") and NEVER regenerate the missing entry — a half-applied
+  // release. So on failure restore package.json (and the changelog, if it
+  // existed) to their pre-run bytes, making the failed run a no-op.
+  const changelogPath = join(pkgRoot, 'CHANGELOG.md');
+  const changelogBefore = existsSync(changelogPath)
+    ? readFileSync(changelogPath, 'utf8')
+    : null;
   writeFileSync(srcPkgPath, replaced);
-  if (!writeChangelogEntry(context, projectRoot, next, false, rec)) return { success: false };
+  if (!(await writeChangelogEntry(context, projectRoot, next, false, rec))) {
+    writeFileSync(srcPkgPath, raw);
+    // A changelog that did not exist before is left as nx wrote it (a
+    // first-release file can only be removed by an fs removal this task does
+    // not perform); one that did exist is restored byte-for-byte.
+    if (changelogBefore !== null) writeFileSync(changelogPath, changelogBefore);
+    console.error(
+      `version: rolled back the ${version} -> ${next} bump of ${name} (changelog step failed) — the tree is as it was before this run; fix the error above and re-run.`
+    );
+    return { success: false };
+  }
   // Own bump is applied; now reconcile dependency ranges against the
   // (topologically) already-settled versions of internal deps. Order is
   // safe either way — the fix only touches dependency-range fields, never
@@ -565,4 +820,10 @@ module.exports = run;
 module.exports.default = run;
 // Test-only introspection seam (mirrors compare-published.js exporting its
 // pure helpers). Not used by Nx (which only calls the default export).
-module.exports.__internals = { reconcileOwnInternalRanges, reconcileInternalRangesFromDisk, lastChangelogCommit, writeChangelogEntry };
+module.exports.__internals = {
+  reconcileOwnInternalRanges,
+  reconcileInternalRangesFromDisk,
+  lastChangelogCommit,
+  writeChangelogEntry,
+  scrubGeneratedChangelog,
+};

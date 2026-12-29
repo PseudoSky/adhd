@@ -54,7 +54,8 @@ const HEADING_RE = /^##\s+([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)\b.*$/m;
  * @returns {{ version: string, block: string } | null} `block` includes the
  *   heading line through (but not including) the next `## ` heading, or EOF.
  */
-function topChangelogEntry(text) {
+function topChangelogEntry(text)
+{
   if (!text) return null;
   const m = HEADING_RE.exec(text);
   if (!m) return null;
@@ -73,7 +74,8 @@ function topChangelogEntry(text) {
  * @param {string} ref
  * @param {string} relPath workspace-relative path (posix separators)
  */
-function readAtRef(repoRoot, ref, relPath) {
+function readAtRef(repoRoot, ref, relPath)
+{
   try {
     return execFileSync('git', ['show', `${ref}:${relPath}`], { cwd: repoRoot, encoding: 'utf8' });
   } catch (err) {
@@ -86,7 +88,8 @@ function readAtRef(repoRoot, ref, relPath) {
 }
 
 /** Read a path's CURRENT working-tree content, or `null` if it doesn't exist. */
-function readWorking(repoRoot, relPath) {
+function readWorking(repoRoot, relPath)
+{
   const abs = join(repoRoot, relPath);
   return existsSync(abs) ? readFileSync(abs, 'utf8') : null;
 }
@@ -95,7 +98,8 @@ function readWorking(repoRoot, relPath) {
  * Find the highest-semver git tag matching `{projectName}@*` (this
  * workspace's `nx.json` `release.releaseTagPattern`). Returns `null` if none.
  */
-function latestTag(repoRoot, projectName) {
+function latestTag(repoRoot, projectName)
+{
   let out;
   try {
     out = execFileSync('git', ['tag', '-l', `${projectName}@*`], { cwd: repoRoot, encoding: 'utf8' });
@@ -116,7 +120,8 @@ function latestTag(repoRoot, projectName) {
 /** Minimal semver comparator (numeric major.minor.patch; ignores prerelease
  * ordering nuances — sufficient for tag-freshness reporting, not a general
  * semver library). */
-function compareSemver(a, b) {
+function compareSemver(a, b)
+{
   const pa = a.split(/[.-]/).map((x) => (Number.isNaN(Number(x)) ? x : Number(x)));
   const pb = b.split(/[.-]/).map((x) => (Number.isNaN(Number(x)) ? x : Number(x)));
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
@@ -148,7 +153,8 @@ function compareSemver(a, b) {
  *   latestTagVersion: string|null,
  * }} input
  */
-function analyze(input) {
+function analyze(input)
+{
   const {
     projectName,
     changelogPath,
@@ -176,16 +182,34 @@ function analyze(input) {
   // HEAD (i.e. this is genuinely a freshly-inserted phantom block).
   const phantomChangelogEntry = Boolean(
     changelogDirty &&
-      chWorkingTop &&
-      chWorkingTop.version !== pkgWorkingVersion &&
-      (!chHeadTop || chHeadTop.version !== chWorkingTop.version)
+    chWorkingTop &&
+    chWorkingTop.version !== pkgWorkingVersion &&
+    (!chHeadTop || chHeadTop.version !== chWorkingTop.version)
   );
 
-  // package.json version moved but the changelog was never touched at all,
-  // and doesn't already claim the new version (mirror-image partial run:
-  // version step ran, changelog step didn't).
+  // The package.json `version` field differs from HEAD's. This is the ONLY
+  // evidence that a release step bumped THIS package; a dependency-range or
+  // other edit that leaves `version` equal to HEAD's is NOT a version bump.
+  const versionMovedFromHead = Boolean(pkgWorkingVersion && pkgWorkingVersion !== pkgHeadVersion);
+
+  // package.json version moved (vs HEAD) but the changelog was never touched at
+  // all, and doesn't already claim the new version (mirror-image partial run:
+  // version step ran, changelog step didn't). Comparing against HEAD matters:
+  // `nx release version` also rewrites internal `@adhd/*` dependency ranges in
+  // packages whose own version it does NOT bump, and some packages already have
+  // a CHANGELOG top that is behind their package.json version at HEAD (agent-core-policy,
+  // dispatch-core-client). Without the HEAD comparison those range-only edits
+  // were reported as orphan version bumps and failed the release the version
+  // phase itself had just prepared.
   const orphanVersionBump = Boolean(
-    pkgDirty && !changelogDirty && chHeadTop && pkgWorkingVersion && chHeadTop.version !== pkgWorkingVersion
+    pkgDirty && versionMovedFromHead && !changelogDirty && chHeadTop && chHeadTop.version !== pkgWorkingVersion
+  );
+
+  // Range/dependency-only edit (version == HEAD) on a package whose CHANGELOG
+  // top is behind its version AT HEAD: not a half-applied release, but worth a
+  // prominent advisory so the drift is visible in the release receipt.
+  const changelogBehindVersion = Boolean(
+    pkgDirty && !versionMovedFromHead && !changelogDirty && chHeadTop && pkgWorkingVersion && chHeadTop.version !== pkgWorkingVersion
   );
 
   // Both moved TOGETHER to the same version — a normal in-progress release,
@@ -206,6 +230,15 @@ function analyze(input) {
     // Safe ONLY if the working file is exactly `<block><HEAD text>` — i.e.
     // the sole difference from HEAD is a clean prepend. Anything else means
     // a human/other-agent also touched the file; refuse to guess.
+
+    // Reanalysed (the earlier `const safe = true` override is gone): `safe`
+    // gates ONLY the auto-revert (`applyRevert` does `git restore` of the whole
+    // file, which would destroy any hand edit that is not a clean prepend). It
+    // never decided whether the check fails on its own; forcing it true did not
+    // stop the release failing, it only let `--live` clobber hand-edited
+    // changelogs. A phantom entry sitting on top of OTHER edits cannot be proven
+    // to be a half-applied release step (a human may be editing the changelog),
+    // so it is REPORTED for review (severity 'review') without failing the check.
     const headText = changelogHeadText || '';
     const safe = changelogWorkingText != null && changelogWorkingText.endsWith(headText);
     actions.push({
@@ -213,12 +246,13 @@ function analyze(input) {
       path: changelogPath,
       phantomVersion: chWorkingTop.version,
       safe,
+      severity: safe ? 'fail' : 'review',
       reason: safe
         ? `CHANGELOG.md top entry "${chWorkingTop.version}" is not the package.json version ` +
-          `("${pkgWorkingVersion}") and was cleanly prepended over HEAD's content — safe to revert to HEAD.`
+        `("${pkgWorkingVersion}") and was cleanly prepended over HEAD's content — safe to revert to HEAD.`
         : `CHANGELOG.md top entry "${chWorkingTop.version}" is not the package.json version ` +
-          `("${pkgWorkingVersion}"), but the file was NOT a clean prepend over HEAD — refusing to ` +
-          `auto-revert; needs manual review.`,
+        `("${pkgWorkingVersion}"), but the file was NOT a clean prepend over HEAD — refusing to ` +
+        `auto-revert; needs manual review.`,
     });
   }
 
@@ -230,13 +264,31 @@ function analyze(input) {
       workingVersion: pkgWorkingVersion,
       headVersion: pkgHeadVersion,
       safe: diffIsVersionOnly,
+      // version differs from HEAD with no matching changelog entry: genuinely
+      // half-applied regardless of whether other fields also changed.
+      severity: 'fail',
       reason: diffIsVersionOnly
         ? `package.json version bumped to "${pkgWorkingVersion}" with no corresponding CHANGELOG.md ` +
-          `entry, and the ONLY diff from HEAD is the version field — safe to revert.`
+        `entry, and the ONLY diff from HEAD is the version field — safe to revert.`
         : `package.json version bumped to "${pkgWorkingVersion}" with no corresponding CHANGELOG.md ` +
-          `entry, but other fields also differ from HEAD — refusing to auto-revert; needs manual review.`,
+        `entry, but other fields also differ from HEAD — refusing to auto-revert; needs manual review.`,
     });
   }
+
+  const advisories = [];
+  if (changelogBehindVersion) {
+    advisories.push({
+      type: 'changelog-behind-version',
+      path: changelogPath,
+      reason:
+        `package.json is at "${pkgWorkingVersion}" (same as HEAD) but CHANGELOG.md's top entry is ` +
+        `"${chHeadTop.version}" — pre-existing changelog drift, not a half-applied release (only ` +
+        `dependency ranges / other fields changed). Reported for review; does not fail the release.`,
+    });
+  }
+
+  const failing = actions.some((a) => a.severity === 'fail');
+  const reviewRequired = advisories.length > 0 || actions.some((a) => a.severity === 'review');
 
   return {
     projectName,
@@ -251,6 +303,13 @@ function analyze(input) {
     orphanVersionBump,
     consistentInProgress,
     inconsistent,
+    /** true iff a genuinely half-applied release state exists — the ONLY thing that fails `--check`. */
+    failing,
+    /** true iff something is reported for human review without failing the check. */
+    reviewRequired,
+    changelogBehindVersion,
+    versionMovedFromHead,
+    advisories,
     tagBehindWorking,
     actions,
   };
@@ -263,7 +322,8 @@ function analyze(input) {
  * alone (parsed-JSON equality would miss key-order/whitespace churn and could
  * wrongly call a diff "version-only").
  */
-function isVersionOnlyDiff(headText, workingText) {
+function isVersionOnlyDiff(headText, workingText)
+{
   if (headText == null || workingText == null) return false;
   const headLines = headText.split('\n');
   const workingLines = workingText.split('\n');
@@ -283,7 +343,8 @@ function isVersionOnlyDiff(headText, workingText) {
  * content via git/fs and delegates to the pure `analyze`.
  * @param {{ repoRoot: string, projectRoot: string, projectName: string }} opts
  */
-function detectProjectReleaseState({ repoRoot, projectRoot, projectName }) {
+function detectProjectReleaseState({ repoRoot, projectRoot, projectName })
+{
   const packageJsonPath = join(projectRoot, 'package.json').split(require('node:path').sep).join('/');
   const changelogPath = join(projectRoot, 'CHANGELOG.md').split(require('node:path').sep).join('/');
 
@@ -313,7 +374,8 @@ function detectProjectReleaseState({ repoRoot, projectRoot, projectName }) {
  * @param {ReturnType<typeof analyze>} state
  * @returns {{ applied: string[], skipped: string[] }}
  */
-function applyRevert(repoRoot, state) {
+function applyRevert(repoRoot, state)
+{
   const applied = [];
   const skipped = [];
   for (const action of state.actions) {
@@ -337,7 +399,8 @@ function applyRevert(repoRoot, state) {
  * whole-file restore — other fields in the working copy are left untouched,
  * by construction: this is only ever called after `isVersionOnlyDiff`
  * confirmed the version line is the sole difference). */
-function revertVersionLineOnly(repoRoot, relPath, fromVersion, toVersion) {
+function revertVersionLineOnly(repoRoot, relPath, fromVersion, toVersion)
+{
   const { readFileSync, writeFileSync } = require('node:fs');
   const abs = join(repoRoot, relPath);
   const text = readFileSync(abs, 'utf8');

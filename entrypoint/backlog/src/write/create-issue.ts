@@ -12,14 +12,10 @@
  * `writeNode`/`writeEdge`/`findOrCreateNode` themselves (§4c).
  */
 
-import { createHash } from 'node:crypto';
-import { isAbsolute, relative, resolve as resolvePath } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import type { ISessionStamp } from './session-stamp.js';
 import type { AdapterTransaction } from '@adhd/sox-store-adapter';
 import type { GraphBackend } from '@adhd/sox-graph-store';
 import type {
-  SearchQuery,
-  SignalSpec,
   StoreSearchBackend,
 } from '@adhd/sox-hybrid-search';
 import {
@@ -27,8 +23,8 @@ import {
   type IResolvedCatalogRow,
   type IResolvedProjectRow,
   mintOrResolveCatalogTx,
+  mintOrResolveStatusTx,
   nextPriorityRankTx,
-  projectHasKnownPath,
   resolveComponentTx,
   resolveDefaultComponentTx,
   resolveEdgeKindTx,
@@ -36,14 +32,16 @@ import {
   resolveProjectTx,
 } from './catalog.js';
 import { writeAudit } from './audit.js';
+import { resolveSiblingProjectRootsTx } from './citation-path.js';
+import { type ICitation } from '../citation.js';
+import { appendCitationTx, resolveCitationShas } from './citation.js';
+import { reconcileMembershipTx } from './membership.js';
 import {
   composeEmbedText,
   scheduleIssueEmbedding,
 } from './embedding-observer.js';
 import {
-  CitationUnverifiableError,
   InvalidArgumentError,
-  WriteIOError,
   assertNotBareRoleLiteral,
 } from './errors.js';
 import {
@@ -54,33 +52,34 @@ import {
   writeEdgeTx,
   writeNodeTx,
 } from './tx.js';
-// Read-only reuse of the query layer's own, direction-bug-fixed project/
-// component ownership-chain resolver (SPEC.md §6.4 point 1: the duplicate
-// scan is scoped to `filter.project`, "the target project only" — never a
-// second, hand-rolled traversal of `owns_project`/`owns_component` here).
-// This is an IMPORT, not an edit, of a file this slice does not own
-// (`src/query/**`) — see this module's own `IDuplicateScanHandle` doc
-// comment for why the two packages' handle shapes are structurally, not
-// nominally, compatible.
-import { resolveSimilarFilterIds } from '../query/views/semantic.js';
-import type { IIssueFilter } from '../query/types.js';
+// Read-only reuse of the query layer's own uid→live-issue resolver for the
+// declared-parent resolution this gate now needs (`dedupeExcludeUid`,
+// c5460239). Like `resolveDedupeExcludeIds`'s own read of the graph, this is
+// an IMPORT of a read-only module,
+// never a write-path `tx.ts` call: the duplicate scan runs BEFORE the write
+// transaction opens (see `scanForDuplicates`'s own doc comment), so it has no
+// `tx` to hand a `resolveLiveIssueTx`, and `resolveIssueByUid` is documented
+// safe to run standalone.
+import { resolveIssueByUid, tryResolveComponentRef } from '../query/resolve.js';
+// C9 — the ONE shared advisory similarity scan (create gate + `view:'similar'`
+// cluster block run the identical scan). The former in-file `scanForDuplicates`
+// scan body moved there verbatim; `scanForDuplicates` below is now a thin
+// wrapper that keeps the create-gate-specific exclusion + degraded mapping.
+import {
+  type ISimilarCandidate,
+  type SimilarityScanDegradedReason,
+  scanSimilarCandidatesWithMeta,
+} from './similarity-scan.js';
 
 /**
- * A filing-time citation (§6.3.2, carried forward from the established `Citation` shape in
- * spirit — `blastRadius` stays best-effort, `model.ts:110-120`). Named
- * `ICitationInput` here (not the spec's bare `Citation`) per this repo's
- * "prefix shared/data interfaces with `I`" convention.
+ * A filing-time citation. `ICitation` — the ONE contract, defined in
+ * `../citation.ts` — is imported here and re-exported below so an existing
+ * importer of `ICitationInput` from this module keeps compiling; the shape and
+ * the persisted codec live in exactly one place (`../citation.ts`), never here.
  */
-export interface ICitationInput {
-  file: string;
-  lines?: string;
-  context?: string;
-  symbol?: string;
-  /** Best-effort enrichment payload — not re-specified here; carried through verbatim into the citation node's metadata. */
-  blastRadius?: unknown;
-}
+export type { ICitation, ICitationInput } from '../citation.js';
 
-export interface ICreateIssueInput {
+export interface ICreateIssueInput extends ISessionStamp {
   title: string;
   body: string;
   /** uid or name — resolved per §6.1; REQUIRED (every issue has a component chain). NEVER minted by this verb (§1/§6.1). */
@@ -89,15 +88,50 @@ export interface ICreateIssueInput {
   component?: string;
   /** catalog name or uid; default is the project's configured `policy.defaultKind`, falling back to the global `"issue"` row. An unresolved NAME mints; a uid-shaped ref that does not resolve throws (§6.1). */
   kind?: string;
-  /** catalog name or uid; default is `policy.defaultStatus`, falling back to the global `"open"` row (minted with `terminal:false` if it does not yet exist). An unresolved NAME mints with `terminal:false`; a uid-shaped ref that does not resolve throws (§6.1). */
+  /** catalog name or uid; default is `policy.defaultStatus`, falling back to the global `"open"` row. An unresolved NAME is minted via `mintOrResolveStatusTx`: a name in the frozen reserved terminal table (`RESERVED_TERMINAL_STATUS_NAMES`, `catalog.ts`) seeds `terminal:true`, every other name seeds `terminal:false` (a novel/typo name must never silently close an item, §6.3.2); a uid-shaped ref that does not resolve throws (§6.1). */
   status?: string;
   /** catalog name or uid; genuinely OPTIONAL — §6.3.2 states minting behavior for a GIVEN unresolved name but, unlike `kind`/`status`, states no fallback for the omitted case; omitted therefore writes no `has_priority` edge at all (a deliberate reading of §6.3.2's more precise per-field text over §4's summary prose — see this project's own README/CHANGELOG note on this slice for the citation). An unresolved NAME mints with `rank` = one past the current max (lowest urgency); a uid-shaped ref that does not resolve throws. */
   priority?: string;
-  citations?: ICitationInput[];
+  citations?: ICitation[];
   /** catalog agent name/uid; defaults to `by`. An unresolved NAME mints; a uid-shaped ref that does not resolve throws (§6.1). */
   author?: string;
   /** Plain metadata scalar (§6.2) — no edge. */
   assignee?: string;
+  /**
+   * The item-level disclosure-contract git context — a plain metadata scalar
+   * (a sibling of {@link assignee}, no edge), persisted verbatim into the
+   * `issue` node's metadata and surfaced by reads as `IIssueCard.gitContext`.
+   *
+   * Repo `AGENTS.md`'s "Cite what you read" rule fixes the shape of a
+   * `Citations:` block as `Citations: [<active git context>, <agent name>,
+   * <active plan or task>, …]` — the git context is the block's FIRST
+   * element. This field carries it. It is ITEM-level, deliberately NOT a
+   * per-citation `ref`: the block renders it once, at its head, so a
+   * multi-citation item never repeats it. Omitted ⇒ nothing is stored, and
+   * every read/render path is byte-for-byte unchanged.
+   */
+  gitContext?: string;
+  /**
+   * A **dedupe-scoping hint only**: the uid of the item this one is being
+   * filed under. It names a parent so the pre-write similarity scan (§6.4
+   * point 1) EXCLUDES that item AND its `part_of` ancestor chain from the
+   * duplicate candidate set, so a child that deliberately restates its
+   * parent's intent is not suppressed as a duplicate OF that parent (defect
+   * c5460239: a child of C7 reproduced `created:false`/
+   * `duplicate-suppressed` with its own parent as the top candidate at
+   * 0.9811). A child restating its GRANDPARENT is likewise not suppressed,
+   * because the ancestry walk spans the whole `part_of` chain.
+   *
+   * It writes NO `part_of` edge — `relate` is the sole `part_of` writer
+   * (§6.3.6). Because it only scopes the read-side scan, it is invisible on
+   * the emitted card and nothing new is persisted; it has no effect once a
+   * create is not a duplicate. An unresolvable uid throws
+   * `IssueNotFoundError` (fail loud, ADR-0002 D5), never silently ignored.
+   *
+   * A uid ONLY, never a name (matching `relate`'s `sourceUid`/`targetUid` uid
+   * convention, §1/§6.1).
+   */
+  dedupeExcludeUid?: string;
   /** The acting identity — agent or person (§6.3's opening rule) — REQUIRED on every mutating verb. A missing/blank value throws `InvalidArgumentError('by', ...)` before any write runs. */
   by: string;
   /**
@@ -108,7 +142,16 @@ export interface ICreateIssueInput {
    * value (§6.4 point 3, first sentence).
    *
    * - `'abort'` — nothing is written; `{created:false,
-   *   reason:'duplicate-suppressed', duplicateCandidates}`.
+   *   reason:'duplicate-suppressed', duplicateCandidates}`. If the scan was
+   *   degraded in the ONE way that can NEVER resolve on its own —
+   *   `no-embed-query`, the backend wired without `embedQuery` so the
+   *   calibrated channel can never run — it also fails closed with
+   *   `{created:false, reason:'duplicate-scan-degraded',
+   *   duplicateScanDegraded:true, duplicateScanDegradedReason:'no-embed-query'}`
+   *   (BUG 4e8fce2a). A `no-vector-scores` degrade (indistinguishable at read
+   *   time from benign on-write embedding lag) or a `no-search-backend`
+   *   degrade (dedupe never mounted) instead PROCEEDS and carries the
+   *   `duplicateScanDegraded` signal.
    * - `'force'` — the write proceeds to a genuinely new, distinct `uid`
    *   despite the match; `duplicateCandidates` is still reported.
    * - `'comment'` — no new issue node is written; a `note` node is attached
@@ -151,6 +194,56 @@ export interface IDuplicateCandidate {
 }
 
 /**
+ * Why {@link scanForDuplicates} could not produce a calibrated comparison —
+ * i.e. why the gate did NOT actually scan for duplicates despite being asked
+ * to. See {@link IDuplicateScanOutcome.degraded}.
+ *
+ * C9: this is now an ALIAS of the shared scan's own reason union
+ * (`write/similarity-scan.ts`), so the create gate and the `view:'similar'`
+ * cluster block can never drift on what "degraded" means. The name and every
+ * member are unchanged, so existing importers/tests are unaffected.
+ */
+export type DuplicateScanDegradedReason = SimilarityScanDegradedReason;
+
+/**
+ * The result of {@link scanForDuplicates}. Its `candidates` arm is the
+ * pre-existing return value; `degraded` is the missing signal this type now
+ * carries (BUG 4e8fce2a).
+ *
+ * **`degraded` is the distinction the gate previously could not make.**
+ * Before this type existed, `scanForDuplicates` returned only
+ * `IDuplicateCandidate[]`, so an empty array meant EITHER "the scan ran and
+ * genuinely found nothing" OR "the scan could not run at all" — two states
+ * with opposite safety meanings that the caller had no way to tell apart. The
+ * abort branch (`createIssue`) then treated both as "no duplicates" and wrote
+ * the item, so `duplicateAction:'abort'` silently FAILED OPEN whenever the
+ * semantic substrate was degraded (no search backend, no `embedQuery`, or an
+ * empty/mismatched vector space). See {@link scanForDuplicates}'s own doc
+ * comment for exactly which conditions set this flag.
+ */
+export interface IDuplicateScanOutcome {
+  candidates: IDuplicateCandidate[];
+  /**
+   * C9 — advisory CROSS-project candidates surfaced alongside the
+   * same-project `candidates`. Never suppress a create, never fire
+   * `comment`, and the scan writes no edge for them (AC3). Empty when the
+   * scope is `same-project` (the default).
+   */
+  similarCandidates?: ISimilarCandidate[];
+  /**
+   * `true` iff the scan could NOT perform a calibrated duplicate comparison
+   * for the in-scope issues — no vector channel ran, so `candidates` is empty
+   * because the gate is blind, NOT because the store is clean. Always `false`
+   * when the project genuinely has zero issues to compare against, or when
+   * `dedupeScanEnabled` is off: those are complete (if empty) scans, not
+   * degraded ones.
+   */
+  degraded: boolean;
+  /** Set iff `degraded` — the concrete reason, never a generic "unavailable". */
+  degradedReason?: DuplicateScanDegradedReason;
+}
+
+/**
  * The search substrate `createIssue`'s duplicate gate needs (§6.4 point 1),
  * threaded alongside {@link IWriteStoreHandle} rather than folded into it:
  * `IWriteStoreHandle` (tx.ts) is the write layer's OWN minimal dependency
@@ -165,19 +258,22 @@ export interface IDuplicateCandidate {
  *
  * `search.embedQuery` is declared OPTIONAL here (unlike
  * `IQueryStoreHandle.search.embedQuery`, which is mandatory) specifically to
- * express §6.4 point 4's degraded case: a `StoreSearchBackend` can be wired
- * (FTS/text always available, since it runs off the graph store directly)
- * while no embedding model/vector space is configured — the search
- * itself stays callable, just scoped to `signals:[{text}]` rather than
- * `signals:[{text},{vec}]` (and, having no vector channel, surfacing no
- * duplicate candidates — see {@link scanForDuplicates}). `search` itself stays OPTIONAL (no backend
+ * express §6.4 point 4's `no-embed-query` degraded case: a `StoreSearchBackend`
+ * can be wired (FTS/text runs off the graph store directly) while no embedding
+ * model/vector space is configured, so the CALIBRATED (vector) channel can
+ * never run. `scanForDuplicates` reports that as `degradedReason:
+ * 'no-embed-query'`, and `createIssue`'s `abort` FAILS CLOSED on it — a
+ * persistent configuration absence the operator must fix, never a transient.
+ * (It deliberately does NOT fall back to a text-only scan: BM25 is
+ * uncalibrated and would reintroduce the false-positive class — see
+ * {@link scanForDuplicates}.) `search` itself stays OPTIONAL (no backend
  * mounted at all) for the same "never silently go dark" posture §6.4 point 4
- * states, but applied one layer further out: `scanForDuplicates` treats a
- * wholly-absent backend as "scan unavailable" (zero candidates, `create`
- * proceeds normally) rather than throwing — filing an issue must never hard-
- * fail because the product-feature-only dedupe UX (§6.4's own framing: "a
- * missed warning, not a correctness defect") happens to be unwired in a given
- * environment.
+ * states, but applied one layer further out: `scanForDuplicates` reports a
+ * wholly-absent backend as `no-search-backend` (zero candidates, `create`
+ * PROCEEDS and carries the signal) rather than throwing — filing an issue must
+ * never hard-fail because the product-feature-only dedupe UX (§6.4's own
+ * framing: "a missed warning, not a correctness defect") happens to be
+ * unwired in a given environment.
  */
 export interface IDuplicateScanHandle {
   readonly graph?: GraphBackend;
@@ -242,6 +338,8 @@ export interface ICreateIssueCard {
   assignee?: string;
   author?: string;
   closedAt?: string;
+  /** The item-level disclosure-contract git context, echoed back from {@link ICreateIssueInput.gitContext} — present iff one was supplied. */
+  gitContext?: string;
 }
 
 /**
@@ -258,7 +356,19 @@ export interface ICreateIssueCard {
  *   `duplicateAction` — this is NOT an empty array in that case (§6.4 point
  *   3, first sentence).
  * - `reason` — present iff `!created` and the gate suppressed the write
- *   (`duplicateAction:'abort'`, the default).
+ *   (`duplicateAction:'abort'`, the default) OR refused it because the scan
+ *   was degraded in the never-resolvable `no-embed-query` way
+ *   (`'duplicate-scan-degraded'`, BUG 4e8fce2a — see
+ *   {@link IDuplicateScanOutcome}).
+ * - `duplicateScanDegraded`/`duplicateScanDegradedReason` — present iff the
+ *   pre-write scan could not run a calibrated comparison
+ *   ({@link scanForDuplicates}'s `degraded`), on EVERY outcome: on the
+ *   `'abort'` refusal for the never-resolvable `no-embed-query` degrade
+ *   (`created:false`, `reason:'duplicate-scan-degraded'`), and on
+ *   `'force'`/`'comment'`/the `no-vector-scores` and `no-search-backend`
+ *   `'abort'` paths where the write proceeded anyway.
+ *   This is the field that makes a degraded scan non-silent: absent on a
+ *   healthy scan (the common case), so byte-for-byte unchanged there.
  * - `commentedOn` — present iff `duplicateAction:'comment'` fired.
  * - `supersededUid` — always absent from `createIssue` alone; only the
  *   `supersedes` composition (§6.3.2, not yet built here) would set it.
@@ -268,9 +378,29 @@ export interface ICreateIssueResult {
   uid?: string;
   item?: ICreateIssueCard;
   duplicateCandidates?: IDuplicateCandidate[];
-  reason?: 'duplicate-suppressed';
+  /**
+   * C9 — advisory cross-project similarity candidates. Present iff the
+   * configured `similarityScope` is wider than `same-project` and the scan
+   * surfaced at least one. Purely informational: it never changes whether the
+   * write proceeded, and the scan writes no `similar_to` edge (AC2/AC3).
+   */
+  similarCandidates?: ISimilarCandidate[];
+  reason?: 'duplicate-suppressed' | 'duplicate-scan-degraded';
+  /** Present iff the pre-write scan was degraded — see this interface's own doc comment. Paired with {@link duplicateScanDegradedReason}. */
+  duplicateScanDegraded?: boolean;
+  /** Why the scan was degraded. Present iff {@link duplicateScanDegraded}. */
+  duplicateScanDegradedReason?: DuplicateScanDegradedReason;
   supersededUid?: string;
   commentedOn?: { uid: string; noteId: string };
+  /**
+   * C1 AC8 — how the issue's component was resolved. `'explicit'` when the
+   * caller supplied `component` and it resolved; `'default-root'` when the
+   * caller supplied none and the project's reserved `(root)` default was used.
+   * Makes "silently defaulted" distinguishable from "resolved": a supplied
+   * component that does NOT resolve still throws `CatalogNotFoundError` and
+   * never reaches this field.
+   */
+  placementResolved?: 'explicit' | 'default-root';
 }
 
 function assertNonBlank(
@@ -283,68 +413,23 @@ function assertNonBlank(
 }
 
 /**
- * §8.5's two-branch citation-sha rule, run identically at live-write time
- * (§8.5: "this is also the canonical rule for computing citation.sha on the
- * LIVE write path"). Confined to `project.metadata.path` (BUG blind-review
- * finding 1): a citation whose resolved path lands OUTSIDE the project root
- * — an absolute path anywhere else on the host, or a relative path that
- * walks back out via `../` — is treated identically to "file not found":
- * it returns `'unverified'`, never reads the file, and never throws a third
- * branch. This is a deliberate choice to keep §8.5's rule exactly
- * two-branched (project has no known path → unverified; file not
- * confirmed → unverified) rather than adding an escape-specific throw. It
- * still closes the reported hole: the escape branch is only reachable when
- * the project HAS a known `path` (the first branch returns early otherwise),
- * and for a path-present project the default
- * `project_policy.citation_requires_sha` (`true`) REJECTS `'unverified'` at
- * `createIssue`'s own policy gate below — so an escaping path can never
- * satisfy that policy and can never be used as a file-exists/readable oracle
- * for paths outside the project. The read itself never happens, so no
- * distinguishable success/failure signal about the escaped path ever reaches
- * the caller. (The gate is waived only for a PATH-LESS project — where no
- * escape is even computable — and there `sha:"unverified"` is persisted
- * verbatim, per §8.5.)
- *
- * The confinement check uses `path.resolve` + `path.relative` (never a raw
- * string `startsWith` on `projectPath`, which a sibling directory sharing a
- * name prefix — e.g. `/repo` vs `/repo-evil` — would defeat).
+ * Maximum length of the item-level `gitContext` disclosure scalar, enforced
+ * at WRITE time by every verb that accepts one (`create` here, `transition`).
+ * The field is free-form caller text that the markdown renderer interpolates
+ * inline (`query/markdown.ts`'s `sanitizeGitContext` is the render-side half
+ * of the same guarantee), so an unbounded value would let a single issue's
+ * citation block balloon arbitrarily. Shared by both write paths so the
+ * `create`/`transition` caps never drift.
  */
-async function computeCitationSha(
-  project: IResolvedProjectRow,
-  file: string
-): Promise<string> {
-  const projectPath = project.metadata?.path;
-  if (typeof projectPath !== 'string' || projectPath.length === 0)
-    return 'unverified';
+export const MAX_GIT_CONTEXT_LENGTH = 512;
 
-  const root = resolvePath(projectPath);
-  const candidate = isAbsolute(file)
-    ? resolvePath(file)
-    : resolvePath(root, file);
-  const rel = relative(root, candidate);
-  const escapesRoot =
-    rel === '..' ||
-    rel.startsWith(`..${'/'}`) ||
-    rel.startsWith('..\\') ||
-    isAbsolute(rel);
-  if (escapesRoot) return 'unverified';
-
-  try {
-    const content = await readFile(candidate);
-    return createHash('sha256').update(content).digest('hex');
-  } catch (err) {
-    // §4c's error taxonomy, reused (never a parallel classification, BUG
-    // blind-review finding 3): "the cited file genuinely is not there" is
-    // the ONLY case that legitimately degrades to the `'unverified'`
-    // sentinel — ENOENT (missing path segment) and ENOTDIR (a path segment
-    // that should be a directory is a file, so the target cannot exist)
-    // both mean exactly that. Any other failure (EACCES, EPERM, EMFILE,
-    // EISDIR, ELOOP, …) is a REAL I/O failure, not a "file doesn't exist"
-    // signal, and must surface as `WriteIOError` rather than silently
-    // masquerade as an absent citation.
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return 'unverified';
-    throw new WriteIOError(err);
+/** Rejects an over-long `gitContext` before any write runs (E_VALIDATION, never retried). A non-string (e.g. an untyped CLI/HTTP/MCP JSON `null`) is skipped here — the caller's own `typeof === 'string'` normalization treats it as absent. */
+export function assertGitContextWithinCap(value: string | undefined): void {
+  if (typeof value === 'string' && value.length > MAX_GIT_CONTEXT_LENGTH) {
+    throw new InvalidArgumentError(
+      'gitContext',
+      `must be at most ${MAX_GIT_CONTEXT_LENGTH} characters, got ${value.length}`
+    );
   }
 }
 
@@ -397,6 +482,107 @@ function enforceRequiredFields(
 }
 
 /**
+ * Resolves {@link ICreateIssueInput.dedupeExcludeUid} (a parent uid) to the
+ * set of issue rowids the duplicate scan must EXCLUDE: the declared parent
+ * itself PLUS its `part_of` ancestor chain (defect c5460239).
+ *
+ * `part_of` is declared `issue → issue` and `n:1` on its source — one parent
+ * per item (`relate.ts`, `catalog.ts`'s `EDGE_KIND_TABLE`) — so the walk is
+ * LINEAR: from the parent, follow its own outgoing `part_of` edge to the
+ * grandparent, and so on. A `seen` set bounds the loop so a cycle (impossible
+ * by construction, not DB-enforced) terminates rather than spins. A live
+ * `part_of` edge may name a node that is later soft-deleted; a missing or
+ * `t_invalid` ancestor simply ends the walk.
+ *
+ * Errors: `resolveIssueByUid` resolves the uid through
+ * `query/resolve.ts`'s `resolveUidPrefix`, so this can throw
+ * `IssueNotFoundError` (no live `issue` matches), `AmbiguousReferenceError`
+ * (a uid prefix matching ≥2 live issues), `InvalidArgumentError` (a uid
+ * attempt shorter than the minimum prefix length, via `tooShortUidError`), or
+ * `StaleSupersedeError` (the uid names a superseded issue). The declaration is
+ * a caller assertion, and failing loud (rather than silently ignoring the
+ * hint) is what stops a typo'd parent from re-enabling the very suppression
+ * this field exists to avoid (ADR-0002 D5).
+ */
+async function resolveDedupeExcludeIds(
+  graph: GraphBackend,
+  dedupeExcludeUid: string
+): Promise<Set<number>> {
+  const parent = await resolveIssueByUid(graph, dedupeExcludeUid);
+  const excluded = new Set<number>([parent.id]);
+  let cursor = parent;
+  for (;;) {
+    const edges = await graph.getEdges({ src: cursor.id, rel: 'part_of' });
+    const ancestorId = edges[0]?.dst;
+    if (ancestorId === undefined || excluded.has(ancestorId)) break;
+    const [ancestor] = await graph.getNodesByIds([ancestorId]);
+    if (!ancestor || ancestor.tInvalid !== undefined) break;
+    excluded.add(ancestor.id);
+    cursor = ancestor;
+  }
+  return excluded;
+}
+
+/**
+ * C9 AC7 — the filing item's own (the "A") side of the cross-project
+ * structural signal: its citation tokens plus its resolved owning component's
+ * `meta.path`. The candidate ("B") side is read off a stored issue by
+ * {@link structuralContextFor}; this derives the not-yet-written subject from
+ * `createIssue`'s own input, using the SAME citation fields the B-side
+ * derivation reads (`file`→`target`, `symbol`, `blastRadius`) so the two sides
+ * can never disagree on what a citation token is.
+ *
+ * The component path is resolved READ-ONLY and best-effort: an explicit
+ * `component` ref resolves scoped to `project` (a uid belonging to another
+ * project never matches), and an omitted ref mirrors the write path's reserved
+ * `(root)` default. The structural signal is only ever ADDITIVE evidence gating
+ * an already-thresholded cosine, so a resolution miss contributes no path
+ * rather than failing a filing.
+ */
+async function filingStructuralContext(
+  graph: GraphBackend,
+  project: IResolvedProjectRow,
+  citations: readonly ICitation[],
+  componentRef: string | undefined
+): Promise<{ citationTokens: string[]; componentPath?: string }> {
+  const citationTokens: string[] = [];
+  for (const citation of citations) {
+    citationTokens.push(citation.file);
+    if (typeof citation.symbol === 'string')
+      citationTokens.push(citation.symbol);
+    if (typeof citation.blastRadius === 'string')
+      citationTokens.push(citation.blastRadius);
+  }
+
+  let componentPath: unknown;
+  if (componentRef !== undefined) {
+    const resolved = await tryResolveComponentRef(
+      graph,
+      project.uid,
+      componentRef
+    );
+    componentPath = resolved?.record.metadata?.path;
+  } else {
+    const ownsProjectEdges = await graph.getEdges({
+      src: project.rowid,
+      rel: 'owns_project',
+    });
+    const components = await graph.getNodesByIds(
+      ownsProjectEdges.map((e) => e.dst)
+    );
+    const root = components.find(
+      (c) => c.tInvalid === undefined && c.name === '(root)'
+    );
+    componentPath = root?.metadata?.path;
+  }
+
+  return {
+    citationTokens,
+    ...(typeof componentPath === 'string' ? { componentPath } : {}),
+  };
+}
+
+/**
  * §6.4 point 1: `createIssue`'s app-level pre-write similarity scan — never
  * the library's disabled content-hash path (§1's `skipDedupe:true` is
  * untouched by this function). Runs `StoreSearchBackend.search` scoped to
@@ -419,130 +605,127 @@ function enforceRequiredFields(
  *    from it. That rescaling produced a rank ladder (rank 1 → 1.0, rank 2 →
  *    ~0.984, rank 5 → ~0.938) sitting entirely above the 0.8 default, which
  *    suppressed every create into a project holding any prior issue.
- * 2. **Degraded (no-embedding) mode.** §6.4 point 4: when the search
- *    substrate cannot embed (`search.embedQuery` absent — see
- *    {@link IDuplicateScanHandle}'s own doc comment), the scan still RUNS
- *    (`signals:[{text}]`, never skipped) rather than going dark. It simply
- *    surfaces no candidates, because with no vector channel there is no
- *    calibrated similarity to compare against the threshold — §6.4's own "a
- *    missed warning, not a correctness defect" trade, taken in the only
- *    direction that cannot produce false positives.
+ * 2. **Degraded (no calibrated vector channel) mode is REPORTED, never
+ *    silently empty.** §6.4 point 4 anticipates the semantic substrate being
+ *    unavailable and asks the gate not to "go dark" silently. This gate can
+ *    only ever compare a candidate against `dedupe_threshold` with a
+ *    calibrated cosine (`vecScore`), so when the vector channel cannot run
+ *    there is no comparable score at all — BM25 is deliberately NOT
+ *    substituted (see bullet 1's false-positive class). The previous
+ *    implementation collapsed "could not scan" into the same empty
+ *    `IDuplicateCandidate[]` as "scanned and found nothing", so
+ *    `duplicateAction:'abort'` FAILED OPEN whenever the substrate was
+ *    degraded (BUG 4e8fce2a). The scan now returns an
+ *    {@link IDuplicateScanOutcome} whose `degraded` flag (with a concrete
+ *    {@link DuplicateScanDegradedReason}) distinguishes the two, and
+ *    `createIssue` discriminates on the REASON: it fails `'abort'` closed only
+ *    for `no-embed-query` (a configuration absence that can never resolve),
+ *    and PROCEEDS with the signal for the transient `no-vector-scores` (at
+ *    read time indistinguishable from benign on-write embedding lag) and for
+ *    the unwired `no-search-backend` — rather than blocking a legitimate
+ *    create on a state that is not a detectable duplicate.
  *
- * Returns `[]` (never throws) when: `project_policy.dedupe_scan_enabled` is
- * `false`; no search backend is mounted at all (§6.4's "a missed warning,
- * not a correctness defect" framing, extended one layer further — see
- * {@link IDuplicateScanHandle}); or the project has zero existing issues to
- * compare against. Returns only candidates AT OR ABOVE
+ * `dedupeExcludeUid` (when supplied) is resolved and excluded FIRST, before
+ * any return path below: the declared parent and every `part_of` ancestor are
+ * removed from the candidate set, and the resolution failure fires whether or
+ * not the project holds any other issue (c5460239). Resolving that uid runs
+ * through `resolveIssueByUid` → `resolveUidPrefix`, so it can throw
+ * `IssueNotFoundError` (no live `issue` matches), `AmbiguousReferenceError` (a
+ * uid prefix matching ≥2 live issues), `InvalidArgumentError` (a too-short uid
+ * prefix, via `tooShortUidError`), or `StaleSupersedeError` (a superseded
+ * issue) — NOT only `IssueNotFoundError`. Treating a resolved-but-now-empty
+ * candidate set as a COMPLETE scan of zero candidates (never a degraded one)
+ * is what lets a child that restates its parent create.
+ *
+ * Returns `{candidates:[], degraded:false}` (the `dedupeExcludeUid`
+ * resolution errors above are its only throws, and only when a uid was
+ * supplied) when: the scan is
+ * a COMPLETE scan of nothing — `project_policy.dedupe_scan_enabled` is
+ * `false`, or the project has zero existing issues to compare against, or
+ * every existing candidate was the declared parent/ancestor.
+ * Returns `{candidates:[], degraded:true, degradedReason}` when the scan could
+ * not run a calibrated comparison despite issues to compare against: no
+ * search backend mounted (`'no-search-backend'`), no `embedQuery`
+ * (`'no-embed-query'`), or the vector channel yielded no `vecScore` at all
+ * (`'no-vector-scores'` — an empty or `modelId`-mismatched space). Only
+ * `'no-embed-query'` makes `createIssue`'s `'abort'` fail closed; the other
+ * two carry the signal and proceed. On a
+ * healthy scan, returns the candidates AT OR ABOVE
  * `project_policy.dedupe_threshold`, best-first — never the raw, unfiltered
- * top-N.
+ * top-N — with `degraded:false`.
  */
 async function scanForDuplicates(
   handle: IDuplicateScanHandle,
   project: IResolvedProjectRow,
   policy: IProjectPolicy,
   title: string,
-  body: string
-): Promise<IDuplicateCandidate[]> {
-  if (!policy.dedupeScanEnabled) return [];
-  const { search, graph } = handle;
-  if (!search || !graph) return [];
+  body: string,
+  citations: readonly ICitation[],
+  componentRef: string | undefined,
+  dedupeExcludeUid?: string
+): Promise<IDuplicateScanOutcome> {
+  // The scan itself now lives in the SHARED `write/similarity-scan.ts` — the
+  // exact same scan the `view:'similar'` cluster block runs (C9). This wrapper
+  // only: (a) resolves the declared-parent exclusion (defect c5460239), which
+  // must fail loud BEFORE any early return; (b) maps the shared outcome back
+  // onto this gate's `IDuplicateScanOutcome`; and (c) preserves every
+  // degraded-mode distinction the shipped fail-closed guard depends on
+  // (BUG 4e8fce2a) — the shared scan carries the same reason union.
+  const dedupeExcludeIds =
+    dedupeExcludeUid !== undefined && handle.graph !== undefined
+      ? await resolveDedupeExcludeIds(handle.graph, dedupeExcludeUid)
+      : undefined;
+  // A COMPLETE (if empty) scan, never a degraded one: an explicit operator
+  // opt-out is a deliberate "do not scan", not a scan that failed to run.
+  if (!policy.dedupeScanEnabled)
+    return { candidates: [], similarCandidates: [], degraded: false };
 
-  // §6.4 point 1: scoped to `project` only — reuses the query layer's own
-  // direction-bug-fixed `owns_project`/`owns_component` traversal
-  // (`resolveSimilarFilterIds`) rather than a second, hand-rolled one here.
-  const filter: IIssueFilter = { project: project.uid };
-  const candidateIds = await resolveSimilarFilterIds(graph, filter);
-  // `resolveSimilarFilterIds` only ever returns `undefined` when NO filter
-  // dimension was given at all — unreachable here since `project` always is
-  // (§6.3.2: `project` is REQUIRED). A resolved-but-empty set (a brand new
-  // project with no prior issues) short-circuits — see this module's own
-  // "empty ids means unfiltered, never match-nothing" hazard doc comment in
-  // `query/views/semantic.ts`, which this guard exists specifically to avoid
-  // tripping.
-  if (!candidateIds || candidateIds.size === 0) return [];
+  // C9 AC7 — the filing item's own ("A") structural context. Without it the
+  // cross-project guard's only usable signal is title-token Jaccard, so a
+  // genuine cross-project twin that shares a cited file or a nested component
+  // path but is worded differently would never surface even at cosine 1.0.
+  // Best-effort: a graph-less handle simply contributes no structural signal.
+  const structuralA =
+    handle.graph !== undefined
+      ? await filingStructuralContext(
+          handle.graph,
+          project,
+          citations,
+          componentRef
+        )
+      : undefined;
 
-  // MUST stay byte-identical to `embedding-observer.ts`'s `composeEmbedText`
-  // — both this scan's query vector and the on-write vector populate/query
-  // the SAME vector space under the SAME `modelId`; see that function's own
-  // doc comment for why the two call sites import one shared composer
-  // instead of each keeping its own copy.
-  const text = composeEmbedText(title, body);
-  const canEmbed = typeof search.embedQuery === 'function';
-  const vec = canEmbed ? await search.embedQuery!(text) : undefined;
+  const outcome = await scanSimilarCandidatesWithMeta(handle, {
+    title,
+    body,
+    scope: policy.similarityScope,
+    projectUid: project.uid,
+    sameProjectThreshold: policy.dedupeThreshold,
+    crossProjectThreshold: policy.similarityCrossProjectThreshold,
+    margin: policy.similarityCrossProjectMargin,
+    tokenOverlapMin: policy.similarityCrossProjectTokenOverlap,
+    citationTokens: structuralA?.citationTokens,
+    componentPath: structuralA?.componentPath,
+    excludeIds: dedupeExcludeIds,
+  });
 
-  const signals: SignalSpec[] = vec
-    ? [{ kind: 'text' }, { kind: 'vec' }]
-    : [{ kind: 'text' }];
-  const query: SearchQuery = {
-    text,
-    vec,
-    signals,
-    filters: { ids: [...candidateIds] },
+  // The WRITE gate is same-project only (§6.4; AC1/AC3). A cross-project
+  // candidate is advisory: it is reported on `similarCandidates`, NEVER
+  // suppresses a create, NEVER fires `comment`, and the scan writes no edge.
+  const candidates: IDuplicateCandidate[] = outcome.candidates
+    .filter((c) => c.scope === 'same-project')
+    .map((c) => ({ uid: c.uid, title: c.title, score: c.score }));
+  const similarCandidates = outcome.candidates.filter(
+    (c) => c.scope === 'cross-project'
+  );
+  return {
+    candidates,
+    similarCandidates,
+    degraded: outcome.degraded,
+    ...(outcome.degradedReason !== undefined
+      ? { degradedReason: outcome.degradedReason }
+      : {}),
   };
-  // The gate only ever needs to know whether ANY candidate clears threshold
-  // (all three `duplicateAction`s act on the full returned/filtered list,
-  // never a single arbitrary "top match" beyond `'comment'`'s own top-1 use,
-  // §6.4 point 3) — unbounded would cost an unnecessary full-table rank on
-  // every single `createIssue` call.
-  const SCAN_LIMIT = 5;
-  // FETCH_LIMIT deliberately over-fetches. `StoreSearchBackend.search`
-  // applies its `.slice(0, limit)` to a merge map in INSERTION order — every
-  // text hit first, vector-only hits after — so slicing at SCAN_LIMIT would
-  // discard exactly the vector-only near-duplicates this gate exists to
-  // catch whenever the text channel alone already returned SCAN_LIMIT rows.
-  // Over-fetch, threshold-filter, sort, then take the top SCAN_LIMIT.
-  const FETCH_LIMIT = SCAN_LIMIT * 4;
-  // NOTE — this calls `backend.search`, NOT `backend.searchRanked`, and that
-  // is load-bearing, not a style choice. `searchRanked` fuses its channels
-  // with reciprocal-rank fusion (`Σ w_i/(RRF_K + rank_i)`), and RRF is a RANK
-  // device: it discards magnitude by construction, so its output cannot be
-  // converted back into a similarity by ANY normalization. Dividing it by its
-  // theoretical rank-1 maximum — which this function used to do — yields a
-  // rank ladder (rank 1 → 1.0, rank 2 → 61/62 ≈ 0.984, rank 5 → 61/65 ≈ 0.938),
-  // every rung of which sits above the default `dedupeThreshold` of 0.8. That
-  // suppressed EVERY create into a project holding at least one prior issue,
-  // no matter how unrelated. `backend.search` instead returns the RAW
-  // per-channel scores, and its `vecScore` is the cosine similarity straight
-  // off `vec.knn` (`store/semantic-search.ts`'s `SemanticMatch.score`:
-  // "a similarity score, HIGHER-IS-BETTER") — a genuinely calibrated [0,1]
-  // quantity that IS comparable to `dedupeThreshold`.
-  const results = await search.backend.search(query, FETCH_LIMIT);
-  if (results.length === 0) return [];
-
-  const nodes = await graph.getNodesByIds(results.map((r) => r.id));
-  const byId = new Map(nodes.map((n) => [n.id, n] as const));
-
-  const candidates: IDuplicateCandidate[] = [];
-  for (const r of results) {
-    const node = byId.get(r.id);
-    if (!node) continue; // raced away (invalidated) between search and this lookup — never surfaced as a candidate
-    // `vecScore` is the ONLY calibrated similarity available. It is absent
-    // when the vector channel did not run at all — §6.4 point 4's degraded
-    // (no `embedQuery`) mode, or no vector space matching the query's
-    // dimension — and when it ran but this row came back from the text
-    // channel only. In every one of those cases there is no similarity to
-    // compare against `dedupeThreshold`, so the row is not a candidate.
-    // Never fall back to `textScore`: BM25 is an uncalibrated, corpus-
-    // relative magnitude, and substituting it here would reintroduce the
-    // exact false-positive class described above under a different name.
-    const score = r.vecScore;
-    if (score === undefined) continue;
-    // Defence in depth on scoping: `filters.ids` IS a first-class
-    // `buildFilterClause` key, so the backend honours it on both channels —
-    // but a duplicate gate that silently widened to the whole store would be
-    // a correctness defect, not a UX one, so the membership is re-asserted
-    // here rather than trusted.
-    if (!candidateIds.has(r.id)) continue;
-    if (score >= policy.dedupeThreshold) {
-      candidates.push({ uid: node.uid, title: node.name ?? '', score });
-    }
-  }
-  // `backend.search` returns merge-map INSERTION order, not best-first (that
-  // is `searchRanked`'s contract, and this no longer calls it) — so the sort
-  // is what makes `candidates[0]` the top-scoring match that
-  // `duplicateAction:'comment'` (§6.4 point 3) attaches its note to.
-  candidates.sort((a, b) => b.score - a.score);
-  return candidates.slice(0, SCAN_LIMIT);
 }
 
 /**
@@ -553,11 +736,20 @@ async function scanForDuplicates(
  * or a blank `citations[i].file`), `CatalogNotFoundError('project'|'component'|
  * 'kind'|'status'|'priority'|'agent', ref)` (`'component'` fires only when a
  * name/uid was GIVEN and did not resolve — omitting `component` never throws
- * it), `CitationUnverifiableError(file)` (policy-gated via
- * `project_policy.citation_requires_sha`, and only when the project has a
- * known `path` — a path-less project records `sha:"unverified"` verbatim),
+ * it), `CitationUnverifiableError(file, allowedExternalRoots)` (policy-gated
+ * via `project_policy.citation_requires_sha`, and only when the project has a
+ * known `path` — a path-less project records `sha:"unverified"` verbatim; a
+ * path-present project still rejects a target whose canonical path lies
+ * outside the project root AND every `citationAllowedExternalRoots` entry —
+ * the carve-out, BUG c6d35272 — and the error names those roots),
  * `InvalidArgumentError('duplicateAction', ...)`
- * (an unrecognized value — §6.4), `WriteContentionError`/
+ * (an unrecognized value — §6.4), the `dedupeExcludeUid` resolution errors
+ * (`IssueNotFoundError` / `AmbiguousReferenceError` / `InvalidArgumentError` /
+ * `StaleSupersedeError` — via `resolveIssueByUid`, see
+ * {@link resolveDedupeExcludeIds}) when a `dedupeExcludeUid` was supplied but
+ * does not resolve to a live, non-superseded `issue` — fail loud, ADR-0002 D5;
+ * c5460239),
+ * `WriteContentionError`/
  * `WriteIOError` (§4c — an exhausted driver-level retry on the underlying
  * `immediate` transaction).
  */
@@ -572,10 +764,20 @@ export async function createIssue(
   assertNonBlank('project', input.project);
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
+  assertGitContextWithinCap(input.gitContext);
   const citations = input.citations ?? [];
   citations.forEach((citation, i) =>
     assertNonBlank(`citations[${i}].file`, citation.file)
   );
+
+  // The item-level git context, normalized to `undefined` for a blank/absent
+  // value so the metadata write and the echoed-back card both treat
+  // "not supplied" and "supplied blank" identically — a blank disclosure
+  // element is never stored.
+  const gitContext =
+    typeof input.gitContext === 'string' && input.gitContext.trim().length > 0
+      ? input.gitContext
+      : undefined;
 
   const duplicateAction: DuplicateAction = input.duplicateAction ?? 'abort';
   if (
@@ -624,27 +826,26 @@ export async function createIssue(
     input.project
   );
   const preResolvedPolicy = resolveProjectPolicy(preResolvedProject);
-  const citationShas: string[] = [];
-  // The `citationRequiresSha` gate applies only where verification is
-  // POSSIBLE: a project with a known `path`. A path-less project can never
-  // hash a citation (every target degrades to `"unverified"` at
-  // `computeCitationSha`'s first branch), so the gate has nothing to reject —
-  // the citation is accepted and `sha:"unverified"` is persisted verbatim,
-  // exactly as the ETL's own `computeCitationSha` already does. The hard-fail
-  // is preserved for a path-PRESENT project whose cited file is missing (or
-  // whose path escapes the project root): both still resolve to `"unverified"`
-  // and still throw.
-  for (const citation of citations) {
-    const sha = await computeCitationSha(preResolvedProject, citation.file);
-    if (
-      sha === 'unverified' &&
-      preResolvedPolicy.citationRequiresSha &&
-      projectHasKnownPath(preResolvedProject)
-    ) {
-      throw new CitationUnverifiableError(citation.file);
-    }
-    citationShas.push(sha);
-  }
+  // Sibling registered projects contribute their own roots so a cross-repo
+  // citation is probed against the project that owns the file (AC4), never
+  // falsely `unverified`.
+  const preSiblingRoots = await resolveSiblingProjectRootsTx(
+    handle.adapter,
+    preResolvedProject.uid
+  );
+  // The sha computation AND the `citationRequiresSha` gate are the ONE shared
+  // implementation in `citation.ts` (`resolveCitationShas`) — the same one
+  // `transition` and `addCitation` use, so the rule cannot drift between verbs.
+  // It runs entirely OUTSIDE any write-lock scope, as finding 2 requires; the
+  // write transaction below re-resolves `project` against its own snapshot and
+  // receives only the already-computed `sha` STRINGS.
+  const citationShas = await resolveCitationShas(
+    preResolvedProject,
+    preResolvedPolicy,
+    citations,
+    preSiblingRoots,
+    'createIssue'
+  );
 
   // §6.4 point 1: the scan runs BEFORE the `immediate` transaction opens —
   // the scan is an external, potentially network-backed round-trip
@@ -652,13 +853,81 @@ export async function createIssue(
   // would stall every other concurrent writer for its duration. Deliberately
   // NOT a CAS (§6.4 point 1's own accepted-gap framing) — see
   // `scanForDuplicates`'s doc comment.
-  const duplicateCandidates = await scanForDuplicates(
+  const scan = await scanForDuplicates(
     handle,
     preResolvedProject,
     preResolvedPolicy,
     input.title,
-    input.body
+    input.body,
+    citations,
+    input.component,
+    input.dedupeExcludeUid
   );
+  const { candidates: duplicateCandidates } = scan;
+  const similarCandidates = scan.similarCandidates ?? [];
+
+  // C9 (AC3) — `comment` attaches a note to the TOP candidate's issue. A
+  // cross-project top candidate would mean writing into a FOREIGN project,
+  // which is exactly the false-link/over-merge class this feature must never
+  // perform. Reject it outright; the caller must pick a same-project candidate
+  // or a different `duplicateAction`.
+  if (duplicateAction === 'comment') {
+    const topSame = duplicateCandidates[0];
+    const topCross = similarCandidates[0];
+    if (topCross && (!topSame || topCross.score > topSame.score)) {
+      throw new InvalidArgumentError(
+        'duplicateAction',
+        `"comment" cannot target a cross-project candidate (top cross-project match uid="${topCross.uid}", project "${
+          topCross.provenance?.projectUid ?? '?'
+        }") — a reviewed similar_to link is written with relate; comment may only attach to a same-project duplicate`
+      );
+    }
+  }
+
+  // BUG 4e8fce2a — a DEGRADED scan must never be silently treated as "no
+  // candidates" when the caller asked to be protected from duplicates.
+  // `duplicateAction:'abort'` is exactly that request. The degraded shapes are
+  // discriminated by REASON, because only one of them is a persistent
+  // configuration absence that can never resolve on its own:
+  //
+  //  - `no-embed-query`: the backend is mounted but wired WITHOUT
+  //    `embedQuery`, so the calibrated (vector) channel can NEVER run — a
+  //    persistent configuration absence the operator must fix. `abort` fails
+  //    CLOSED: nothing is written and the refusal is surfaced
+  //    (`reason:'duplicate-scan-degraded'`).
+  //  - `no-vector-scores`: the calibrated channel ran but no in-scope
+  //    candidate carried a `vecScore` (an empty or `modelId`-mismatched
+  //    space). At read time this is INDISTINGUISHABLE from benign on-write
+  //    embedding lag — on-write embedding is fire-and-forget by default
+  //    (`awaitEmbed` is opt-in and no production caller sets it), so a rapid
+  //    second create into a not-yet-embedded project is a normal transient,
+  //    NOT a broken install. Filing therefore PROCEEDS and carries the
+  //    `duplicateScanDegraded` signal below; refusing here would wrongly block
+  //    a legitimate create (§6.4: the miss is "a missed warning, not a
+  //    correctness defect").
+  //  - `no-search-backend`: the operator never mounted semantic dedupe at all.
+  //    Filing must not hard-fail merely because the feature is unwired (§6.4
+  //    point 4 and `IDuplicateScanHandle`'s own posture), so it also PROCEEDS
+  //    — carrying the signal, so it is never SILENT about it.
+  //
+  // Either way this leaves the genuine zero-candidate case (an empty project,
+  // `degraded:false`) proceeding exactly as §6.4 point 3 specifies.
+  // `'force'`/`'comment'` are explicit "write anyway"/"attach anyway" intents
+  // and proceed, but still carry the degradation signal.
+  if (
+    scan.degraded &&
+    scan.degradedReason === 'no-embed-query' &&
+    duplicateAction === 'abort'
+  ) {
+    return {
+      created: false,
+      reason: 'duplicate-scan-degraded',
+      duplicateScanDegraded: true,
+      ...(scan.degradedReason !== undefined
+        ? { duplicateScanDegradedReason: scan.degradedReason }
+        : {}),
+    };
+  }
 
   // §6.4 point 3: `'abort'` (default) with ≥1 candidate at/above threshold —
   // nothing is written, not even inside a transaction that immediately rolls
@@ -669,8 +938,22 @@ export async function createIssue(
       created: false,
       reason: 'duplicate-suppressed',
       duplicateCandidates,
+      ...(similarCandidates.length > 0 ? { similarCandidates } : {}),
     };
   }
+
+  // The degradation signal carried onto every PROCEEDING outcome (force,
+  // comment, and the unconfigured-backend abort path) so a caller always
+  // learns the scan did not actually run a calibrated comparison. Empty on a
+  // healthy scan, so those results are byte-for-byte unchanged.
+  const degradedSignal = scan.degraded
+    ? {
+        duplicateScanDegraded: true as const,
+        ...(scan.degradedReason !== undefined
+          ? { duplicateScanDegradedReason: scan.degradedReason }
+          : {}),
+      }
+    : {};
 
   // §4b/§8 AC-4 — captured from INSIDE the transaction closure (the only
   // place the freshly-minted issue's rowid is ever in scope) but read only
@@ -683,7 +966,7 @@ export async function createIssue(
   let embeddedIssue: { rowid: number; uid: string } | undefined;
 
   const outcome = await executeWriteTransaction(
-    handle,
+    { ...handle, verb: 'create' },
     async (tx: AdapterTransaction) => {
       // ONE timestamp for every row this logical write produces — the catalog
       // mints, the issue node, each citation node, and every edge. Captured here
@@ -724,6 +1007,8 @@ export async function createIssue(
           created: false,
           commentedOn: { uid: targetIssue.uid, noteId: noteNode.uid },
           duplicateCandidates,
+          ...(similarCandidates.length > 0 ? { similarCandidates } : {}),
+          ...degradedSignal,
         };
       }
 
@@ -739,6 +1024,11 @@ export async function createIssue(
           : await resolveDefaultComponentTx(tx, {
               projectRowid: project.rowid,
             });
+      // C1 AC8 — a supplied component that resolved is 'explicit'; none
+      // supplied means the reserved `(root)` default was used. A supplied
+      // component that failed to resolve threw above, so it is never here.
+      const placementResolved: 'explicit' | 'default-root' =
+        input.component !== undefined ? 'explicit' : 'default-root';
 
       const kindName = input.kind ?? policy.defaultKind ?? 'issue';
       const kindRow = await mintOrResolveCatalogTx(tx, {
@@ -749,11 +1039,15 @@ export async function createIssue(
       enforceAllowedSet(policy.allowedKinds, 'kind', kindRow.name);
 
       const statusName = input.status ?? policy.defaultStatus ?? 'open';
-      const statusRow = await mintOrResolveCatalogTx(tx, {
-        catalogKind: 'status',
+      // `mintOrResolveStatusTx` seeds `terminal` from the frozen reserved table
+      // (`catalog.ts`) on a miss — never a hardcoded `terminal:false` here. A
+      // reserved terminal name (`closed`, …) seeds `terminal:true`; every other
+      // name keeps the `terminal:false` default (SPEC.md §6.3.2). See that
+      // function's doc comment for why the seed, not a read-time name, is the
+      // source of truth (ADR-0002 D1).
+      const statusRow = await mintOrResolveStatusTx(tx, {
         ref: statusName,
         at: now,
-        mintMetadata: async () => ({ terminal: false }),
       });
       enforceAllowedSet(policy.allowedStatuses, 'status', statusRow.name);
 
@@ -784,8 +1078,11 @@ export async function createIssue(
         priority: priorityRow?.name,
       });
 
-      const issueMetadata: Record<string, unknown> = {};
+      // C6 — seed the monotonic content revision (never-mutated issue reads 0;
+      // this makes it explicit on first write rather than relying on the default).
+      const issueMetadata: Record<string, unknown> = { revision: 0 };
       if (input.assignee !== undefined) issueMetadata.assignee = input.assignee;
+      if (gitContext !== undefined) issueMetadata.gitContext = gitContext;
 
       const issue = await writeNodeTx(tx, {
         kind: 'issue',
@@ -868,44 +1165,35 @@ export async function createIssue(
         typePolicy: handle.typePolicy,
       });
 
+      // (A-AC5 I2) The primary placement is also a membership row, so
+      // membership reads need no special case for an issue that cites nothing.
+      await reconcileMembershipTx(tx, handle, {
+        issueRowid: issue.rowid,
+        issueUid: issue.uid,
+        at: now,
+      });
+
+      // Each citation is the SAME node+edge write `addCitation` performs,
+      // through the SAME helper — so filing-time and after-the-fact citation
+      // writes can never diverge. The sha is already computed (and
+      // policy-gated) BEFORE this transaction opened, above; this loop never
+      // re-reads the filesystem inside the write lock (finding 2).
+      for (let i = 0; i < citations.length; i += 1) {
+        await appendCitationTx(tx, handle, {
+          issueRowid: issue.rowid,
+          issueUid: issue.uid,
+          citation: citations[i],
+          verification: citationShas[i]!,
+          at: now,
+          deferMembershipReconcile: true,
+        });
+      }
       if (citations.length > 0) {
-        const hasCitationRule = await resolveEdgeKindTx(tx, 'has_citation');
-        for (let i = 0; i < citations.length; i += 1) {
-          const citation = citations[i];
-          // §8.5's sha is already computed (and policy-gated) BEFORE this
-          // transaction opened, above — see the `preResolvedProject`/
-          // `citationShas` block. This loop only writes the already-decided
-          // value; it never re-reads the filesystem inside the write lock
-          // (BUG blind-review finding 2).
-          const sha = citationShas[i];
-          const citationNode = await writeNodeTx(tx, {
-            at: now,
-            kind: 'citation',
-            name: citation.file,
-            content: citation.context ?? citation.file,
-            metadata: {
-              target: citation.file,
-              target_type: 'path',
-              sha,
-              line: citation.lines ?? null,
-              at: now,
-              symbol: citation.symbol ?? null,
-              blastRadius: citation.blastRadius ?? null,
-            },
-          });
-          await writeEdgeTx(tx, {
-            at: now,
-            srcRowid: issue.rowid,
-            srcUid: issue.uid,
-            srcKind: 'issue',
-            dstRowid: citationNode.rowid,
-            dstUid: citationNode.uid,
-            dstKind: 'citation',
-            rel: 'has_citation',
-            rule: hasCitationRule,
-            typePolicy: handle.typePolicy,
-          });
-        }
+        await reconcileMembershipTx(tx, handle, {
+          issueRowid: issue.rowid,
+          issueUid: issue.uid,
+          at: now,
+        });
       }
 
       await writeAudit({
@@ -933,12 +1221,16 @@ export async function createIssue(
           createdAt: now,
           assignee: input.assignee,
           author: authorRow.name,
+          ...(gitContext !== undefined ? { gitContext } : {}),
         },
         // §6.4 point 3: present on `'force'` when the scan found ≥1 candidate
         // (reported for the caller's own audit trail even though the write
         // proceeded) — absent on a zero-candidate scan, per this file's own
         // `ICreateIssueResult` doc comment.
         ...(duplicateCandidates.length > 0 ? { duplicateCandidates } : {}),
+        ...(similarCandidates.length > 0 ? { similarCandidates } : {}),
+        ...degradedSignal,
+        placementResolved,
       };
     }
   );

@@ -47,6 +47,7 @@
  * node" does not apply here because nothing changed.
  */
 
+import type { ISessionStamp } from './session-stamp.js';
 import type { AdapterTransaction } from '@adhd/sox-store-adapter';
 import {
   type IResolvedCatalogRow,
@@ -55,6 +56,7 @@ import {
   resolveEdgeKindTx,
   resolveProjectTx,
 } from './catalog.js';
+import { reconcileMembershipTx } from './membership.js';
 import { writeAudit } from './audit.js';
 import {
   InvalidArgumentError,
@@ -65,14 +67,14 @@ import {
   type IWriteStoreHandle,
   executeWriteTransaction,
   getNodeByRowidTx,
-  getNodeByUidTx,
   invalidateEdgeTx,
   nowISO,
   writeEdgeTx,
   resolveLiveIssueTx,
 } from './tx.js';
+import { nextRevision } from './revision.js';
 
-export interface IMoveIssueInput {
+export interface IMoveIssueInput extends ISessionStamp {
   /** The `issue` uid to move (§6.3, an "Issue verb"). */
   uid: string;
   /**
@@ -153,7 +155,7 @@ async function resolveOwningComponentTx(
     );
   }
   const row = await getNodeByRowidTx(tx, edge.src);
-  if (!row || row.kind !== 'component' || row.tInvalid !== null) {
+  if (row?.kind !== 'component' || row.tInvalid !== null) {
     throw new Error(
       `move: resolved component rowid=${edge.src} is missing, invalidated, or not a "component" node — ` +
         'graph invariant violation.'
@@ -186,7 +188,7 @@ async function resolveOwningProjectTx(
     );
   }
   const row = await getNodeByRowidTx(tx, edge.src);
-  if (!row || row.kind !== 'project' || row.tInvalid !== null) {
+  if (row?.kind !== 'project' || row.tInvalid !== null) {
     throw new Error(
       `move: resolved project rowid=${edge.src} is missing, invalidated, or not a "project" node — ` +
         'graph invariant violation.'
@@ -237,7 +239,7 @@ export async function move(
   assertNonBlank('by', input.by);
   assertNotBareRoleLiteral('by', input.by);
 
-  return executeWriteTransaction(handle, async (tx: AdapterTransaction) => {
+  return executeWriteTransaction({ ...handle, verb: 'move' }, async (tx: AdapterTransaction) => {
     const now = nowISO();
 
     const issueRow = await resolveLiveIssueTx(tx, input.uid);
@@ -309,6 +311,29 @@ export async function move(
       rule: ownsComponentRule,
       typePolicy: handle.typePolicy,
     });
+
+    // (A-AC5) the primary placement changed: re-derive the membership rows
+    // (old primary row dropped unless a citation still reaches it; new
+    // primary row written). `owns_component` — the single primary owner — was
+    // re-pointed above and is the only placement edge.
+    await reconcileMembershipTx(tx, handle, {
+      issueRowid: issueRow.rowid,
+      issueUid: issueRow.uid,
+      at: now,
+    });
+
+    // C6 — a real move bumps the issue's content revision.
+    await tx.executeRun(
+      'UPDATE node SET meta = ?, t_updated = ? WHERE rowid = ?',
+      [
+        JSON.stringify({
+          ...(issueRow.metadata ?? {}),
+          revision: nextRevision(issueRow.metadata),
+        }),
+        now,
+        issueRow.rowid,
+      ]
+    );
 
     await writeAudit({
       tx,

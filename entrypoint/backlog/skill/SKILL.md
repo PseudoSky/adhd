@@ -3,519 +3,84 @@ name: backlog-usage
 description: 'Use whenever filing, reading, claiming, transitioning, relating, or resolving a backlog issue — or registering a project/component/location — in ANY repo on this machine, via the `adhd-backlog` CLI / `mcp__backlog__*` tools, never by hand-editing a `BACKLOG.md` file. Examples: "log this bug", "file a debt item for the flaky test", "claim that issue", "what''s still open in this repo", "where does this tool live".'
 ---
 
-# `@adhd/backlog` usage
+# `adhd-backlog` quick reference
 
-`backlog` is a graph-backed, multi-agent backlog tool: issues, a project/
-component/location registry, and the relationships between them, all served
-from one store over four transports (CLI, MCP, HTTP, and in-process). This
-skill is the ONLY place the command surface and calling convention are
-documented — `AGENTS.md`/`CLAUDE.md` carry just a pointer to it.
-
-Identity is the global `uid` returned by `create`/`upsertProject`/etc. —
-never a family-scoped human-readable id. Every example below was run against
-the real built binary (`dist/index.js`) and its exact output is what is
-shown.
-
-## 1. Command surface — 14 verbs (plus `batch`), one calling convention
-
-**Every verb takes a single `--input` flag carrying one JSON object.** There
-are no per-field flags.
+Every verb takes ONE flag, `--input '<json>'` (a bare params object, not an
+`{input:…}` envelope; same params as `mcp__backlog__*`). Per-field flags do not
+exist. Only `search "<text>"` and `get <uid>` accept positionals. `<uid>` is a
+full uid or a unique 8+ hex-char prefix. Success is `{"ok":true,"data":…}`;
+failure is `{"ok":false,"error":{code,message}}` with a non-zero exit. Each
+line below is run by a test, so it is copy-paste correct.
 
 ```
-adhd-backlog backlog get                --input '<IIssueGetInput json>'
-adhd-backlog backlog query              --input '<IIssueQueryInput json>'
-adhd-backlog backlog lookup             --input '{"q": "<tool, file path, or URL>"}'
-adhd-backlog backlog create             --input '<ICreateIssueInput json>'
-adhd-backlog backlog update             --input '<IUpdateIssueInput json>'
-adhd-backlog backlog transition         --input '<ITransitionInput json>'
-adhd-backlog backlog claim              --input '<IClaimInput json>'
-adhd-backlog backlog relate             --input '<IRelateInput json>'
-adhd-backlog backlog move               --input '<IMoveIssueInput json>'
-adhd-backlog backlog upsert-project     --input '<IUpsertProjectInput json>'
-adhd-backlog backlog upsert-component   --input '<IUpsertComponentInput json>'
-adhd-backlog backlog upsert-location    --input '<IUpsertLocationInput json>'
-adhd-backlog backlog rm-location        --input '<IRmLocationInput json>'
-adhd-backlog backlog delete             --input '<IDeleteIssueInput json>'
-adhd-backlog batch action               --input '<IBatchActionInput json>'
+adhd-backlog get <uid>
+adhd-backlog get --input '{"uid":"<uid>"}'
+adhd-backlog search "flaky test" --limit 5
+adhd-backlog query --input '{"filter":{"status":"open","project":"demo"},"limit":10}'
+adhd-backlog create --input '{"title":"Fix the flaky test","body":"Why and where.","project":"demo","by":"claude:1"}'
+adhd-backlog claim --input '{"uid":"<uid>","by":"claude:1","action":"claim"}'
+adhd-backlog transition --input '{"uid":"<uid>","by":"claude:1","toStatus":"in-progress","note":"started"}'
+adhd-backlog update --input '{"uid":"<uid>","by":"claude:1","priority":"high"}'
+adhd-backlog relate --input '{"sourceUid":"<uid>","targetUid":"<uid2>","rel":"blocks","action":"add","by":"claude:1"}'
+adhd-backlog transition --input '{"uid":"<uid>","by":"claude:1","toStatus":"done","note":"fixed in abc123"}'
 ```
 
-The `backlog` segment in front of every verb (and `batch` in front of
-`action`) is a real, required part of the command — it is the CLI namespace
-each operation is mounted under, not decoration. Running `adhd-backlog
---help` (or an unknown command) prints the exact live shape of every input:
+Rules that bite:
 
-```
-$ adhd-backlog --help
-Available commands:
+- `by` is a real identity, `"name:instance"` (e.g. `"claude:1"`); a bare
+  role word like `"agent"` is refused.
+- File with the right `project` (and `component`); search before filing so you
+  update an existing item instead of duplicating it.
+- `update` with a `body` mints a successor uid (old one: `conflict` naming the
+  live one); `lookup` on a stale uid returns the live head + `forwardedFrom`.
+- Never edit `BACKLOG.md`; the graph is the source of truth.
+- A wrong `--input` shape fails with `invalid_argument` and prints the exact
+  working invocation; `adhd-backlog --help` lists every verb's live schema.
 
-  backlog claim  { input: { uid: string, by: string, action: enum, force?: boolean } }
-  backlog create  { input: { title: string, body: string, project: string, component?: string, kind?: string, status?: string, priority?: string, citations?: object[], author?: string, assignee?: string, by: string, duplicateAction?: enum, awaitEmbed?: boolean } }
-  backlog delete  { input: { uid: string, reason: string, by: string, awaitEmbed?: boolean } }
-  backlog get  { input: { uid: string, fields?: union[] } }
-  backlog lookup  { input: { q: string } }
-  backlog move  { input: { uid: string, toProject?: string, toComponent?: string, by: string } }
-  backlog query  { input: { text?: string, filter?: object, fields?: union[], sort?: enum, direction?: enum, limit?: number, offset?: number, after?: string, view?: enum, format?: enum, overlapAxis?: enum, overlapUids?: string[], staleAfterMin?: number } }
-  backlog relate  { input: { sourceUid: string, targetUid: string, rel: enum, action: enum, by: string } }
-  backlog rm-location  { input: { uid: string, by: string, reason?: string } }
-  backlog transition  { input: { uid: string, by: string, toStatus: string, note?: string, citations?: object[] } }
-  backlog update  { input: { uid: string, by: string, title?: string, body?: string, kind?: string, priority?: string, assignee?: string, author?: string, awaitEmbed?: boolean } }
-  backlog upsert-component  { input: { project: string, name: string, path?: string, description?: string, by: string } }
-  backlog upsert-location  { input: { component: string, project?: string, locType: enum, value: string, by: string } }
-  backlog upsert-project  { input: { name: string, path?: string, repoUrl?: string, monorepo?: boolean, description?: string, by: string } }
-  batch action  { input: { operation: enum, items: object[], concurrency?: number, mode?: enum, onItemError?: enum, itemTimeoutMs?: number } }
-```
+Other verbs: `add-citation attest delete embedding-status lookup merge-project
+move obligate open-curve part-of-rollup priority-matrix recheck remove
+remove-citation remove-note report restore rm-location rm-project spec-append
+spec-check timeline unobligate upsert-component upsert-location
+upsert-project` and `batch action`.
 
-Trust that output over anything hardcoded here — it is the live schema, not
-a stale copy of it.
+## Long reference (read only when the above is not enough)
 
-### Special commands — no `--input`, and not verbs
+`REFERENCE.md`, in this directory next to this file, holds the complete
+reference for the 33 verbs (plus `batch`): outcome envelopes and MCP tool names
+(§2), worked examples for every
+issue verb (§3), obligations and the actionability verdict (§4), spec revisions
+(§5), read views and catalogs (§6), the project/component/location registry and
+filing rules (§7), batch (§8), citations (§9), verifying writes (§10), stats
+(§11), and sessions and reservations (§13). Read only the section you need
+(`rg -n '^## ' REFERENCE.md` lists them), never the whole file.
 
-`serve`, `install-skill` (alias `install`), `search`, and `sandbox-path` are
-handled before the command table:
+## Testing record (a body convention; the backlog schema is unchanged)
 
-```
-adhd-backlog serve [--transport mcp|http|both] [--port N] [--host H]
-adhd-backlog install-skill [--host claude|codex|opencode|all] [--scope user|project]
-adhd-backlog search "<query text>" [--limit n]
-adhd-backlog sandbox-path
-```
+An item that changes behavior carries this section in its `body`. Read it back
+with `get` (`fields:["body"]`) or `query`; nothing validates it at the store.
 
-`sandbox-path` prints the resolved store location and exits without opening
-it — `{"namespace":"production"|"test"|"sandbox","adhdRoot":"…","dbPath":"…","embeddingEnabled":bool}`.
-Use it to confirm WHICH store a command would touch before running a write.
-Combined with the global `--namespace sandbox` flag (valid before any
-command) it reports the throwaway store that flag would mint, so you can
-check isolation without creating anything.
-
-Two conventions apply to every transcript below. **Uids are truncated with
-`…` for readability** — always pass the FULL value the previous call
-returned, never the ellipsis form. And **every invocation prints warnings on
-stderr** (telemetry, the embedding backend, onnxruntime) whether or not it
-succeeded; stdout carries the JSON envelope alone. Parse stdout, key on the
-exit code, and ignore stderr — it is noise, not a failure signal.
-
-`search "x" --limit 2` is the argv-flag shortcut for `backlog query --input
-'{"text":"x","limit":2}'` — same envelope, same exit codes, verified:
-
-```
-$ adhd-backlog search "auth module" --limit 5
-{"ok":true,"data":{"view":"list","items":[{"uid":"…","title":"Flaky test in auth module","kind":"issue","status":"closed","priority":"CRITICAL"}],"hasMore":false},"meta":{"total":1,"returned":1,"limit":5}}
+```text
+## Testing record
+change-class: new-behavior | defect-fix | refactor | configuration | dependency | boundary-contract | no-code | test-maintenance
+rigor: none | light | standard | deep
+triggers: <the triggers hit> | none
+ac: AC1 <criterion> ; AC2 <criterion> ; …
+not-testing: <failure modes left untested, and why> | none
+plan: <failure mode → tier → AC>
+expires: <date>
 ```
 
-`--namespace <value>` is a global flag valid before ANY command — it selects
-which declared store instance to resolve against: `production` (default),
-`test` (a persisted, non-ephemeral store), or `sandbox`. `--namespace
-sandbox` additionally diverts the invocation into a fresh throwaway store
-(`mkdtemp` + its own DB) instead of the real one, writes a real `config.yaml`
-there with `embedding.enabled: false` so a sandboxed run never pays a real
-model-load cost, and prints the path so you can pass `ADHD_ROOT=<path>` to
-reuse it across calls. Use it whenever you want to try a command without
-touching production data — verified:
-
-```
-$ adhd-backlog --namespace sandbox backlog upsert-project --input '{"name":"sandbox-demo","by":"claude:1"}'
-[backlog] --namespace sandbox: isolated store at /var/folders/.../backlog-sandbox-AL1cJH (not auto-deleted — pass ADHD_ROOT=... to reuse it, or remove it yourself when done)
-{"ok":true,"data":{"uid":"3ec19363-cd8c-4479-8d7f-c8e4e9f0948b","created":true,"project":{"uid":"3ec19363-cd8c-4479-8d7f-c8e4e9f0948b","name":"sandbox-demo"}}}
-```
-
-## 2. The outcome envelope — every verb, every transport
-
-Every verb returns one of exactly two shapes, always the same envelope
-regardless of transport:
-
-```jsonc
-{ "ok": true,  "data": { /* verb-specific payload */ }, "warnings": [], "meta": {} }
-{ "ok": false, "error": { "code": "item_not_found", "message": "…", "details": {} } }
-```
-
-Never assume an unwrapped payload — always read `envelope.data`. **This holds
-for every error a VERB itself reports** — a validation failure the operation's
-own logic detects (bad `limit`, unknown filter key, a terminal transition
-missing its citation) always comes back as `{"ok":false,"error":{...}}` on
-stdout, exit non-zero.
-
-It does NOT hold for a malformed `--input` on the CLI: a request that fails
-the outer ajv schema check — missing a required field, an unknown property,
-invalid JSON — never reaches a verb's own logic at all. That class prints an
-UNWRAPPED `{"code":"invalid_argument","message":"…","details":[...]}` (no
-`ok` key) to **stderr**, not stdout, still with the matching `invalid_argument`
-exit code below. A caller that only reads stdout per the envelope contract
-gets nothing at all for this — the single most common error shape a bad
-caller hits — so read stderr too whenever stdout is empty and the exit code
-is non-zero. There are exactly nine error codes for a verb's own reported
-failures, and the CLI's process exit code is derived from `error.code`:
-
-| code                  | exit | meaning                                                                                                          |
-| --------------------- | ---- | ---------------------------------------------------------------------------------------------------------------- |
-| `not_found`           | 4    | a referenced catalog entry (project/component/kind/status/priority) does not exist                               |
-| `item_not_found`      | 1    | the addressed issue `uid` does not exist                                                                         |
-| `invalid_argument`    | 2    | malformed flag or parameter shape                                                                                |
-| `validation`          | 2    | schema rejection — unknown filter key, unknown projection field, over-limit                                      |
-| `store_busy`          | 1    | store contention (busy/lease) — `details.retryable`/`retryAfterMs` say whether and how to retry; never hot-loop  |
-| `rag_not_configured`  | 1    | a semantic/similarity read with no embedding backend, or an empty vector space                                   |
-| `conflict`            | 1    | someone else holds the claim, a single-valued relation is taken, or a supersede raced                            |
-| `precondition_failed` | 1    | a gate refused the write — a terminal transition missing its required citation/note, or an unverifiable citation |
-| `internal`            | 1    | unclassified server-side failure                                                                                 |
-
-Success is always exit `0`.
-
-### MCP tool names
-
-Each verb is also an MCP tool once `.mcp.json` wires the server, named
-`backlog_<verb>` with the verb's own words snake_cased: `backlog_get`,
-`backlog_query`, `backlog_lookup`, `backlog_create`, `backlog_update`,
-`backlog_transition`, `backlog_claim`, `backlog_relate`, `backlog_move`,
-`backlog_upsert_project`, `backlog_upsert_component`,
-`backlog_upsert_location`, `backlog_rm_location`, `backlog_delete`, plus the
-un-namespaced `batch_action`.
-
-## 3. Issue verbs — worked examples
-
-Every mutating verb requires `by` — the acting identity, always
-`${agentName}:${instanceId}`, never a bare role literal like `"agent"`. A
-missing/blank `by` is rejected with `invalid_argument` before any write
-runs.
-
-**File a new issue.** `project` is RESOLVE-ONLY — `create` never mints one;
-register it first with `upsert-project` (§4). `component` is also resolve-only
-and defaults to the project's reserved `(root)` component when omitted — pass
-it, or the item is invisible to component-scoped scans (§4, "The filing rule"):
-
-```
-$ adhd-backlog backlog create --input '{
-  "title": "Flaky test in auth module",
-  "body": "The auth integration test times out intermittently.",
-  "project": "demo-project",
-  "by": "claude:1",
-  "priority": "HIGH"
-}'
-{"ok":true,"data":{"created":true,"uid":"a61ff0b6-a0f1-4189-9923-671f6cbacd4e","item":{"uid":"a61ff0b6-a0f1-4189-9923-671f6cbacd4e","title":"Flaky test in auth module","kind":"issue","status":"open","priority":"HIGH","project":"020e87f2-…","component":"dcf134ab-…","createdAt":"2026-09-17T01:22:56.056Z","author":"claude:1"}}}
-```
-
-Filing more than a handful of similar issues in a row? Use `batch action`
-(§5) instead of repeating this call.
-
-`create` runs a dedupe scan (FTS + semantic, when embeddings are configured)
-BEFORE writing. `duplicateAction` (default `'abort'`) controls what happens
-when the scan surfaces a candidate at/above the project's dedupe threshold:
-`'abort'` — nothing is written, `{created:false, reason:'duplicate-suppressed',
-duplicateCandidates}`; `'force'` — writes a genuinely new issue anyway,
-still reporting `duplicateCandidates`; `'comment'` — no new issue is
-written, a note is attached to the top-scoring candidate instead. A
-zero-candidate scan proceeds to a normal create regardless of
-`duplicateAction`. **Always inspect `duplicateCandidates` before forcing.**
-
-**Read one issue.** `get` returns a terse five-field card
-(`uid`/`kind`/`title`/`status`/`priority`) by default — ask for more
-explicitly:
-
-```
-$ adhd-backlog backlog get --input '{"uid":"a61ff0b6-…"}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","title":"Flaky test in auth module","kind":"issue","status":"open","priority":"HIGH"}}
-
-$ adhd-backlog backlog get --input '{"uid":"a61ff0b6-…","fields":["body","citations"]}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","body":"The auth integration test times out intermittently.","citations":[]}}
-```
-
-(`backlog get`'s own `--help` line prints `{ input: union }` — the one verb
-whose live schema is vaguer than this page. Use the shape above.)
-
-The full field vocabulary is `uid, title, kind, status, priority, project,
-component, createdAt, updatedAt, assignee, author, closedAt` (cheap/plain)
-plus `body, citations, notes, auditTrail, blockers, related, _score,
-_vector` (opt-in only — each costs a genuine extra read, so none is in the
-default card).
-
-**Search/filter/page issues:**
-
-```
-$ adhd-backlog backlog query --input '{"filter":{"project":"demo-project","status":"open"},"limit":10}'
-{"ok":true,"data":{"view":"list","items":[{"uid":"a61ff0b6-…","title":"Flaky test in auth module","kind":"issue","status":"open","priority":"HIGH"}],"hasMore":false},"meta":{"total":1,"returned":1,"limit":10}}
-```
-
-`query.view` (default `'list'`) selects the result shape: `list` · `ready` ·
-`graph` · `order` · `stale` · `similar` · `overlap`. `text` is the
-natural-language form — routed to `filter.semantic` when a populated vector
-space can rank it, or `filter.grep` (keyword FTS) otherwise; never set
-`text` alongside `filter.semantic`/`filter.grep` yourself. Pagination is
-truthful: `meta.total` is the count before `limit`/`offset`, `meta.returned`
-is `data.items.length`, and a page cut short for any reason other than your
-own `limit` sets `meta.truncated`.
-
-**Edit an existing issue.** A `body` change supersedes the issue (mints a
-fresh `uid`); every other field edits in place. `status` is not editable
-here — use `transition`:
-
-```
-$ adhd-backlog backlog update --input '{"uid":"a61ff0b6-…","by":"claude:1","priority":"CRITICAL"}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","changed":["priority"]}}
-```
-
-**Move an issue to a new status.** A terminal `toStatus` REQUIRES `citations`
-only when the project's policy turns citation enforcement ON — `citationRequired`
-defaults to `false`, so out of the box no citation is required. When a project
-HAS turned it on, citations must be verifiable against the project's own
-filesystem path — an unverifiable citation is rejected with `precondition_failed`:
-
-```
-$ adhd-backlog backlog transition --input '{
-  "uid": "a61ff0b6-…", "by": "claude:1", "toStatus": "closed",
-  "note": "fixed",
-  "citations": [{ "file": "packages/auth/src/index.ts", "lines": "1-1" }]
-}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","fromStatus":"open","toStatus":"closed","transitionUid":"8b802b1b-…"}}
-```
-
-**`toStatus` is an open catalog, not a fixed enum.** `open`/`claimed`/
-`closed` are the conventional names, not the permitted set. An unresolved
-NAME is not an error — it MINTS a new status (`terminal:false`) and the
-transition succeeds, exactly as `create`'s own `status` field behaves. Only a
-uid-SHAPED reference resolving to nothing is rejected, with `not_found`:
-
-```
-$ adhd-backlog backlog transition --input '{"uid":"a61ff0b6-…","by":"claude:1","toStatus":"awaiting-review","note":"n"}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","fromStatus":"open","toStatus":"awaiting-review","transitionUid":"f52b0f50-…"}}
-```
-
-So a typo becomes a real status rather than an error, and the issue silently
-leaves the set `filter.status:"open"` returns. Treat the status name as
-load-bearing input: pass one you can spell, or read the catalog first.
-
-**Claim / renew / release protocol (multi-agent use).** Claiming is
-idempotent for the SAME claimant — a second `action:"claim"` from the same
-`by` returns `status:"renewed"` rather than a contention error, so retrying
-after a lost response is always safe. A
-long-running task renews periodically; every exit path releases
-unconditionally (a no-op if already unclaimed):
-
-```
-$ adhd-backlog backlog claim --input '{"uid":"a61ff0b6-…","by":"claude:1","action":"claim"}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","status":"claimed","claimedBy":"claude:1","claimedAt":"2026-09-17T01:24:31.896Z"}}
-
-$ adhd-backlog backlog claim --input '{"uid":"a61ff0b6-…","by":"claude:1","action":"renew"}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","status":"renewed","claimedBy":"claude:1","claimedAt":"2026-09-17T01:24:33.468Z"}}
-
-$ adhd-backlog backlog claim --input '{"uid":"a61ff0b6-…","by":"claude:1","action":"release"}'
-{"ok":true,"data":{"uid":"a61ff0b6-…","status":"released"}}
-```
-
-**Link two issues.** `rel` is one of `relates_to`, `supersedes`, `blocks`,
-`duplicate_of`, `part_of` — NOT the bare word `"related"`:
-
-```
-$ adhd-backlog backlog relate --input '{"sourceUid":"777c5e33-…","targetUid":"a61ff0b6-…","rel":"relates_to","action":"add","by":"claude:1"}'
-{"ok":true,"data":{"sourceUid":"777c5e33-…","targetUid":"a61ff0b6-…","rel":"relates_to","action":"add","noop":false}}
-```
-
-`noop:true` means `add` found an already-live matching edge, or `remove`
-found none — no edge was written and no audit row produced; never assume
-every call was a fresh write. `targetUid` may belong to a different project
-than `sourceUid`.
-
-**Move an issue to a different project/component.** `toProject`/
-`toComponent` are RESOLVE-ONLY, never minted — register the destination
-first with `upsert-project`/`upsert-component` if it doesn't exist yet:
-
-```
-$ adhd-backlog backlog move --input '{"uid":"777c5e33-…","toProject":"demo-project","by":"claude:1"}'
-{"ok":true,"data":{"uid":"777c5e33-…","noop":false,"fromProject":"38b9af5d-…","toProject":"020e87f2-…","fromComponent":"22113591-…","toComponent":"dcf134ab-…"}}
-```
-
-**Soft-delete an issue.** `reason` is REQUIRED. The node is closed off
-bi-temporally, never physically removed — its audit trail and every edge
-pointing at it remain readable:
-
-```
-$ adhd-backlog backlog delete --input '{"uid":"777c5e33-…","reason":"duplicate of tracked work","by":"claude:1"}'
-{"ok":true,"data":{"uid":"777c5e33-…","invalidated":true}}
-```
-
-## 4. Registry — project / component / location
-
-The registry answers **"where does this live, and what do I file the bug
-against?"** in one call, before you `rg`/search for it.
-
-### The model
-
-- **project** — one repo/workspace root, registered with its filesystem `path`
-  and/or git `repoUrl`. ONE canonical row per logical repo (`adhd`,
-  `sox-ecosystem`). Every issue verb RESOLVES a project by name or `uid` and
-  **never mints one** — an unknown project name is `not_found` (exit 4).
-- **component** — a path *within* that project (`entrypoint/backlog`,
-  `tools/nx-plugins/build`), resolved-only within its project. `upsert-project`
-  mints exactly ONE reserved component, `(root)`, per project; `create`
-  defaults an omitted `component` to it. **No other component is ever
-  auto-created** — an unknown component name is `not_found`, never a new row.
-- **location** — a tool name, file path, or URL owned by a component; the thing
-  `lookup` resolves.
-
-### The filing rule — file every item with the right project AND component
-
-A component-less item is not an error: it lands on `(root)` and is then
-**invisible to every component-scoped query** (`filter.component:"…"`), while
-still appearing in a project-scoped one. That is the misfiling signature —
-`get <uid>` finds the item, but the component scan that should list it never
-does. So, before filing:
-
-1. Discover the exact registered names:
-   `adhd-backlog query --input '{"view":"projects"}'` and
-   `adhd-backlog query --input '{"view":"components","filter":{"project":"<p>"}}'`.
-2. Register anything missing with `upsert-project`/`upsert-component` FIRST.
-3. `create` with both `project` and `component`.
-
-A component-scoped scan is how a repo's own work is found (e.g.
-`filter.component:"entrypoint/backlog"` = 113 items; project `adhd` = 821); an
-item filed on `(root)` is invisible to it.
-
-### When to use each registry verb
-
-| verb | use it when | idempotent key |
-| --- | --- | --- |
-| `upsert-project` | registering/updating a repo or workspace root; also mints its `(root)` component | `name` |
-| `upsert-component` | registering/updating a path *inside* an already-registered project | `(project, name)` |
-| `upsert-location` | pointing a tool/file/URL at its owning component so `lookup` resolves it | `(component, locType, value)` |
-| `rm-location` | retiring a location (soft-invalidate) | `uid` |
-
-All four are create-or-update by that key — never a duplicate row — and all
-require `by`.
-
-**Register or update a project** (create-or-update by `name`; also mints the
-project's reserved default component `(root)` on first creation):
-
-```
-$ adhd-backlog backlog upsert-project --input '{"name":"demo-project","path":"/tmp/demo","by":"claude:1"}'
-{"ok":true,"data":{"uid":"020e87f2-…","created":true,"project":{"uid":"020e87f2-…","name":"demo-project","path":"/tmp/demo"}}}
-```
-
-**Register or update a component** (create-or-update by `(project, name)`;
-`project` is resolve-only):
-
-```
-$ adhd-backlog backlog upsert-component --input '{"project":"demo-project","name":"auth-service","path":"packages/auth","by":"claude:1"}'
-{"ok":true,"data":{"uid":"41a61c6d-…","created":true,"component":{"uid":"41a61c6d-…","name":"auth-service","projectUid":"020e87f2-…","path":"packages/auth"}}}
-```
-
-**Register a location** — a tool name, file path, or URL owned by a
-component. A bare component NAME requires `project` to disambiguate it (a
-`uid` never does):
-
-```
-$ adhd-backlog backlog upsert-location --input '{"component":"auth-service","project":"demo-project","locType":"path","value":"packages/auth/src/index.ts","by":"claude:1"}'
-{"ok":true,"data":{"uid":"a4b0dd6b-…","created":true,"location":{"uid":"a4b0dd6b-…","locType":"path","value":"packages/auth/src/index.ts","componentUid":"41a61c6d-…"}}}
-```
-
-**Resolve a tool, file, or URL to its owning project/component** — the
-go-to before searching for "which repo owns this?":
-
-```
-$ adhd-backlog backlog lookup --input '{"q":"packages/auth/src/index.ts"}'
-{"ok":true,"data":{"project":{"uid":"020e87f2-…","name":"demo-project","path":"/tmp/demo"},"component":{"uid":"41a61c6d-…","name":"auth-service","path":"packages/auth"},"location":{"uid":"a4b0dd6b-…","locType":"path","value":"packages/auth/src/index.ts"}}}
-```
-
-`lookup` classifies `q` automatically as a tool name, file path, or URL —
-it only resolves against LOCATIONS already registered via `upsert-location`,
-never against a bare project/component name. An unregistered value returns
-`not_found` (exit 4); a path miss falls back to a suffix/prefix scan before
-giving up, and reports a `hint` when only a partial match was found — never
-a silent empty result.
-
-**Remove a location** (soft-invalidate by `uid`):
-
-```
-$ adhd-backlog backlog rm-location --input '{"uid":"a4b0dd6b-…","by":"claude:1","reason":"tool renamed"}'
-{"ok":true,"data":{"uid":"a4b0dd6b-…","invalidated":true}}
-```
-
-**List every project/component/location in the registry** — the go-to for
-"what does this repo have registered?" without hand-rolling a scan. This is
-`query`'s `view:"projects"`/`"components"`/`"locations"` (not a separate
-verb): every live row of that kind, optionally scoped by `filter.project`
-(and, for `locations`, `filter.component`):
-
-```
-$ adhd-backlog backlog query --input '{"view":"projects"}'
-{"ok":true,"data":{"view":"projects","items":[{"uid":"020e87f2-…","name":"demo-project","path":"/tmp/demo"}]}}
-
-$ adhd-backlog backlog query --input '{"view":"components","filter":{"project":"demo-project"}}'
-{"ok":true,"data":{"view":"components","items":[{"uid":"41a61c6d-…","name":"auth-service","projectUid":"020e87f2-…","path":"packages/auth"},{"uid":"…","name":"(root)","projectUid":"020e87f2-…"}]}}
-
-$ adhd-backlog backlog query --input '{"view":"locations","filter":{"component":"auth-service","project":"demo-project"}}'
-{"ok":true,"data":{"view":"locations","items":[{"uid":"a4b0dd6b-…","locType":"path","value":"packages/auth/src/index.ts","componentUid":"41a61c6d-…"}]}}
-```
-
-### Filing hazards (real, observed on this machine)
-
-1. **Duplicate project identities.** The same repo can exist as TWO project
-   rows — one path-derived, one repo-derived — and an item lands under
-   whichever name you pass. Live split (2026-09-22): `sox-ecosystem` (path,
-   732 items) vs `PseudoSky/sox-ecosystem` (no path, 0); `claude-agents`
-   (path, 47) vs `PseudoSky/claude-agents` (0); `claude-tools` (55) vs
-   `QuSecure/claude-tools` (17); `dot` (1) vs `id8/dot` (2). Prefer the row
-   that carries a `path` (and, for an active repo, the bulk of items) — an
-   item under the other row is invisible to a query scoped to the first.
-   (`adhd` is already reconciled to one row; `PseudoSky/adhd` does not exist.)
-2. **Store/scope confusion — an item can land in a store nobody reads.**
-   `adhd-backlog sandbox-path` reports the store a command will touch. The
-   production store is `~/.adhd/backlog/production/data/backlog-v2.db`;
-   `--namespace test` is a DIFFERENT file (`…/test/data/backlog.db`), and
-   `ADHD_BACKLOG_SCOPE=project` moves the store under `<repo>/.adhd/…`. A build
-   that writes a per-repo namespace (e.g. `entrypoint/backlog` on `main`) files
-   items that are silently absent from production — no error, just a missing
-   row (filed as 49ce83b8). Run `sandbox-path` before a write you care about,
-   and file through the production CLI only.
-
-## 5. Batch — N-way fan-out over one operation
-
-`batch action` runs the SAME operation over many items. `operation` is the
-mounted operation id, namespaced as `backlog/<verb>` (not the bare verb
-name), and each entry in `items` wraps its payload under `input`:
-
-```
-$ adhd-backlog batch action --input '{
-  "operation": "backlog/create",
-  "items": [
-    { "input": { "title": "Batch item one", "body": "first",  "project": "demo-project", "by": "claude:1" } },
-    { "input": { "title": "Batch item two", "body": "second", "project": "demo-project", "by": "claude:1" } }
-  ]
-}'
-[{"index":0,"status":"fulfilled","value":{"ok":true,"data":{"created":true,"uid":"874dfa26-…", …}}},
- {"index":1,"status":"fulfilled","value":{"ok":true,"data":{"created":true,"uid":"e071b0b8-…", …}}}]
-```
-
-Each result is `{index, status:'fulfilled', value}` or `{index,
-status:'rejected', reason}` — `value`/`reason` is the SAME outcome envelope
-`backlog/<verb>` would return standalone, so a batched item's own `ok`/
-`error.code` still applies. `mode` (`'parallel'` default · `'serial'` ·
-`'chained'`), `onItemError` (`'continue'` default · `'abort'`), and
-`concurrency`/`itemTimeoutMs` govern how the fan-out runs. The valid
-`operation` values are exactly the 14 issue/registry verbs above, each
-prefixed `backlog/` — passing a bare verb name (`"create"`) is rejected with
-`invalid_argument` naming the full list.
-
-## 6. Citations — structured, not hand-typed markdown
-
-A citation is `{ file, lines?, context?, symbol? }`. Pass `citations` on
-`create` or on the `transition` that moves an issue into a terminal status —
-required and enforced whenever the project's policy demands it (the
-default): a terminal transition with no citations, or with an unverifiable
-one, is rejected with `precondition_failed`. "Unverifiable" means the file
-could not be confirmed to exist under the project's own registered path —
-never resolved outside it. The verification gate applies only when the
-project HAS a registered path; a project with no `path` cannot hash any
-citation target at all, so its citations are accepted and recorded with
-`sha: "unverified"`.
-
-Name a `symbol` on a citation to get best-effort blast-radius enrichment for
-free — the store shells out to `gitnexus impact <symbol>` at write time
-(bounded timeout, never blocks or fails the write) and stamps the citation's
-`blastRadius` when gitnexus is installed and the repo is indexed. Absence of
-`blastRadius` on a citation that named a `symbol` means "not enriched," never
-"confirmed zero blast radius."
-
-## 7. Verify writes from a NEW process
-
-An MCP `backlog_get` served by a long-lived `serve` process can answer out
-of that process's own in-memory/uncheckpointed state. After a write you
-care about, verify by running the `adhd-backlog` CLI in a fresh shell — a
-genuinely new process — rather than re-reading through the same live MCP
-session.
+- `change-class` is one of the eight values. `rigor` is derived by the
+  repository's routing command and recorded, never chosen. `ac:` ids are stable
+  and are what tests cite. `expires:` appears only on exception items.
+- **Regression-test evidence (presence only).** Declare an evidence obligation
+  of the existing kind: `obligate` with `applies_to:{"to":"done"}`,
+  `requirement:{"op":"evidence","kind":"regression-test"}`, `on_fail:"warn"`
+  (`"block"` once the repository enforces it), then `attest` with
+  `claim:{"kind":"regression-test"}` and `anchor:{"locator":"path:<test file>",…}`
+  (the project path must be a git work tree to verify). The store checks that
+  evidence exists, not that it passes.
+- **Exceptions and retention work are ordinary items.** An exception carries an
+  `expires:` line in its Testing record and a `relates_to` relation to the item
+  it excuses. A retention ticket is an ordinary item citing its group's standing
+  review item.

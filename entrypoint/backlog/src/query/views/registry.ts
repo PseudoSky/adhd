@@ -16,14 +16,18 @@
 
 import type { GraphBackend, NodeRecord } from '@adhd/sox-graph-store';
 import {
+  AmbiguousReferenceError,
   CatalogNotFoundError,
   InvalidArgumentError,
 } from '../../write/errors.js';
 import {
   isUidShaped,
+  resolveLogicalIssue,
+  resolveUidPrefix,
   tryResolveComponentRef,
   tryResolveRef,
 } from '../resolve.js';
+import { isUidPrefixShaped } from '../../write/uid-prefix.js';
 import {
   type IComponentDetail,
   type IComponentSummary,
@@ -33,6 +37,7 @@ import {
   type ILookupResult,
   type IProjectDetail,
   type IProjectSummary,
+  type IRegistryFinding,
   type IRegistryQueryFilter,
   MAX_QUERY_LIMIT,
 } from '../types.js';
@@ -82,6 +87,146 @@ function toLocationSummary(n: NodeRecord): ILocationSummary {
         ? n.metadata.componentUid
         : '',
   };
+}
+
+// ---------------------------------------------------------------------------
+// registry-orphans — the project-identity detector (39799f8e, S02.C4 / AC16)
+// ---------------------------------------------------------------------------
+
+/** The identity keys a project is compared on, strongest evidence first. */
+export type IIdentityEvidence = 'repoUrl' | 'path' | 'name-suffix';
+
+/**
+ * Normalize one project's identity along ONE axis.
+ *
+ * - `repoUrl`: lowercased, scheme / `user@` / trailing `.git` / trailing slash
+ *   stripped, `host:org/repo` (scp form) folded to `host/org/repo`.
+ * - `path`: the canonical absolute path (no trailing slash).
+ * - `name-suffix`: the lowercased segment after the last `/` of the NAME.
+ *
+ * Pure. A `name-suffix` match is evidence for a REVIEWED merge, never an
+ * auto-merge (ADR-0007 D3: never auto-links).
+ */
+export function normalizeProjectIdentity(
+  p: { name: string; path?: string; repoUrl?: string },
+  evidence: IIdentityEvidence
+): string | undefined {
+  if (evidence === 'repoUrl') {
+    if (p.repoUrl === undefined || p.repoUrl.trim() === '') return undefined;
+    let u = p.repoUrl.trim().toLowerCase();
+    u = u.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^[^@/]+@/, '');
+    u = u.replace(/^([^/:]+):(?!\/)/, '$1/');
+    u = u.replace(/\/+$/, '').replace(/\.git$/, '').replace(/\/+$/, '');
+    return u === '' ? undefined : u;
+  }
+  if (evidence === 'path') {
+    if (p.path === undefined || p.path.trim() === '') return undefined;
+    const t = p.path.trim().replace(/\/+$/, '');
+    return t === '' ? '/' : t;
+  }
+  const name = p.name.trim().toLowerCase();
+  if (name === '') return undefined;
+  const suffix = name.slice(name.lastIndexOf('/') + 1);
+  return suffix === '' ? undefined : suffix;
+}
+
+const IDENTITY_EVIDENCE_ORDER: readonly IIdentityEvidence[] = ['repoUrl', 'path', 'name-suffix'];
+
+/**
+ * `query {view:"registry-orphans"}` — the typed findings behind a registry that
+ * lists one project per identity. Three finding kinds:
+ *
+ * - `duplicate-identity`: two or more LIVE projects share a normalized identity.
+ *   Each distinct set of uids is reported ONCE, under its strongest evidence.
+ *   The second project is reported here, never hidden from `view:"projects"`.
+ * - `component-project-mismatch`: a live component whose `meta.projectUid`
+ *   disagrees with the project its live `owns_project` edge comes from.
+ * - `empty-project`: a live project with no issue owned through any of its
+ *   components and no location registered on any of them.
+ *
+ * Retired (merged) projects carry `t_invalid` and are never examined. After
+ * `merge-project` folds a duplicate into its survivor the finding disappears.
+ */
+export async function listRegistryFindings(
+  graph: GraphBackend
+): Promise<IRegistryFinding[]> {
+  const projects = await graph.queryNodes({ kind: 'project', liveOnly: true });
+  const components = await graph.queryNodes({ kind: 'component', liveOnly: true });
+  const locations = await graph.queryNodes({ kind: 'location', liveOnly: true });
+  const ownsProject = await graph.getEdges({ rel: 'owns_project' });
+  const ownsComponent = await graph.getEdges({ rel: 'owns_component' });
+
+  const findings: IRegistryFinding[] = [];
+
+  // duplicate-identity
+  const reported = new Set<string>();
+  for (const evidence of IDENTITY_EVIDENCE_ORDER) {
+    const groups = new Map<string, string[]>();
+    for (const n of projects) {
+      const summary = toProjectSummary(n);
+      const key = normalizeProjectIdentity(summary, evidence);
+      if (key === undefined) continue;
+      const list = groups.get(key);
+      if (list) list.push(n.uid);
+      else groups.set(key, [n.uid]);
+    }
+    for (const [normalized, uids] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      if (uids.length < 2) continue;
+      const sorted = [...uids].sort();
+      const setKey = sorted.join('|');
+      if (reported.has(setKey)) continue;
+      reported.add(setKey);
+      findings.push({ kind: 'duplicate-identity', projectUids: sorted, evidence, normalized });
+    }
+  }
+
+  // component-project-mismatch
+  const projectById = new Map(projects.map((p) => [p.id, p]));
+  const edgeProjectOfComponent = new Map<number, string>();
+  for (const e of ownsProject) {
+    const p = projectById.get(e.src);
+    if (p) edgeProjectOfComponent.set(e.dst, p.uid);
+  }
+  for (const c of components) {
+    const meta =
+      typeof c.metadata?.projectUid === 'string' ? c.metadata.projectUid : '';
+    const edge = edgeProjectOfComponent.get(c.id) ?? null;
+    if (edge === null || edge !== meta) {
+      findings.push({
+        kind: 'component-project-mismatch',
+        componentUid: c.uid,
+        metaProjectUid: meta,
+        edgeProjectUid: edge,
+      });
+    }
+  }
+
+  // empty-project
+  const componentsByProject = new Map<string, Set<number>>();
+  for (const [componentId, projectUid] of edgeProjectOfComponent) {
+    const set = componentsByProject.get(projectUid) ?? new Set<number>();
+    set.add(componentId);
+    componentsByProject.set(projectUid, set);
+  }
+  const componentUidById = new Map(components.map((c) => [c.id, c.uid]));
+  const liveComponentIds = new Set(components.map((c) => c.id));
+  const componentsWithIssues = new Set<number>();
+  for (const e of ownsComponent) {
+    if (liveComponentIds.has(e.src)) componentsWithIssues.add(e.src);
+  }
+  const componentsWithLocations = new Set<string>();
+  for (const l of locations) {
+    if (typeof l.metadata?.componentUid === 'string') componentsWithLocations.add(l.metadata.componentUid);
+  }
+  for (const p of projects) {
+    const comps = componentsByProject.get(p.uid) ?? new Set<number>();
+    const hasIssue = [...comps].some((id) => componentsWithIssues.has(id));
+    const hasLocation = [...comps].some((id) => componentsWithLocations.has(componentUidById.get(id) ?? ''));
+    if (!hasIssue && !hasLocation) {
+      findings.push({ kind: 'empty-project', projectUid: p.uid, reason: 'no-issues-no-locations' });
+    }
+  }
+  return findings;
 }
 
 /** `query --input '{"view":"projects"}'` (§3a) — every live `project` row, optionally narrowed by `filter.project` (name/uid substring is NOT supported here; pass the exact ref — this is a listing view, not a search). */
@@ -296,15 +441,18 @@ export async function getRegistryDetail(
     };
   }
 
-  // location — uid only (no independent business name, §3a)
-  if (!isUidShaped(input.name))
+  // location — uid only (no independent business name, §3a). An exact uid or
+  // a UNIQUE uid prefix resolves; `resolveUidPrefix` throws
+  // `AmbiguousReferenceError` on a multi-match and `CatalogNotFoundError` on a
+  // miss, exactly as the previous exact-only read did.
+  if (!isUidShaped(input.name) && !isUidPrefixShaped(input.name))
     throw new InvalidArgumentError(
       'name',
       'a location has no name — pass its uid'
     );
-  const location = await graph.getNodeByUid(input.name);
-  if (!location || location.kind !== 'location' || location.tInvalid)
-    throw new CatalogNotFoundError('location', input.name);
+  const location = await resolveUidPrefix(graph, input.name, {
+    expectedKind: 'location',
+  });
   const componentUid =
     typeof location.metadata?.componentUid === 'string'
       ? location.metadata.componentUid
@@ -350,7 +498,7 @@ export async function getRegistryDetail(
 
 function looksLikeUrl(q: string): boolean {
   try {
-    // eslint-disable-next-line no-new
+     
     new URL(q);
     return true;
   } catch {
@@ -365,17 +513,33 @@ function classifyLookupQuery(q: string): ILocationType {
 }
 
 /**
- * `query --input '{"view":"lookup", "lookup": "<tool|file|url>"}'` (§3a) —
- * classify → match → walk `location → component → project`. Never a silent
- * null: an unresolved query throws `CatalogNotFoundError('location', q)`
- * rather than returning an empty/undefined result, since "no match" is a
- * distinct, actionable outcome from "found, but only a hint" (the `hint`
- * field below).
+ * The optional kind HINT `lookup` accepts (C1, §3a). `q` is the token to
+ * resolve; `kind` narrows which routing branch runs, so a caller that already
+ * knows it is holding an issue uid or a project name can suppress the other
+ * branches instead of relying on the default precedence.
  */
-export async function lookup(
+export interface ILookupInput {
+  q: string;
+  /** optional: `'location' | 'project' | 'component' | 'issue'` */
+  kind?: string;
+}
+
+/** The outcome of the location-classify→match→walk branch: a match, or a miss that carries whether the path fallback was truncated. */
+type LocationLookupOutcome =
+  | { ok: true; result: ILookupResult }
+  | { ok: false; truncated: boolean };
+
+/**
+ * The `location` branch of {@link lookup} — classify → match → walk
+ * `location → component → project` (§3a). Returns `{ ok: false }` on a miss
+ * (rather than throwing) so `lookup` can fall through to its later branches;
+ * the truncation flag is carried so the final not-found error can preserve the
+ * existing "a match may exist beyond this cap" caveat.
+ */
+async function lookupLocation(
   graph: GraphBackend,
   q: string
-): Promise<ILookupResult> {
+): Promise<LocationLookupOutcome> {
   const locType = classifyLookupQuery(q);
 
   let location = (
@@ -422,15 +586,7 @@ export async function lookup(
   }
 
   if (!location) {
-    // A truncated fallback scan that found nothing is NOT the same claim as an
-    // exhaustive "not found" — surface that distinction rather than silently
-    // reporting a false negative as though every path location had been checked.
-    throw new CatalogNotFoundError(
-      'location',
-      pathFallbackTruncated
-        ? `${q} (path suffix/prefix fallback scanned only the first ${MAX_QUERY_LIMIT} live path locations; a match may exist beyond this cap)`
-        : q
-    );
+    return { ok: false, truncated: pathFallbackTruncated };
   }
 
   const componentUid =
@@ -457,42 +613,220 @@ export async function lookup(
   const project = projectRaw && !projectRaw.tInvalid ? projectRaw : null;
   if (!project) {
     return {
-      project: { uid: '', name: '' },
-      component: { uid: component.uid, name: component.name ?? '' },
-      location: { uid: location.uid, locType, value: q },
-      hint: 'component resolved but its owning project could not be found — data integrity gap, not a query error',
+      ok: true,
+      result: {
+        project: { uid: '', name: '' },
+        component: { uid: component.uid, name: component.name ?? '' },
+        location: { uid: location.uid, locType, value: q },
+        hint: 'component resolved but its owning project could not be found — data integrity gap, not a query error',
+      },
     };
   }
 
   return {
-    project: {
-      uid: project.uid,
-      name: project.name ?? '',
-      path:
-        typeof project.metadata?.path === 'string'
-          ? project.metadata.path
-          : undefined,
-      repoUrl:
-        typeof project.metadata?.repoUrl === 'string'
-          ? project.metadata.repoUrl
-          : undefined,
+    ok: true,
+    result: {
+      project: {
+        uid: project.uid,
+        name: project.name ?? '',
+        path:
+          typeof project.metadata?.path === 'string'
+            ? project.metadata.path
+            : undefined,
+        repoUrl:
+          typeof project.metadata?.repoUrl === 'string'
+            ? project.metadata.repoUrl
+            : undefined,
+      },
+      component: {
+        uid: component.uid,
+        name: component.name ?? '',
+        path:
+          typeof component.metadata?.path === 'string'
+            ? component.metadata.path
+            : undefined,
+      },
+      location: {
+        uid: location.uid,
+        locType,
+        value:
+          typeof location.metadata?.value === 'string'
+            ? location.metadata.value
+            : q,
+      },
+      hint,
     },
-    component: {
-      uid: component.uid,
-      name: component.name ?? '',
-      path:
-        typeof component.metadata?.path === 'string'
-          ? component.metadata.path
-          : undefined,
-    },
-    location: {
-      uid: location.uid,
-      locType,
-      value:
-        typeof location.metadata?.value === 'string'
-          ? location.metadata.value
-          : q,
-    },
-    hint,
   };
+}
+
+/**
+ * Resolve a uid / unique uid prefix to the LIVE node it names today (68175e51:
+ * `lookup` is the one verb that heals a rotted uid). Uses the non-throwing
+ * {@link resolveLogicalIssue}, which walks a superseded node's chain to its
+ * head. A prefix that matches a superseded node AND its live head (or any
+ * several nodes of ONE chain) is not ambiguous: every candidate is normalised
+ * to its head and the prefix resolves when they all agree. A prefix spanning
+ * genuinely different logical items still throws `AmbiguousReferenceError`.
+ * `forwarded` is true when the answer differs from the node `q` named.
+ */
+async function resolveLookupHead(
+  graph: GraphBackend,
+  q: string
+): Promise<{ uid: string; forwarded: boolean }> {
+  try {
+    const head = await resolveLogicalIssue(graph, q);
+    const named = await resolveUidPrefix(graph, q);
+    return { uid: head.uid, forwarded: head.uid !== named.uid };
+  } catch (err) {
+    if (!(err instanceof AmbiguousReferenceError)) throw err;
+    const heads = new Set<string>();
+    for (const candidate of err.candidates) {
+      heads.add((await resolveLogicalIssue(graph, candidate.uid)).uid);
+    }
+    const [only] = heads;
+    if (heads.size !== 1 || only === undefined) throw err;
+    return { uid: only, forwarded: true };
+  }
+}
+
+/**
+ * `query --input '{"view":"lookup", "lookup": "<tool|file|url|uid|title|project>"}'`
+ * (§3a, C1 AC4) — resolve ANY token a consumer holds to exactly one canonical
+ * answer, or fail loudly naming what was searched.
+ *
+ * Routing order (C1 spec, fixed):
+ *  1. a uid or uid PREFIX → a `redirect` to `get` (the registry shape does not
+ *     apply to a node reached by identity);
+ *  2. an issue TITLE → exactly one hit redirects to `get`; ≥2 is
+ *     `AmbiguousReferenceError`; zero falls through;
+ *  3. the existing location classify→match→walk;
+ *  4. a project `name`/`repoUrl` match;
+ *  then `CatalogNotFoundError('location', q)` — `lookup` is never a silent null.
+ *
+ * Existing location-only consumers keep working: their exact-path query misses
+ * the uid/title/project branches and is served by step 3 unchanged.
+ */
+export async function lookup(
+  graph: GraphBackend,
+  input: string | ILookupInput
+): Promise<ILookupResult> {
+  const q = typeof input === 'string' ? input : input.q;
+  const kind = typeof input === 'string' ? undefined : input.kind;
+  const wantIssue = kind === undefined || kind === 'issue';
+  const wantLocation = kind === undefined || kind === 'location';
+  const wantProject = kind === undefined || kind === 'project';
+  const wantComponent = kind === undefined || kind === 'component';
+
+  // (1) uid / uid prefix → forward to `get`. A uid is identity, not registry
+  // shape, so the project/component/location fields stay empty (the established
+  // "no registry match" sentinel) and the caller is told where to look.
+  if (isUidShaped(q) || isUidPrefixShaped(q)) {
+    const head = await resolveLookupHead(graph, q);
+    return {
+      project: { uid: '', name: '' },
+      redirect: { verb: 'get', uid: head.uid },
+      ...(head.forwarded ? { forwardedFrom: q } : {}),
+    };
+  }
+
+  // (2) issue TITLE — match the issue's `name` column only, never its BODY.
+  // `graph.searchNodes` hard-codes its FTS columns to `content`/`name`/`summary`
+  // (`@adhd/sox-graph-store` dist/index.js `searchNodes`), and an ISSUE's
+  // `content` is its BODY (`write/create-issue.ts` writes `content: input.body`).
+  // A raw FTS hit can therefore come from the body alone; treating every hit as
+  // a title match let a body-only match shadow the location/project branches
+  // below — `lookup({q:'adhd'})` redirected to an issue whose body merely
+  // mentioned "adhd", or threw `AmbiguousReferenceError` when two bodies did.
+  // The store exposes no name-scoped FTS, so re-filter the (already token-OR'd)
+  // hits by title: a hit counts only when one of `q`'s whitespace tokens — the
+  // same tokenization `searchNodes` applies — appears in its `name`.
+  if (wantIssue) {
+    const titleTokens = q
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t.length > 0);
+    const hits = (
+      await graph.searchNodes(q, {
+        filter: { kind: 'issue', liveOnly: true, isSuperseded: false },
+        limit: 20,
+      })
+    ).filter((h) =>
+      titleTokens.some((t) => (h.name ?? '').toLowerCase().includes(t))
+    );
+    if (hits.length === 1) {
+      return {
+        project: { uid: '', name: '' },
+        redirect: { verb: 'get', uid: hits[0].uid },
+      };
+    }
+    if (hits.length > 1) {
+      throw new AmbiguousReferenceError(
+        q,
+        hits.map((h) => ({ uid: h.uid, kind: h.kind, name: h.name ?? '' }))
+      );
+    }
+  }
+
+  // (3) location classify→match→walk (the original behaviour, preserved).
+  let locationTruncated = false;
+  if (wantLocation) {
+    const loc = await lookupLocation(graph, q);
+    if (loc.ok) return loc.result;
+    locationTruncated = loc.truncated;
+  }
+
+  // (4) project by exact `name`, else by `repoUrl`.
+  if (wantProject) {
+    const byName = await graph.queryNodes({
+      kind: 'project',
+      name: q,
+      liveOnly: true,
+      limit: 1,
+    });
+    const project =
+      byName[0] ??
+      (
+        await graph.queryNodes({
+          kind: 'project',
+          liveOnly: true,
+          metadata: { repoUrl: { eq: q } },
+          limit: 1,
+        })
+      )[0];
+    if (project) {
+      return {
+        project: toProjectSummary(project),
+        hint: 'matched a project by name/repoUrl — no component or location was requested',
+      };
+    }
+  }
+
+  // (4b) component by name/uid (the `kind:'component'` hint's natural analogue).
+  if (wantComponent && kind === 'component') {
+    const component = await tryResolveRef(graph, 'component', q);
+    if (component) {
+      const projectUid =
+        typeof component.record.metadata?.projectUid === 'string'
+          ? component.record.metadata.projectUid
+          : undefined;
+      const projectNode = projectUid
+        ? await graph.getNodeByUid(projectUid)
+        : null;
+      return {
+        project:
+          projectNode && !projectNode.tInvalid
+            ? toProjectSummary(projectNode)
+            : { uid: '', name: '' },
+        component: toComponentSummary(component.record),
+        hint: 'matched a component by name/uid',
+      };
+    }
+  }
+
+  throw new CatalogNotFoundError(
+    'location',
+    locationTruncated
+      ? `${q} (path suffix/prefix fallback scanned only the first ${MAX_QUERY_LIMIT} live path locations; a match may exist beyond this cap)`
+      : q
+  );
 }
