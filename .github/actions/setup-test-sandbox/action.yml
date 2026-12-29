@@ -10,7 +10,7 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.12'
-    - name: Use the sandbox's existing uv cache root
-      shell: bash
-      run: printf 'UV_CACHE_DIR=%s/.cache/uv\n' "$HOME" >> "$GITHUB_ENV"
     - uses: astral-sh/setup-uv@v6
+      with:
+        # Keep uv in the writable cache root used by the sandbox policy.
+        cache-local-path: '~/.cache/uv'
