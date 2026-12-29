@@ -25,3 +25,9 @@ Nothing under `entrypoint/backlog/report/` was moved or deleted by this salvage.
 | `packets/SEQUENCE.md` | `entrypoint/backlog/report/packets/SEQUENCE.md` |
 | `wave-3a-semantic-adoption-spec.md` | `entrypoint/backlog/report/wave-3a-semantic-adoption-spec.md` |
 | `wave-3b-tx-elimination-spec.md` | `entrypoint/backlog/report/wave-3b-tx-elimination-spec.md` |
+
+## Historical live-restore branch
+
+[PR #29](https://github.com/PseudoSky/adhd/pull/29) preserved an earlier cutover checkout. The backlog replacement shipped through [PR #9](https://github.com/PseudoSky/adhd/pull/9), with follow-ups in [PR #13](https://github.com/PseudoSky/adhd/pull/13). The original restore snapshot is preserved at [`ce3a767e9`](https://github.com/PseudoSky/adhd/tree/ce3a767e9d1e4be579f50ab40ac5236d621b4e8f).
+
+The current [embedding drain](../../../../entrypoint/backlog/src/write/embed-drain.ts) is byte-identical to that snapshot. The current [semantic bootstrap](../../../../entrypoint/backlog/src/write/bootstrap.ts) owns provider setup and bounds the vector-readiness check. It warns once and falls back to text search for older adapters without the probe. The snapshot also includes one-time cutover scripts under `entrypoint/backlog/tools/etl`. Use the [current ETL](../../../../entrypoint/backlog/tools/etl/cli.ts) for supported import operations.
