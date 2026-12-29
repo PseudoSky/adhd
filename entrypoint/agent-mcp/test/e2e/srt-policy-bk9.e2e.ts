@@ -157,7 +157,6 @@ describe('9ed453c1 BK9 AC9.4 spill dir under the real srt sandbox', () => {
       'a new file in the task spill dir',
       () => join(spillDir, 'task-1', 'planted.txt'),
     ],
-    ['the temp tree', () => join(temp, 'planted.txt')],
   ])('spill ON still denies writing %s', (_label, target) => {
     const t = target();
     const r = runInSandbox(policyFor('on-write', true), [
@@ -167,6 +166,28 @@ describe('9ed453c1 BK9 AC9.4 spill dir under the real srt sandbox', () => {
     ]);
     expect(r.status, `a write to ${t} must be denied`).not.toBe(0);
     expect(existsSync(t)).toBe(false);
+  });
+
+  it('spill ON leaves the host temp tree unchanged across commands', () => {
+    const target = join(temp, 'planted.txt');
+    const policy = policyFor('on-temp-write', true);
+    const write = runInSandbox(policy, [
+      '/bin/sh',
+      '-c',
+      `printf scratch > "${target}"`,
+    ]);
+    expect(write.error).toBeUndefined();
+    expect(existsSync(target)).toBe(false);
+    // A Linux read mask can expose a writable temporary filesystem. Each
+    // sandbox invocation must start with a fresh view of the hidden tree.
+    if (process.platform === 'linux') {
+      const read = runInSandbox(policy, ['/bin/cat', target]);
+      expect(read.error).toBeUndefined();
+      expect(read.status).not.toBe(0);
+      expect(read.stdout).toBe('');
+    } else {
+      expect(write.status).not.toBe(0);
+    }
   });
 
   it('spill ON cannot overwrite or truncate the spill file itself', () => {
