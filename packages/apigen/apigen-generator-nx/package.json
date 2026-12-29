@@ -1,8 +1,8 @@
 {
   "name": "@adhd/apigen-generator-nx",
-  "version": "0.1.0",
+  "version": "0.1.8",
   "dependencies": {
-    "@nx/devkit": "*",
+    "@nx/devkit": "18.3.4",
     "tslib": "^2.3.0"
   },
   "main": "./dist/src/index.js",
@@ -16,5 +16,23 @@
     "dist",
     "CHANGELOG.md",
     "generators.json"
-  ]
+  ],
+  "description": "Nx generators for apigen projects",
+  "keywords": [
+    "api",
+    "nx",
+    "generator",
+    "codegen",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PseudoSky/adhd.git",
+    "directory": "packages/apigen/apigen-generator-nx"
+  },
+  "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/apigen/apigen-generator-nx#readme",
+  "bugs": {
+    "url": "https://github.com/PseudoSky/adhd/issues"
+  }
 }

@@ -74,6 +74,7 @@
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { realpathSync as realpathForEntry } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -81,6 +82,43 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // script lives (it moved from scripts/ into tools/nx-plugins/deps/).
 export const findRoot = (d) => { while (d !== dirname(d)) { if (existsSync(join(d, 'nx.json'))) return d; d = dirname(d); } return d; };
 const workspaceRoot = findRoot(__dirname);
+
+/**
+ * Flat-config filenames, in ESLint's own precedence order.
+ * (`eslint.config.mjs` is what the Nx flat-config migration produced here.)
+ */
+const FLAT_CONFIG_FILENAMES = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs'];
+
+/**
+ * Find the nearest flat config for a project's package.json, walking up from
+ * the project directory to the workspace root.
+ *
+ * WHY THIS EXISTS: ESLint flat config is resolved from the process CWD, NOT
+ * per-file like eslintrc. `main()` runs `eslint <package.json> --fix` with
+ * `cwd = workspaceRoot`, so without an explicit `--config` ESLint loads the
+ * ROOT `eslint.config.mjs` and the project's own `@nx/dependency-checks`
+ * `ignoredDependencies` are lost. `@nx/dependency-checks --fix` would then
+ * treat every dynamically/transitively-used dependency (e.g. `pino` in
+ * `entrypoint/backlog`) as unused and silently delete it from package.json —
+ * exactly the failure class BUG-REPO-PRECOMMIT-DEPCHECK-STRIPS-USED-DEPS-001
+ * documents for a different trigger. `@nx/eslint:lint` passes the project's
+ * flat config explicitly for the same reason (see its `findFlatConfigFile`).
+ *
+ * @param {string} pkgJsonPath absolute path to the target package.json
+ * @param {string} root workspace root
+ * @returns {string|null} absolute path to the flat config, or null if none
+ */
+export function findFlatConfig(pkgJsonPath, root = workspaceRoot) {
+  let dir = dirname(pkgJsonPath);
+  while (true) {
+    for (const name of FLAT_CONFIG_FILENAMES) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+    if (dir === root || dir === dirname(dir)) return null;
+    dir = dirname(dir);
+  }
+}
 
 /**
  * pnpm's install marker. Written by pnpm into node_modules on a real install;
@@ -142,8 +180,14 @@ export function main(argv = process.argv.slice(2), { workspaceRoot: root = works
   const eslintBin = join(root, 'node_modules', '.bin', 'eslint');
   const eslintCmd = existsSync(eslintBin) ? eslintBin : 'eslint';
 
+  // Flat config resolves from CWD, so pass the project's own config explicitly
+  // (see findFlatConfig). The first argv entry is the package.json path.
+  const pkgJsonPath = argv[0].startsWith('/') ? argv[0] : join(root, argv[0]);
+  const flatConfig = findFlatConfig(pkgJsonPath, root);
+  const eslintArgs = flatConfig ? ['--config', flatConfig, ...argv] : argv;
+
   try {
-    execFileSync(eslintCmd, argv, { cwd: root, stdio: 'inherit' });
+    execFileSync(eslintCmd, eslintArgs, { cwd: root, stdio: 'inherit' });
     return 0;
   } catch (err) {
     return typeof err.status === 'number' ? err.status : 1;
@@ -152,7 +196,7 @@ export function main(argv = process.argv.slice(2), { workspaceRoot: root = works
 
 // Only run as a CLI when invoked directly (`node eslint-check.mjs ...`) — not
 // when imported by a test for the exported pure-ish helpers above.
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+const isMain = (() => { try { return realpathForEntry(process.argv[1]) === realpathForEntry(fileURLToPath(import.meta.url)); } catch { return process.argv[1] === fileURLToPath(import.meta.url); } })();
 if (isMain) {
   process.exit(main());
 }

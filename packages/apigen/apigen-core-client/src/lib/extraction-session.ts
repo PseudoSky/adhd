@@ -34,8 +34,53 @@
 // through `internalSession()` (not exported from the package index) so the
 // public API carries zero coupling to ts-morph types.
 
-import { Project, type SourceFile } from 'ts-morph';
+import type { Project, SourceFile } from 'ts-morph';
 import fs from 'node:fs';
+import path from 'node:path';
+import { lazyRequire } from './esm-require';
+
+/**
+ * The resolved `extends` chain of a tsconfig: `tsconfig` itself followed by
+ * every config it extends, transitively, as absolute paths (TypeScript's own
+ * resolution, so relative and package `extends` both resolve). Editing any of
+ * these changes the compiler options an extraction ran under, so the TS
+ * extractor reports them in `ExtractResult.sourceFiles`. An unreadable config
+ * yields just `[tsconfig]`.
+ */
+export function resolveTsconfigChain(tsconfig: string): string[] {
+  const { ts } = lazyRequire('ts-morph') as typeof import('ts-morph');
+  try {
+    // Parsing populates `extendedSourceFiles` with the whole transitive chain.
+    const sourceFile = ts.readJsonConfigFile(tsconfig, ts.sys.readFile);
+    ts.parseJsonSourceFileConfigFileContent(
+      sourceFile,
+      ts.sys,
+      path.dirname(tsconfig)
+    );
+    return [tsconfig, ...(sourceFile.extendedSourceFiles ?? [])];
+  } catch {
+    return [tsconfig];
+  }
+}
+
+// PERF (BUG-APIGEN-CORE-CLIENT-STARTUP-001): `Project` is used as a runtime
+// VALUE (via `new Project(...)`) inside `syntacticResolverProject()` and
+// `createExtractionSession()`'s `projectFor()` — both fully synchronous. A
+// static `import { Project } from 'ts-morph'` pulls the whole ts-morph
+// package (and its bundled TypeScript) into every process that loads this
+// module, even one that never actually builds a Project (e.g. `backlog
+// --help`). Lazily resolved and memoized below via `lazyRequire` (the
+// ESM-safe `createRequire` shim — see `./esm-require.ts`; a bare `require`
+// here threw `ReferenceError: require is not defined` in the built
+// `dist/index.mjs`); every other usage in this file is a TYPE position and
+// stays on the `import type` above (erased at compile time, zero runtime
+// cost).
+let _Project: typeof import('ts-morph').Project | undefined;
+function getProjectCtor(): typeof import('ts-morph').Project {
+  if (_Project) return _Project;
+  _Project = (lazyRequire('ts-morph') as typeof import('ts-morph')).Project;
+  return _Project;
+}
 
 /** Counters proving how much work a session actually did — used by perf regression tests. */
 export interface ISessionStats {
@@ -104,6 +149,12 @@ export interface InternalExtractionSession extends ExtractionSession {
   readonly generatorCache: Map<string, GeneratorEntry>;
   /** Memoized `mtimeMs:size` snapshot per file path (a run is a snapshot). */
   statVersion(pathStr: string): string;
+  /**
+   * Per entry file: every local file `sourceFileFor` walked for it (entry
+   * included, sorted). This is the set `extract()` reports as the files it
+   * read (`ExtractResult.sourceFiles`).
+   */
+  readonly referencedFiles: Map<string, string[]>;
 }
 
 /**
@@ -117,7 +168,11 @@ export interface InternalExtractionSession extends ExtractionSession {
  * once per `sourceFileFor()` call (once per extraction entry file per run),
  * not once per `buildSchema()` call.
  */
-function collectReferencedFiles(sf: SourceFile, seen: Set<string>): void {
+function collectReferencedFiles(
+  sf: SourceFile,
+  seen: Set<string>,
+  ownPackage: string | undefined = ownPackageBoundary(sf.getFilePath())
+): void {
   const specifierSourceFiles = [
     ...sf.getImportDeclarations().map((d) => d.getModuleSpecifierSourceFile()),
     ...sf.getExportDeclarations().map((d) => d.getModuleSpecifierSourceFile()),
@@ -125,7 +180,7 @@ function collectReferencedFiles(sf: SourceFile, seen: Set<string>): void {
   for (const target of specifierSourceFiles) {
     if (!target) continue; // unresolved (bare package import, ambient module, …)
     const targetPath = target.getFilePath();
-    if (targetPath.includes('/node_modules/')) continue;
+    if (isVendored(targetPath, ownPackage)) continue;
     if (seen.has(targetPath)) continue;
     seen.add(targetPath);
     try {
@@ -137,8 +192,40 @@ function collectReferencedFiles(sf: SourceFile, seen: Set<string>): void {
       // contributing to the composite version (matches fileVersion()'s own
       // 'nostat' sentinel behavior for a missing entry file).
     }
-    collectReferencedFiles(target, seen);
+    collectReferencedFiles(target, seen, ownPackage);
   }
+}
+
+const NODE_MODULES = '/node_modules/';
+
+/**
+ * When `entryPath` is itself an INSTALLED file (`…/node_modules/@scope/pkg/api.d.ts`)
+ * the package directory it lives in (`…/node_modules/@scope/pkg/`); otherwise
+ * `undefined`. The entry's own package is its source graph, not vendored code:
+ * excluding every `/node_modules/` path unconditionally dropped all of an
+ * installed entry's sibling `.d.ts` files, so an installed package's imported
+ * types were never tracked (backlog 39c4e00c).
+ */
+function ownPackageBoundary(entryPath: string): string | undefined {
+  const at = entryPath.lastIndexOf(NODE_MODULES);
+  if (at < 0) return undefined;
+  const segments = entryPath.slice(at + NODE_MODULES.length).split('/');
+  const nameSegments = segments[0]?.startsWith('@') ? 2 : 1;
+  if (segments.length <= nameSegments) return undefined;
+  return (
+    entryPath.slice(0, at + NODE_MODULES.length) +
+    segments.slice(0, nameSegments).join('/') +
+    '/'
+  );
+}
+
+/** A path inside `node_modules` that is not part of the entry's own installed package. */
+function isVendored(targetPath: string, ownPackage: string | undefined): boolean {
+  if (!targetPath.includes(NODE_MODULES)) return false;
+  if (ownPackage !== undefined && targetPath.startsWith(ownPackage)) {
+    return `/${targetPath.slice(ownPackage.length)}`.includes(NODE_MODULES);
+  }
+  return true;
 }
 
 /** Compute a file's `mtimeMs:size` version string (uncached). */
@@ -218,17 +305,95 @@ export function persistentSchemasFor(
 
   const key = `${sfPath}\0${tsconfig ?? ''}`;
   let entry = _persistentSchemas.get(key);
-  if (!entry || entry.version !== compositeVersion) {
+  if (entry?.version !== compositeVersion) {
     entry = { version: compositeVersion, schemas: new Map() };
     _persistentSchemas.set(key, entry);
   }
   return entry.schemas;
 }
 
+/**
+ * Release everything extraction retains for the life of the process: the
+ * persistent ts-morph Projects, the persistent schema tier, and the syntactic
+ * resolver Project. `ExtractionSession.dispose()` frees only the per-run
+ * caches and leaves this tier to speed up the next extraction in the same
+ * process, so a host that finishes extracting and then serves for a long time
+ * calls this once between the two.
+ *
+ * The tier is process-global: the call clears it for every session and every
+ * concurrent extraction in this process, not only the caller's. Extractions in
+ * flight rebuild what they need on their next lookup, at the cost of a cold
+ * start.
+ */
+export function releaseExtractionMemory(): void {
+  clearPersistentProjectCache();
+}
+
 /** Drop the process-lifetime Project + schema caches (tests / explicit memory reclaim). */
 export function clearPersistentProjectCache(): void {
   _persistentProjects.clear();
   _persistentSchemas.clear();
+  _syntacticResolverProject = undefined;
+}
+
+/**
+ * FEAT-002: process-lifetime singleton Project used ONLY for syntactic module
+ * resolution (no type checking, no lib.d.ts) — the cheap machinery behind
+ * {@link collectLocalImportPaths}. Built lazily on first use and cleared by
+ * {@link clearPersistentProjectCache} alongside the other process-lifetime
+ * tiers. Never build a fresh Project per call: `collectReferencedFiles`'s walk
+ * is AST-level (`getModuleSpecifierSourceFile()`, no type checker), so a
+ * bare, lib-less Project is sufficient and avoids re-parsing lib.d.ts
+ * (~1-2s) on every cache-key computation.
+ */
+let _syntacticResolverProject: Project | undefined;
+
+function syntacticResolverProject(): Project {
+  if (!_syntacticResolverProject) {
+    const Project = getProjectCtor();
+    _syntacticResolverProject = new Project({
+      skipAddingFilesFromTsConfig: true,
+      compilerOptions: { noLib: true },
+    });
+  }
+  return _syntacticResolverProject;
+}
+
+/**
+ * FEAT-002: absolute paths of every LOCAL (non-`node_modules`) file
+ * transitively imported by `entryPath`, in deterministic (sorted) order.
+ *
+ * Host-neutral, path-in/paths-out — the same `collectReferencedFiles` walk the
+ * session uses for its own invalidation, exposed so a persistent IR cache can
+ * content-hash the entry file's ENTIRE dependency graph for a stable,
+ * cross-machine cache key (an imported file's content is part of what the
+ * extractor's output depends on; a key covering only the entry file would
+ * falsely HIT after a type in an imported file changed).
+ *
+ * Uses a process-lifetime singleton Project with syntactic-only module
+ * resolution (no lib.d.ts parse, no type checking) so repeated key
+ * computations stay cheap. If the entry file was loaded before and has since
+ * changed on disk it is refreshed first, matching the walk's own
+ * refresh-before-descend behavior for visited targets.
+ */
+export function collectLocalImportPaths(entryPath: string): string[] {
+  const project = syntacticResolverProject();
+  const existing = project.getSourceFile(entryPath);
+  const sf =
+    existing ??
+    project.addSourceFileAtPath(entryPath);
+  if (existing) {
+    try {
+      existing.refreshFromFileSystemSync();
+    } catch {
+      // Deleted/unreadable — leave the last-known content; a genuinely
+      // missing entry file surfaces a clear error downstream (the extractor
+      // or the cache's own content read), not here.
+    }
+  }
+  const seen = new Set<string>([entryPath]);
+  collectReferencedFiles(sf, seen, ownPackageBoundary(entryPath));
+  return [...seen].sort();
 }
 
 /**
@@ -254,6 +419,7 @@ export function createExtractionSession(): ExtractionSession {
     aliasCache: new WeakMap(),
     zodImportCache: new WeakMap(),
     generatorCache: new Map(),
+    referencedFiles: new Map(),
 
     projectFor(tsconfig?: string): Project {
       if (disposed)
@@ -267,6 +433,7 @@ export function createExtractionSession(): ExtractionSession {
         entry = undefined;
       }
       if (!entry) {
+        const Project = getProjectCtor();
         const project = tsconfig
           ? new Project({
               tsConfigFilePath: tsconfig,
@@ -310,11 +477,12 @@ export function createExtractionSession(): ExtractionSession {
       // we only chase the user's own source graph, not vendored .d.ts churn.
       if (entry) {
         const seen = new Set<string>([filePath]);
-        collectReferencedFiles(sf, seen);
+        collectReferencedFiles(sf, seen, ownPackageBoundary(filePath));
         for (const refPath of seen) {
           if (refPath === filePath) continue;
           entry.fileVersions.set(refPath, this.statVersion(refPath));
         }
+        this.referencedFiles.set(filePath, [...seen].sort());
       }
 
       return sf;
@@ -336,6 +504,7 @@ export function createExtractionSession(): ExtractionSession {
       disposed = true;
       this.schemaCache.clear();
       this.generatorCache.clear();
+      this.referencedFiles.clear();
       statCache.clear();
     },
   };

@@ -1,15 +1,21 @@
 /// <reference types='vitest' />
+import { UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';
 import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
+import { importMetaUrlCjs } from '../../../tools/vite-plugins/import-meta-url-cjs.mjs';
+import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';
+import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';
 import * as path from 'path';
 import { defineConfig } from 'vite';
 import dts from 'vite-plugin-dts';
 
 export default defineConfig({
   root: __dirname,
-  cacheDir: '../../../node_modules/.vite/packages/ai/agent-provider',
+  cacheDir: projectCacheDir(__dirname),
 
   plugins: [
+    importMetaUrlCjs(),
     nxViteTsPaths(),
+    nxViteTsPathsPre(),
     dts({
       entryRoot: 'src',
       tsconfigPath: path.join(__dirname, 'tsconfig.lib.json'),
@@ -49,11 +55,11 @@ export default defineConfig({
     //      tasks can't race another file's DB finalization.
     pool: 'forks',
     fileParallelism: false,
-    include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    include: UNIT_FILE_INCLUDES,
 
     reporters: ['default'],
     coverage: {
-      reportsDirectory: '../../../coverage/packages/ai/agent-provider',
+      reportsDirectory: projectCoverage(__dirname),
       provider: 'v8',
     },
   },

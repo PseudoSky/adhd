@@ -38,8 +38,8 @@ import {
   resolveCodexHomeDir,
   type InstallSkillResult,
   type SkillHost,
-  type SkillScope,
-} from './install-skill.js';
+  type SkillScope, BacklogUsageError, failUsage,} from './install-skill.js';
+import { assertMcpEntryValid } from './service-config.js';
 
 export type McpHost = SkillHost;
 export type McpScope = SkillScope;
@@ -53,7 +53,7 @@ export type McpScope = SkillScope;
  *  third-party consumer). */
 export const BACKLOG_MCP_NPX_ARGS: readonly string[] = ['-y', '@adhd/backlog@latest', 'serve', '--transport', 'mcp'];
 
-export type McpInstallStatus = 'written' | 'manual';
+export type McpInstallStatus = 'written' | 'manual' | 'failed';
 
 export interface McpInstallResult {
   host: McpHost;
@@ -161,32 +161,77 @@ function tomlStringArray(values: readonly string[]): string {
 
 function registerMcpClaude(scope: McpScope, cwd: string, homeOverride?: string): McpInstallResult {
   const configPath = claudeConfigPath(scope, cwd, homeOverride);
-  upsertJsonMcpEntry(configPath, 'mcpServers', 'backlog', {
+  const entry = {
     type: 'stdio',
     command: 'npx',
     args: [...BACKLOG_MCP_NPX_ARGS],
-  });
+  };
+  // D-A: validate what we WRITE (write-time). An unknown host-entry key is a
+  // hard error, so install can never write a shape a host silently ignores.
+  assertMcpEntryValid(entry, configPath);
+  upsertJsonMcpEntry(configPath, 'mcpServers', 'backlog', entry);
   return { host: 'claude', scope, configPath, status: 'written' };
 }
 
 function registerMcpOpencode(scope: McpScope, cwd: string, homeOverride?: string): McpInstallResult {
   const configPath = opencodeConfigPath(scope, cwd, homeOverride);
-  upsertJsonMcpEntry(configPath, 'mcp', 'backlog', {
+  const entry = {
     type: 'local',
     command: ['npx', ...BACKLOG_MCP_NPX_ARGS],
-  });
+  };
+  assertMcpEntryValid(entry, configPath);
+  upsertJsonMcpEntry(configPath, 'mcp', 'backlog', entry);
   return { host: 'opencode', scope, configPath, status: 'written' };
+}
+
+/**
+ * The problem with a codex `config.toml`'s backlog entry, or `undefined` when it
+ * is sound: the `[mcp_servers.backlog]` table exists and carries
+ * `command = "npx"` plus an `args` array naming every launch argument. A
+ * line-based check of the exact shape this file writes — NOT a TOML parser (no
+ * parser dependency is added; see {@link upsertTomlTable}).
+ */
+export function verifyCodexBacklogEntry(text: string): string | undefined {
+  const lines = text.split('\n');
+  const header = lines.findIndex((l) => l.trim() === '[mcp_servers.backlog]');
+  if (header === -1) return 'the [mcp_servers.backlog] table is missing';
+  let end = header + 1;
+  while (end < lines.length && !(lines[end]?.trim().startsWith('[') ?? true)) end++;
+  const body = lines.slice(header + 1, end).map((l) => l.trim());
+  if (!body.includes('command = "npx"')) return 'the table has no `command = "npx"` line';
+  const args = body.find((l) => l.startsWith('args = ['));
+  if (args === undefined) return 'the table has no `args = [...]` line';
+  const missing = BACKLOG_MCP_NPX_ARGS.filter((a) => !args.includes(JSON.stringify(a)));
+  if (missing.length > 0) return `args is missing ${missing.map((m) => JSON.stringify(m)).join(', ')}`;
+  return undefined;
 }
 
 function registerMcpCodex(scope: McpScope, cwd: string, homeOverride?: string): McpInstallResult {
   const configPath = codexConfigPath(scope, cwd, homeOverride);
-  const existing = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
-  const updated = upsertTomlTable(existing, 'mcp_servers.backlog', [
-    'command = "npx"',
-    `args = ${tomlStringArray(BACKLOG_MCP_NPX_ARGS)}`,
-  ]);
-  mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, updated, 'utf8');
+  // B-AC12 (5fd61857): never report `written` on faith. A read or write that
+  // throws, or a file that does not read back with a sound backlog entry, is
+  // `failed`.
+  try {
+    const existing = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
+    const updated = upsertTomlTable(existing, 'mcp_servers.backlog', [
+      'command = "npx"',
+      `args = ${tomlStringArray(BACKLOG_MCP_NPX_ARGS)}`,
+    ]);
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, updated, 'utf8');
+  } catch (err) {
+    return {
+      host: 'codex',
+      scope,
+      configPath,
+      status: 'failed',
+      note: `could not update the config: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const problem = verifyCodexBacklogEntry(readFileSync(configPath, 'utf8'));
+  if (problem !== undefined) {
+    return { host: 'codex', scope, configPath, status: 'failed', note: `written file failed verification: ${problem}` };
+  }
   return { host: 'codex', scope, configPath, status: 'written' };
 }
 
@@ -214,18 +259,23 @@ function parseInstallArgs(argv: string[], commandName: string): ParsedInstallArg
     else if (arg === '--scope') scope = (argv[++i] as McpScope) ?? 'user';
     else if (arg === '--skill-only') skillOnly = true;
     else if (arg === '--mcp-only') mcpOnly = true;
-    else throw new Error(`backlog ${commandName}: unknown argument "${arg}" (expected --host/--scope/--skill-only/--mcp-only)`);
+    else throw new BacklogUsageError(`backlog ${commandName}: unknown argument "${arg}" (expected --host/--scope/--skill-only/--mcp-only)`);
   }
   if (skillOnly && mcpOnly) {
-    throw new Error(`backlog ${commandName}: --skill-only and --mcp-only are mutually exclusive`);
+    throw new BacklogUsageError(`backlog ${commandName}: --skill-only and --mcp-only are mutually exclusive`);
   }
   if (scope !== 'user' && scope !== 'project') {
-    throw new Error(`backlog ${commandName}: --scope must be "user" or "project", got "${scope}"`);
+    // See install-skill.ts's identical check: name the correct spelling for
+    // the common "global" guess, never silently coerce it.
+    const hint = (scope as string) === 'global' ? ' — the machine-wide scope is spelled "user"' : '';
+    throw new BacklogUsageError(
+      `backlog ${commandName}: --scope must be "user" or "project", got "${scope}"${hint}`
+    );
   }
   const hosts = hostArg === 'all' ? [...ALL_HOSTS] : [hostArg as McpHost];
   for (const h of hosts) {
     if (!ALL_HOSTS.includes(h)) {
-      throw new Error(`backlog ${commandName}: --host must be one of ${ALL_HOSTS.join('|')}|all, got "${hostArg}"`);
+      throw new BacklogUsageError(`backlog ${commandName}: --host must be one of ${ALL_HOSTS.join('|')}|all, got "${hostArg}"`);
     }
   }
   return { hosts, scope, skillOnly, mcpOnly };
@@ -279,11 +329,21 @@ export function install(argv: string[], cwd: string = process.cwd(), homeOverrid
  *  printed to stderr so it never disturbs the machine-readable stdout JSON
  *  a script might parse. */
 export async function runInstallCommand(argv: string[]): Promise<void> {
-  if (argv[0] === '--help' || argv[0] === '-h') {
+  // `--help`/`-h` ANYWHERE, not just at argv[0]: `backlog install --host
+  // claude --help` is plainly a usage request, and answering it with
+  // `unknown argument "--help"` on a stack trace is the defect
+  // BUG-BACKLOG-INSTALLSKILL-UX-001 describes.
+  if (argv.includes('--help') || argv.includes('-h')) {
     console.log(INSTALL_HELP_TEXT);
     return;
   }
-  const result = install(argv);
+  let result: InstallResult;
+  try {
+    result = install(argv);
+  } catch (err) {
+    if (err instanceof BacklogUsageError) return failUsage(err, INSTALL_HELP_TEXT);
+    throw err;
+  }
   for (const s of result.skill) {
     console.error(`[backlog install] skill -> ${s.host} (${s.scope}): ${s.path}`);
   }
@@ -292,4 +352,7 @@ export async function runInstallCommand(argv: string[]): Promise<void> {
     console.error(`[backlog install] mcp   -> ${m.host} (${m.scope}) [${m.status}]: ${m.configPath}${suffix}`);
   }
   console.log(JSON.stringify(result));
+  // A failed MCP registration is a failed install: exit non-zero so a script
+  // never mistakes a refused write for a success.
+  if (result.mcp.some((m) => m.status === 'failed')) process.exitCode = 1;
 }

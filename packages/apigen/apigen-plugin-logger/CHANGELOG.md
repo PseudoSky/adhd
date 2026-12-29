@@ -1,12 +1,63 @@
-## 0.1.7 (2026-07-25)
+## 0.2.5 (2026-12-28)
 
+### 🩹 Fixes
+
+- `format: pretty` to stderr runs in-process, so an unread or closed stderr no longer hangs the process; `pino-pretty` is now a declared dependency
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.4 (2026-12-26)
+
+### 🩹 Fixes
+
+- **apigen-plugin-logger:** a closed or unread stderr no longer hangs the process ([f6d3de6cb](https://github.com/PseudoSky/adhd/commit/f6d3de6cb))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.2 (2026-09-26)
+
+### 🚀 Features
+
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/\* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+
+### 🩹 Fixes
+
+- **vite:** restore import.meta.url in CJS output under vite 8 ([7916e639](https://github.com/PseudoSky/adhd/commit/7916e639))
+- **nx:** finish the ESLint v9 flat-config migration and unblock the gate ([53f4ff3e](https://github.com/PseudoSky/adhd/commit/53f4ff3e))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.2.1 (2026-09-24)
+
+### 🚀 Features
+
+- **backlog:** INTERFACE_v2 consolidation — six-verb surface, web UI (search/stats/batch/edit), stats API (citationCount, closedAt, summary scope + window)
+
+### 🩹 Fixes
+
+- **apigen-cli:** restore 2768 files mass-deleted by 0117eb22 (BUG-APIGEN-052)
+
+- **apigen-plugin-logger:** suppress stack traces for expected ApiErrors
+
+### ❤️ Thank You
+
+- parity-harness-self-test
+- pseudosky
+- Sky
+
+## 0.1.7 (2026-07-25)
 
 ### 🔥 Performance
 
 - **test:** bound vitest thread pools to curb CPU oversubscription (DEBT-TEST-CPU-OVERSUBSCRIBED-001)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
@@ -20,13 +71,11 @@ This was a version bump only for apigen-plugin-logger to align it with other pro
 
 ## 0.1.4 (2026-07-23)
 
-
 ### 🚀 Features
 
 - session batch — dispatch tool-exec + provider routing, publish hygiene, agent/env/apigen fixes
 
 - **release:** nx release independent versioning + verify-dist-load publish gate (Agent 2)
-
 
 ### 🩹 Fixes
 
@@ -36,22 +85,19 @@ This was a version bump only for apigen-plugin-logger to align it with other pro
 
 - **environment:** correct agent-mcp plugins at: classification (build->runtime)
 
-- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (__filename/timeOrigin crash)
+- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (\_\_filename/timeOrigin crash)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky
 
 ## 0.1.3 (2026-07-23)
 
-
 ### 🚀 Features
 
 - session batch — dispatch tool-exec + provider routing, publish hygiene, agent/env/apigen fixes
 
 - **release:** nx release independent versioning + verify-dist-load publish gate (Agent 2)
-
 
 ### 🩹 Fixes
 
@@ -61,9 +107,8 @@ This was a version bump only for apigen-plugin-logger to align it with other pro
 
 - **environment:** correct agent-mcp plugins at: classification (build->runtime)
 
-- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (__filename/timeOrigin crash)
+- **apigen:** externalize real npm deps in vite builds — 10 packages shipped broken dist bundles (\_\_filename/timeOrigin crash)
 
-
-### ❤️  Thank You
+### ❤️ Thank You
 
 - pseudosky

@@ -1,6 +1,6 @@
 {
   "name": "@adhd/dispatch-base-types",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "dependencies": {},
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -8,5 +8,22 @@
   "files": [
     "dist",
     "CHANGELOG.md"
-  ]
+  ],
+  "description": "Base types for @adhd/dispatch",
+  "keywords": [
+    "dag",
+    "types",
+    "task",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PseudoSky/adhd.git",
+    "directory": "packages/dispatch/dispatch-base-types"
+  },
+  "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/dispatch/dispatch-base-types#readme",
+  "bugs": {
+    "url": "https://github.com/PseudoSky/adhd/issues"
+  }
 }

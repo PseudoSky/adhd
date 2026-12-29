@@ -12,6 +12,10 @@ import type {
   ShapeOpType,
 } from './types.js';
 import { isValidOpForKind } from './types.js';
+import { LANE_NAMES, unsatisfiedLaneGroups } from './lanes.js';
+import { describeNonDispatchDag, isPlanStateMachineDag } from './shape.js';
+
+export { describeNonDispatchDag, isPlanStateMachineDag };
 
 const VALID_MILESTONE_STATUSES = new Set<MilestoneStatus>([
   'pending',
@@ -20,6 +24,10 @@ const VALID_MILESTONE_STATUSES = new Set<MilestoneStatus>([
   'complete',
   'failed',
   'skipped',
+  // HITL suspension (03145a46): a milestone whose sessioned task parked at
+  // awaiting_input. Must be accepted by the snapshot validator (set when the
+  // optimizer derives the status from a dispatch_log `suspension`).
+  'awaiting_input',
 ]);
 const VALID_OPERATION_STATUSES = new Set<OperationStatus>([
   'pending',
@@ -29,6 +37,9 @@ const VALID_OPERATION_STATUSES = new Set<OperationStatus>([
   'skipped',
 ]);
 const VALID_OPERATION_TYPES = new Set(['automated', 'tool-call', 'generative']);
+const VALID_PROVIDERS = new Set([
+  'anthropic', 'openai', 'deepseek', 'google', 'local', 'claudecli', 'teammate',
+]);
 const VALID_SHAPE_KINDS = new Set([
   'function',
   'interface',
@@ -96,8 +107,9 @@ function detectCycle(
  * malformed independent of `model_calls` (wrong types, missing required
  * fields), never a turn that simply omits `model_calls`.
  *
- * Provider values are not validated here. See DEBT-DISPATCH-019 for the gap
- * ('claudecli' and 'teammate' were added after initial validation).
+ * `provider` IS validated here against the closed `VALID_PROVIDERS` enum
+ * (includes 'claudecli' and 'teammate', both real production values) —
+ * see DEBT-DISPATCH-019.
  */
 function validateDispatchLogTurns(
   entries: unknown[],
@@ -106,6 +118,10 @@ function validateDispatchLogTurns(
   for (const entry of entries) {
     if (!isObject(entry)) continue;
     const entryId = isString(entry['id']) ? entry['id'] : '?';
+    const provider = entry['provider'];
+    if (!isString(provider) || !VALID_PROVIDERS.has(provider)) {
+      errors.push(err(`dispatch_log[${entryId}].provider`, 'invalid provider', provider));
+    }
     const turns = entry['turns'];
     if (!Array.isArray(turns)) {
       errors.push(
@@ -153,10 +169,64 @@ function validateDispatchLogTurns(
   }
 }
 
+/**
+ * Lane / tool-grant check (backlog 7ed25125 D-AC1). A milestone that declares a
+ * `lane` must declare the `tool_grant` its agent holds, the lane must be known,
+ * and the grant must satisfy every requirement group of that lane. All three
+ * failures carry a stable `code` so callers can branch on the typed error.
+ */
+function validateLaneGrant(
+  slug: string,
+  m: Record<string, unknown>,
+  errors: ValidationError[]
+): void {
+  const lane = m['lane'];
+  const grant = m['tool_grant'];
+  if (grant !== undefined && (!Array.isArray(grant) || !grant.every(isString))) {
+    errors.push({ ...err(`milestones.${slug}.tool_grant`, 'must be an array of strings', grant), code: 'invalid_tool_grant' });
+    return;
+  }
+  if (lane === undefined || lane === null) return;
+  if (!isString(lane) || lane.trim() === '') {
+    errors.push({ ...err(`milestones.${slug}.lane`, 'must be a non-empty string', lane), code: 'invalid_lane' });
+    return;
+  }
+  const groups = unsatisfiedLaneGroups(lane, (grant as string[] | undefined) ?? []);
+  if (groups === null) {
+    errors.push({
+      ...err(`milestones.${slug}.lane`, `unknown lane "${lane}" (known: ${LANE_NAMES.join(', ')})`, lane),
+      code: 'unknown_lane',
+    });
+    return;
+  }
+  if (grant === undefined) {
+    errors.push({
+      ...err(`milestones.${slug}.tool_grant`, `lane "${lane}" is declared but no tool_grant is — the grant cannot be proven to satisfy the lane`),
+      code: 'lane_tool_grant_missing',
+    });
+    return;
+  }
+  if (groups.length > 0) {
+    const need = groups.map((g) => g.join(' | ')).join('; ');
+    errors.push({
+      ...err(`milestones.${slug}.tool_grant`, `tool grant cannot satisfy lane "${lane}": missing one of [${need}]`, grant),
+      code: 'lane_tool_grant_unsatisfied',
+    });
+  }
+}
+
 export function validateDagJson(dag: unknown): ValidationResult {
   const errors: ValidationError[] = [];
   if (!isObject(dag))
     return { valid: false, errors: [err('', 'root must be an object')] };
+
+  // A plan-state-machine plan (or any other non-DAG document) is not judged
+  // field by field: one error says what the file is.
+  if (isPlanStateMachineDag(dag))
+    return { valid: false, errors: [err('', describeNonDispatchDag(dag) as string)] };
+  const shapeProblem = describeNonDispatchDag(dag);
+  if (shapeProblem !== null && !isObject(dag['milestones']))
+    errors.push(err('', shapeProblem));
 
   for (const field of ['description', 'problem', 'approach', 'executor']) {
     const v = dag[field];
@@ -284,6 +354,7 @@ export function validateDagJson(dag: unknown): ValidationResult {
             m['read_only']
           )
         );
+      validateLaneGrant(slug, m, errors);
     }
 
     const cycle = detectCycle(
@@ -431,6 +502,16 @@ export function validateSnapshot(snapshot: unknown): ValidationResult {
         !VALID_MILESTONE_STATUSES.has(status as MilestoneStatus)
       )
         errors.push(err(`milestones.${slug}.status`, 'invalid status', status));
+      // DEBT-DISPATCH-013: a complete milestone must never read eligible=true —
+      // completion is a terminal state, not "still needs work". Promotes the
+      // client-side-only BUG-DISPATCH-008 workaround into the spec invariant.
+      if (eligible === true && status === 'complete')
+        errors.push(
+          err(
+            `milestones.${slug}`,
+            'D-07 violation: eligible=true but status is complete'
+          )
+        );
       const wave = m['wave'];
       if (typeof wave !== 'number' || !Number.isInteger(wave) || wave < 0)
         errors.push(

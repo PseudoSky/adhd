@@ -12,8 +12,11 @@
   },
   "include": [
     "vite.config.ts",
-    "src/**/*.test.ts",
-    "src/**/*.spec.ts",
+    "vitest.e2e.config.ts",
+    "test/**/*.ts",
+    "test/**/*.tsx",
     "src/**/*.d.ts"
+  ],
+  "exclude": [
   ]
 }

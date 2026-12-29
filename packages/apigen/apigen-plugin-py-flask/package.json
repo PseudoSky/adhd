@@ -1,6 +1,6 @@
 {
   "name": "@adhd/apigen-plugin-py-flask",
-  "version": "0.2.2",
+  "version": "0.2.10",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
@@ -13,10 +13,10 @@
     "flask"
   ],
   "dependencies": {
-    "@adhd/apigen-python-env": "^0.2.2",
-    "@adhd/apigen-core-client": "^0.2.2",
-    "@adhd/apigen-engine-naming": "^0.2.1",
-    "@adhd/apigen-engine-runtime": "^0.2.2"
+    "@adhd/apigen-python-env": "^0.2.8",
+    "@adhd/apigen-core-client": "^0.3.6",
+    "@adhd/apigen-engine-naming": "^0.2.7",
+    "@adhd/apigen-engine-runtime": "^0.3.5"
   },
   "publishConfig": {
     "access": "public"
@@ -24,5 +24,15 @@
   "files": [
     "dist",
     "CHANGELOG.md"
-  ]
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PseudoSky/adhd.git",
+    "directory": "packages/apigen/apigen-plugin-py-flask"
+  },
+  "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/apigen/apigen-plugin-py-flask#readme",
+  "bugs": {
+    "url": "https://github.com/PseudoSky/adhd/issues"
+  }
 }

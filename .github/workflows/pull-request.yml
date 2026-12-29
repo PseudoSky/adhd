@@ -51,6 +51,13 @@ jobs:
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
 
+      # The scanner's own teeth tests (unit + real-CLI integration, incl. the
+      # large single-line data-dump case that the credential-only scanner missed
+      # for months). ~0.5s; runs before the scan so a regressed detector can
+      # never report a clean PR.
+      - name: Scanner teeth tests
+        run: node --test .githooks/check-no-credentials.spec.mjs
+
       - name: Scan the PR diff for credentials
         env:
           # A missing/broken scanner is a HARD failure in CI, never a silent pass.
@@ -66,6 +73,12 @@ jobs:
       NODE_OPTIONS: '--max-old-space-size=8192'
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       NX_NO_CLOUD: true
+      # CPU execution provider for onnxruntime-node on the CPU-only runner: no
+      # `nvcc` -> the install script assumes CUDA 12 and downloads the GPU EP,
+      # whose provider .so fails to load at runtime (`libcublasLt.so.12: cannot
+      # open shared object file`) and reds the real-fastembed e2e suites. This
+      # provisions the CPU EP; it does NOT skip a test.
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
       GH_MERGED: ${{ github.event.pull_request.merged }}
       GH_ACTION: ${{ github.event.action }}
       GH_PR_COMPLETE: ${{ github.event.action == 'closed' && github.event.pull_request.merged == true }}
@@ -87,8 +100,9 @@ jobs:
         with:
           # >=22 required by @adhd/backlog's sox-graph-store/better-sqlite3@^12
           # native-module toolchain (DEBT-BACKLOG-CI-NODE22-001) — this job's
-          # `nx affected -t lint/test/verify-dist-load` runs every affected
-          # project on this one runner, so the version here is the floor.
+          # `nx affected -t lint/test/e2e/verify-dist-load` runs every affected
+          # project (incl. the resource-heavy e2e lane) on this one runner, so
+          # the version here is the floor.
           node-version: 22
 
       - name: Enable Corepack (pnpm)
@@ -106,9 +120,51 @@ jobs:
         id: lint
         run: npx nx affected -t lint --parallel=5
 
+      # Lane-reachability gate — runs UNCONDITIONALLY, BEFORE the lanes, so a
+      # mis-wired gate fails in seconds rather than after minutes of tests (or,
+      # worse, as a false green). It proves every gate file invokes every target
+      # in GATE_TARGETS (tools/gate/lane-gate.mjs), that no `test.dependsOn`
+      # re-couples `e2e`, that every `e2e` lane is cached, and that `publish`
+      # reaches every declared `e2e`.
+      - name: Lane reachability check
+        run: node tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs
+
+      # G12 planning record (595965cc T43): recorded rigor >= derived rigor, and a "not-testing" list at
+      # Standard and Deep. Reads the trigger table from docs/standards/testing.md.
+      - name: Planning record check (G12, advisory)
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node tools/nx-plugins/test/routing/test-routing.mjs check --range "origin/${BASE_REF}...HEAD"
+
+      # G4 skip/todo expiry (595965cc T32): every marker names a tracking item and an unexpired date, or is in
+      # the legacy baseline, which only shrinks.
+      - name: Skip and todo expiry check (G4)
+        run: node tools/nx-plugins/test/executors/wiring/check-skip-expiry.mjs
+      # G9 header lint (595965cc T34): a test's tier is judged against its code, P/H/X carry a fidelity-gap statement,
+      # and a new test has a header; legacy files are baselined and the baseline only shrinks.
+      - name: Test header and tier check (G9)
+        run: node tools/nx-plugins/test/executors/wiring/check-test-headers.mjs
+
+      # Lockfile freshness (backlog 4f26493e AC2): names the package.json/specifier
+      # that drifted from pnpm-lock.yaml (see .githooks/pre-push).
+      - name: Lockfile freshness
+        run: npx nx run @adhd/source:check-lockfile-fresh
+
+      # Two steps, not one: `e2e` is the resource-heavy lane (2026-09-28,
+      # backlog-e2e-cache-separation; the lane list is canonicalised in
+      # tools/gate/lane-gate.mjs — GATE_TARGETS = ['test','e2e']). It binds real
+      # ports and spawns real servers/processes, so it must NOT run at
+      # --parallel=5 next to the default lane; it gets its own step at
+      # --parallel=1. `Publish` below is guarded by `if: success()`, so an e2e
+      # regression still blocks publish.
       - name: Test
         id: test
         run: npx nx affected -t test --parallel=5
+
+      - name: E2E (resource-heavy lane)
+        id: e2e
+        run: npx nx affected -t e2e --parallel=1
 
       # Green `test` is NOT proof a published package works — `nx test`
       # resolves everything (including Node builtins, in a Rollup-library
@@ -124,6 +180,12 @@ jobs:
         id: verify-dist-load
         run: npx nx affected -t verify-dist-load --parallel=5
 
+      # Tree-clean gate (backlog e92e2b92): the lanes above must not have
+      # rewritten a tracked file or left an untracked one. Runs BEFORE Publish,
+      # which mutates the tree by design (version bumps).
+      - name: Tree-clean gate
+        run: npx nx run @adhd/source:check-tree-clean
+
       - name: Publish
         id: publish
         if: success() && (contains(github.event.pull_request.labels.*.name, 'publish') || (github.event.action == 'closed' && github.event.pull_request.merged == true))
@@ -135,8 +197,18 @@ jobs:
             echo "affected=NA" >> $GITHUB_OUTPUT
           else
             npx nx affected -t build --exclude=$EXCLUDE --parallel=4
-            npx nx affected -t version --exclude=$EXCLUDE --parallel=4
-            npx nx affected -t publish --exclude=$EXCLUDE --configuration=production --parallel=4
+            # A bare `nx affected -t version/publish` can NEVER publish: the `publish`
+            # executor's manifest backstop (release-manifest.js) refuses any project not
+            # listed in a fresh .adhd/tmp/release-manifest.json, and a bare
+            # `nx run-many -t version/publish` has no cross-project ordering now that the
+            # per-dependency task edges are gone. `run-release.mjs --publish-only` is the
+            # one entry that does both: it mints the run token, takes the scope from the
+            # pending set (`release:pending`, no nx graph), writes the manifest, then runs
+            # `version` and `publish` in dependency waves over that set (the lane, test and
+            # build gates ran in the steps above). An empty pending set exits 0 with
+            # nothing published. See PUBLISHING.md "CI publish (automated)" and
+            # tools/nx-plugins/build/ci-publish-wiring.spec.mjs.
+            node tools/nx-plugins/build/executors/smoke-test/run-release.mjs --publish-only --configuration=production
             echo "affected=$AFFECTED" >> $GITHUB_OUTPUT
           fi
 

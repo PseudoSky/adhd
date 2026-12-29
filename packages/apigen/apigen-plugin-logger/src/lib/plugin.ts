@@ -1,4 +1,5 @@
 import pino from 'pino';
+import pretty from 'pino-pretty';
 import type { Logger as PinoLogger } from 'pino';
 import type {
   Plugin,
@@ -9,6 +10,7 @@ import type {
   Chunk,
   File,
 } from '@adhd/apigen-core-client';
+import { isApiError } from '@adhd/apigen-base-errors';
 
 // Plugin-specific options — extend as needed.
 export interface LoggerOptions {
@@ -93,6 +95,44 @@ function getOrInsertLogger(call: Call, root: Logger): Logger {
   return child;
 }
 
+// stderrDestination() mirrors the one in @adhd/apigen-engine-runtime's
+// logger.ts; a plugin may not depend on the engine tier, so it is repeated here.
+
+/** Longest wait for a stderr reader that is taking nothing: 10 x 100 ms. */
+const STDERR_STALL_RETRIES = 10;
+/** Cap on lines held while stderr cannot be written; later lines are dropped. */
+const STDERR_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * A stderr destination that can never keep the process alive.
+ *
+ * `sync: true` means pino registers no flush-on-exit hook. That hook calls
+ * sonic-boom's `flushSync`, which loops forever on EPIPE (and any other error
+ * that is not EAGAIN/EBUSY). A synchronous write to a full pipe would instead
+ * block on a reader that has stopped, so the EAGAIN retry is bounded.
+ */
+function stderrDestination() {
+  let pending = -1;
+  let attempts = 0;
+  const dest = pino.destination({
+    dest: 2,
+    sync: true,
+    maxLength: STDERR_MAX_BUFFER,
+    retryEAGAIN: (_err: Error, chunkLength: number) => {
+      attempts = chunkLength === pending ? attempts + 1 : 0;
+      pending = chunkLength;
+      return attempts < STDERR_STALL_RETRIES;
+    },
+  });
+  dest.on('write', (written: number) => {
+    if (written > 0) attempts = 0;
+  });
+  // A failed write to the log channel has nowhere to be reported; without a
+  // listener it is thrown out of the caller's logger.info().
+  dest.on('error', () => undefined);
+  return dest;
+}
+
 /**
  * Build the root pino logger from plugin options.
  * Always targets stderr — never stdout, which is the MCP stdio JSON-RPC channel.
@@ -105,18 +145,31 @@ function buildRootLogger(opts: LoggerOptions): Logger {
   const format = opts.format ?? (isTty ? 'pretty' : 'json');
 
   let inner: PinoLogger;
-  if (format === 'pretty') {
+  const prettyOptions = {
+    colorize: !toFile,
+    translateTime: 'SYS:HH:MM:ss.l',
+    ignore: 'pid,hostname',
+  };
+  if (format === 'pretty' && !toFile) {
+    // In-process, on the guarded stderr destination: a transport worker
+    // writing fd 2 keeps the process alive when nobody reads stderr.
+    inner = pino(
+      { level },
+      pretty({
+        ...prettyOptions,
+        sync: true,
+        destination: stderrDestination(),
+      }),
+    );
+  } else if (format === 'pretty') {
     inner = pino({
       level,
       transport: {
         target: 'pino-pretty',
         options: {
-          colorize: !toFile,
-          translateTime: 'SYS:HH:MM:ss.l',
-          ignore: 'pid,hostname',
-          ...(toFile
-            ? { destination: opts.destination, mkdir: true }
-            : { destination: 2 }),
+          ...prettyOptions,
+          destination: opts.destination,
+          mkdir: true,
         },
       },
     });
@@ -127,7 +180,7 @@ function buildRootLogger(opts: LoggerOptions): Logger {
           mkdir: true,
           sync: true,
         })
-      : pino.destination(2);
+      : stderrDestination();
     inner = pino({ level }, dest);
   }
 
@@ -137,7 +190,7 @@ function buildRootLogger(opts: LoggerOptions): Logger {
 // Module-level default root logger (json → stderr). Overridden per-plugin
 // instantiation via the `layer` closure below when opts are resolved at
 // compose time.  For tests the default is always json/stderr.
-const _defaultRoot = new Logger(pino({ level: 'info' }, pino.destination(2)));
+const _defaultRoot = new Logger(pino({ level: 'info' }, stderrDestination()));
 
 // ---------------------------------------------------------------------------
 // The layer function — stream-lifecycle aware (SPEC §8.1 + §11)
@@ -153,7 +206,7 @@ const _defaultRoot = new Logger(pino({ level: 'info' }, pino.destination(2)));
 function makeLayer(rootLogger: Logger) {
   return function loggerLayer(
     call: Call,
-    next: Next
+    next: Next,
   ): Promise<Result> | AsyncIterable<Chunk> {
     const log = getOrInsertLogger(call, rootLogger);
     const op = call.operation.id;
@@ -173,6 +226,19 @@ function makeLayer(rootLogger: Logger) {
       );
     }
 
+    // Mirrors `@adhd/apigen-plugin-cli-output`'s `logDispatchError` /
+    // `@adhd/apigen-plugin-mcp`'s identical inline check: an ordinary,
+    // EXPECTED rejection (bad input, auth denial, not-found) is logged
+    // without its full stack trace (local absolute filesystem paths
+    // included) — only a genuine `code: 'internal'` fault (or a non-`ApiError`
+    // throw) keeps the full `Error` object, the one population a stack trace
+    // is actually diagnostic for.
+    function errorLogFields(e: unknown): Record<string, unknown> {
+      return isApiError(e) && e.code !== 'internal'
+        ? { code: e.code, message: e.message }
+        : { err: e };
+    }
+
     if (isAsyncIterable(downstream)) {
       // --- Streaming path (§11) ---
       // Wrap the iterable: log per-chunk, log end/error after stream closes.
@@ -186,7 +252,10 @@ function makeLayer(rootLogger: Logger) {
           }
           log.info({ op, ms: Date.now() - t, chunks }, `← ${op} ok`);
         } catch (e) {
-          log.error({ op, ms: Date.now() - t, err: e }, `✗ ${op} stream error`);
+          log.error(
+            { op, ms: Date.now() - t, ...errorLogFields(e) },
+            `✗ ${op} stream error`,
+          );
           throw e; // §8.1 rule 2 — unwind outward
         }
       })();
@@ -200,9 +269,12 @@ function makeLayer(rootLogger: Logger) {
         return r;
       },
       (e: unknown) => {
-        log.error({ op, ms: Date.now() - t, err: e }, `✗ ${op} error`);
+        log.error(
+          { op, ms: Date.now() - t, ...errorLogFields(e) },
+          `✗ ${op} error`,
+        );
         throw e; // §8.1 rule 2 — unwind outward
-      }
+      },
     );
   };
 }
@@ -296,7 +368,7 @@ export const loggerPlugin: Plugin<LoggerOptions> = {
  * ```
  */
 export function makeLoggerPlugin(
-  opts: LoggerOptions = {}
+  opts: LoggerOptions = {},
 ): Plugin<LoggerOptions> {
   const root = buildRootLogger(opts);
   return {

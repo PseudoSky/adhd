@@ -36,11 +36,14 @@ import { buildSchema } from './schema-builders/ts-json-schema';
 import {
   createExtractionSession,
   internalSession,
+  resolveTsconfigChain,
   type ExtractionSession,
   type InternalExtractionSession,
 } from './extraction-session';
 import { extractParamDefault, applyParamDefault } from './param-defaults';
+import { withSourceFiles, type ExtractResult } from './extract-invoker';
 import { detectFormatAnnotatedAlias } from './format-alias';
+import { detectStreamElementType } from './stream-type';
 
 // ---------------------------------------------------------------------------
 // Public entry-point
@@ -86,13 +89,23 @@ export interface ExtractOptions {
  * by the **exported symbol** in source — never by position or internal name.
  *
  * @param opts - Extraction options.
- * @returns Resolved array of canonical operations.
+ * @returns Resolved array of canonical operations. It is a plain
+ * `Operation[]` to every existing caller; it also carries the non-enumerable
+ * `sourceFiles` list (see {@link ExtractResult}).
  */
-export async function extract(opts: ExtractOptions): Promise<Operation[]> {
+export async function extract(opts: ExtractOptions): Promise<ExtractResult> {
   const ownsSession = opts.session === undefined;
   const session = internalSession(opts.session ?? createExtractionSession());
   try {
-    return await extractWithSession(opts, session);
+    const operations = await extractWithSession(opts, session);
+    // Report the files this extraction read (entry + its local import graph)
+    // so a cache layer tracks exactly that set, not its own re-derivation.
+    // The resolved tsconfig `extends` chain is part of that set: editing a base
+    // config changes the compiler options the extraction ran under.
+    return withSourceFiles(operations, [
+      ...(session.referencedFiles.get(opts.sourceFile) ?? [opts.sourceFile]),
+      ...(opts.tsconfig ? resolveTsconfigChain(opts.tsconfig) : []),
+    ]);
   } finally {
     if (ownsSession) session.dispose();
   }
@@ -784,7 +797,15 @@ async function buildActionOpAtPath(
   }
 
   // Unwrap Promise<T> → T for output schema
-  const resolvedReturn = returnText.replace(/^Promise<(.+)>$/, '$1').trim();
+  const promiseUnwrapped = returnText.replace(/^Promise<(.+)>$/, '$1').trim();
+  // Then detect AsyncGenerator<T>/AsyncIterable<T>/Generator<T>/Iterable<T>/
+  // ApiStream<T> (SPEC §11) and unwrap the per-chunk element type — see
+  // stream-type.ts's header comment for why this is text-based, matching the
+  // Promise<T> unwrap immediately above, and for the async/sync asymmetry
+  // with the runtime `isApiStream()` guard.
+  const streamElementType = detectStreamElementType(promiseUnwrapped);
+  const isStreaming = streamElementType !== null;
+  const resolvedReturn = isStreaming ? streamElementType : promiseUnwrapped;
   const outputSchema = await buildSchema(
     project,
     sf,
@@ -792,18 +813,48 @@ async function buildActionOpAtPath(
     tsconfig,
     session
   );
-  // DEBT-APIGEN-007: unlike the param path above, `outputSchema` is used
-  // DIRECTLY with no `hoistNestedDefs` clone — `buildSchema`'s own doc
-  // comment (BUG-APIGEN-029, see above) states its results are memoized by
-  // reference and MUST be treated as immutable by callers. Mutating
-  // `outputSchema` in place would corrupt the shared schema cache for every
-  // other operation that resolves the same return type. Only shallow-clone
-  // (and only when there's actually a format to merge) — the merge itself
-  // only ever touches top-level scalar keys, never anything nested.
-  const finalOutputSchema = returnFormat
-    ? { ...outputSchema }
-    : outputSchema;
+  // BUG-APIGEN-OUTPUT-DANGLING-REF-001 (found via mcp-discoverability-real-ops.spec.ts
+  // driving real backlog/query|create|update return types): a return type
+  // assembled from more than one nested schema fragment (a discriminated
+  // union of outcome shapes, an enum used only inside one branch, ...) can
+  // carry its OWN `definitions`/`$defs` at any depth, exactly like an
+  // unhoisted param fragment used to (BUG-APIGEN-029) — and a bare
+  // `#/definitions/<Name>` `$ref` resolves against the document root
+  // `ajv.compile()` is actually called with, never the nearest ancestor
+  // object that happens to carry a `definitions` key. This function used to
+  // skip hoisting here (DEBT-APIGEN-007) citing `buildSchema`'s memoized-by-
+  // reference cache: mutating `outputSchema` in place would corrupt that
+  // shared cache for every other operation resolving the same return type.
+  // `hoistNestedDefs` already solves precisely that concern (it deep-clones
+  // instead of mutating — see its own doc comment) and is reused here with
+  // its own accumulator, so a return type's hoisted defs never mix with a
+  // sibling param's.
+  const outputHoisted = {
+    definitions: {} as Record<string, unknown>,
+    $defs: {} as Record<string, unknown>,
+  };
+  const hoistedOutputSchema = hoistNestedDefs(
+    outputSchema as Record<string, unknown>,
+    outputHoisted,
+    exportName,
+    '<return>'
+  );
+  const finalOutputSchema: Record<string, unknown> = returnFormat
+    ? { ...hoistedOutputSchema }
+    : hoistedOutputSchema;
   mergeFormatIfPlainScalar(finalOutputSchema, returnFormat);
+  if (Object.keys(outputHoisted.definitions).length > 0) {
+    finalOutputSchema['definitions'] = {
+      ...(finalOutputSchema['definitions'] as Record<string, unknown> | undefined),
+      ...outputHoisted.definitions,
+    };
+  }
+  if (Object.keys(outputHoisted.$defs).length > 0) {
+    finalOutputSchema['$defs'] = {
+      ...(finalOutputSchema['$defs'] as Record<string, unknown> | undefined),
+      ...outputHoisted.$defs,
+    };
+  }
 
   const inputSchema: Record<string, unknown> = {
     type: 'object',
@@ -829,7 +880,7 @@ async function buildActionOpAtPath(
     path: opPath,
     kind: 'action',
     async: isAsync,
-    streaming: false,
+    streaming: isStreaming,
     safe: false, // action → false per §4
     input: inputSchema,
     output: finalOutputSchema,
@@ -872,9 +923,66 @@ function buildQueryOp(
 // ID derivation — pure function of namespace + path per SPEC §4
 // ---------------------------------------------------------------------------
 
-function buildId(ns: Segment, opPath: Segment[]): string {
+/**
+ * Derives the canonical operation id from a namespace segment and an operation
+ * path (SPEC §4): each segment's tokenized words joined by `-`, segments joined
+ * by `/`. An empty namespace (`ns.raw === ''`) is omitted. Pure and
+ * deterministic; shared by the function and class extractors.
+ *
+ * @param ns     - Namespace segment (may have empty `raw`).
+ * @param opPath - Operation path segments.
+ * @returns        The id, e.g. `transform/humanize/humanize-bytes`.
+ */
+export function buildId(ns: Segment, opPath: Segment[]): string {
   const allSegs: Segment[] = ns.raw ? [ns, ...opPath] : opPath;
-  return allSegs.map((s) => s.words.join('-')).join('/');
+  return allSegs.map((s) => joinIdWords(s.words)).join('/');
+}
+
+/** The one id-segment rendering rule: tokenized words joined by `-`. */
+function joinIdWords(words: readonly string[]): string {
+  return words.join('-');
+}
+
+/**
+ * Renders one raw name as an operation-id segment by the same rule
+ * {@link buildId} applies to a {@link Segment}: {@link tokenize}, then join the
+ * words with `-`. A name that tokenizes to no words renders as its lower-cased
+ * self (the fallback a `Segment` built from such a name carries), so the result
+ * is never empty for a non-empty input.
+ *
+ * Examples:
+ *   'read_file' → 'read-file'
+ *   'readFile'  → 'read-file'
+ *   'fs'        → 'fs'
+ *
+ * @param raw - A namespace, source, tool or export name.
+ * @returns The rendered segment.
+ */
+export function renderIdSegment(raw: string): string {
+  const words = tokenize(raw);
+  return words.length > 0 ? joinIdWords(words) : raw.toLowerCase();
+}
+
+/**
+ * Renders an operation id (or an id pattern) in canonical form: split on `/`,
+ * keep any segment containing `*` verbatim (a wildcard or trailing-`*`
+ * pattern), render every other segment with {@link renderIdSegment}, and join
+ * with `/`. Idempotent: a canonical id is returned unchanged.
+ *
+ * Examples:
+ *   'fs/read_file' → 'fs/read-file'
+ *   'fs/readFile'  → 'fs/read-file'
+ *   'fs/*'         → 'fs/*'
+ *   'fs/read-file' → 'fs/read-file'
+ *
+ * @param id - An operation id, e.g. a policy `tool:` value.
+ * @returns The canonical id.
+ */
+export function canonicalOperationId(id: string): string {
+  return id
+    .split('/')
+    .map((segment) => (segment.includes('*') || segment === '' ? segment : renderIdSegment(segment)))
+    .join('/');
 }
 
 // ---------------------------------------------------------------------------

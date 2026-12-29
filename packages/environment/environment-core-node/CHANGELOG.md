@@ -1,3 +1,49 @@
+## 0.1.7 (2026-09-26)
+
+### 🚀 Features
+
+- **vite-plugins:** absorb perf/test-resolve-fix — test-time @adhd/* source resolution ([3e344506](https://github.com/PseudoSky/adhd/commit/3e344506))
+
+### 🩹 Fixes
+
+- **vite:** restore import.meta.url in CJS output under vite 8 ([7916e639](https://github.com/PseudoSky/adhd/commit/7916e639))
+- **nx:** finish the ESLint v9 flat-config migration and unblock the gate ([53f4ff3e](https://github.com/PseudoSky/adhd/commit/53f4ff3e))
+
+### ❤️ Thank You
+
+- pseudosky
+
+## 0.1.6 (2026-09-24)
+
+This was a version bump only for environment-core-node to align it with other projects, there were no code changes.
+
+## 0.1.5 (2026-08-12)
+
+
+### 🩹 Fixes
+
+- **agent-mcp:** assert a DELTA on REPO_ROOT/data, not an absolute — unblocks 2.2.2 publish
+
+- **agent:** typecheck targets no longer fail TS6305 in fresh worktrees (additive typecheck configs + real type fixes)
+
+
+### ❤️  Thank You
+
+- pseudosky
+
+## 0.1.4 (2026-08-07)
+
+
+### 🩹 Fixes
+
+- **apigen-cli:** restore 2768 files mass-deleted by 0117eb22 (BUG-APIGEN-052)
+
+
+### ❤️  Thank You
+
+- parity-harness-self-test
+- pseudosky
+
 ## 0.1.3 (2026-07-30)
 
 This was a version bump only for environment-core-node to align it with other projects, there were no code changes.

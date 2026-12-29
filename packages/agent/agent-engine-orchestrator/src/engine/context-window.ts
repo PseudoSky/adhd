@@ -1,6 +1,8 @@
 import type { Message } from '../validation/index.js';
 import { generateId } from '../utils/ids.js';
 import { nowIso } from '../utils/timestamps.js';
+import { contextWindowFor } from '@adhd/agent-base-types';
+export { contextWindowFor };
 
 /**
  * Context-window management for the tool-calling loop.
@@ -23,41 +25,11 @@ import { nowIso } from '../utils/timestamps.js';
 /** Fraction of the true context window at which we compact. */
 export const DEFAULT_COMPACTION_TRIGGER_FRACTION = 0.75;
 
-/**
- * True input context window (tokens) per model family. Used to decide WHEN to compact.
- * Deliberately conservative — an unknown model falls back to a safe small window rather
- * than never compacting. Longest-prefix match wins.
- */
-const CONTEXT_WINDOWS: [prefix: string, window: number][] = [
-    ['deepseek-v4', 1_000_000],
-    ['deepseek', 128_000],
-    ['claude-opus-4', 200_000],
-    ['claude-sonnet-4', 200_000],
-    ['claude-haiku-4', 200_000],
-    ['claude-fable', 200_000],
-    ['claude-3', 200_000],
-    ['gpt-4o', 128_000],
-    ['gpt-4.1', 1_000_000],
-    ['gpt-5', 400_000],
-    ['o1', 200_000],
-    ['o3', 200_000],
-];
-
-const FALLBACK_CONTEXT_WINDOW = 128_000;
-
-/** Resolve a model's true input context window (tokens). */
-export function contextWindowFor(model: string | undefined): number {
-    if (!model) return FALLBACK_CONTEXT_WINDOW;
-    let best: number | undefined;
-    let bestLen = -1;
-    for (const [prefix, window] of CONTEXT_WINDOWS) {
-        if (model.startsWith(prefix) && prefix.length > bestLen) {
-            best = window;
-            bestLen = prefix.length;
-        }
-    }
-    return best ?? FALLBACK_CONTEXT_WINDOW;
-}
+// The `CONTEXT_WINDOWS` registry + `contextWindowFor` resolver moved VERBATIM to
+// `@adhd/agent-base-types/src/model-context.ts` (Packet B — the budget plugin's peer dep
+// is base-types, and the registry is the single source for its `contextWindowFraction`
+// math, PLAN-run-control-v2 §5.4). Imported + re-exported here unchanged: engine
+// consumers import the same symbols from the same path.
 
 /**
  * Estimate a message's cost at ~4 chars/token, over its full serialized wire form —
@@ -89,8 +61,7 @@ export function groupIntoAtomicUnits(messages: Message[]): Message[][] {
         const current = units[units.length - 1];
         const isToolReplyToOpenUnit =
             message.role === 'tool' &&
-            current !== undefined &&
-            current[0].role === 'assistant' &&
+            current?.[0].role === 'assistant' &&
             (current[0].toolCalls?.length ?? 0) > 0;
 
         if (isToolReplyToOpenUnit) {
@@ -100,6 +71,24 @@ export function groupIntoAtomicUnits(messages: Message[]): Message[][] {
         }
     }
     return units;
+}
+
+/**
+ * Estimated tokens of the provider-native echo (R9-hist) that will be replayed alongside `messages`
+ * (~4 chars/token over the JSON of each echoed message's blocks). Only echoes whose message is
+ * actually in `messages` count, so a compacted or windowed-out message contributes nothing.
+ */
+export function estimateEchoTokens(
+    messages: readonly Message[],
+    echoes: ReadonlyMap<string, { blocks: ReadonlyArray<Record<string, unknown>> }> | undefined,
+): number {
+    if (echoes === undefined || echoes.size === 0) return 0;
+    let chars = 0;
+    for (const m of messages) {
+        const echo = echoes.get(m.id);
+        if (echo !== undefined) chars += JSON.stringify(echo.blocks).length;
+    }
+    return chars / 4;
 }
 
 export interface CompactionDecision {
@@ -118,18 +107,24 @@ export interface CompactionDecision {
  *
  * `reportedContextTokens` is the last call's true input size, or undefined before the
  * first call (in which case we fall back to a local estimate of the pending messages).
+ *
+ * `extraTokens` (R9-hist) is the estimated size of provider-native content the provider will replay
+ * on top of `pendingMessages` (echoed thinking / server-tool blocks, `estimateEchoTokens`). It enters
+ * ONLY the local-estimate path: once a call has reported its real prompt size, that figure already
+ * includes whatever was replayed and governs alone.
  */
 export function decideCompaction(
     reportedContextTokens: number | undefined,
     pendingMessages: Message[],
     model: string | undefined,
     triggerFraction: number = DEFAULT_COMPACTION_TRIGGER_FRACTION,
+    extraTokens = 0,
 ): CompactionDecision {
     const window = contextWindowFor(model);
     const threshold = Math.floor(window * triggerFraction);
     const realContext =
         reportedContextTokens ??
-        Math.ceil(pendingMessages.reduce((n, m) => n + estimateMessageTokens(m), 0));
+        Math.ceil(pendingMessages.reduce((n, m) => n + estimateMessageTokens(m), 0) + extraTokens);
     return { shouldCompact: realContext > threshold, window, threshold };
 }
 

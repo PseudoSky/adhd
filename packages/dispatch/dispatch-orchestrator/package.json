@@ -1,14 +1,19 @@
 {
   "name": "@adhd/dispatch-orchestrator",
-  "version": "0.1.0",
+  "version": "0.1.8",
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
-    "@adhd/dispatch-base-spec": "^0.1.0",
-    "@adhd/dispatch-core-client": "^0.1.0"
+    "@adhd/dispatch-base-spec": "^0.1.7",
+    "@adhd/dispatch-core-client": "^0.1.3"
   },
   "devDependencies": {
-    "@adhd/dispatch-core-optimizer": "^0.1.0",
-    "@adhd/dispatch-serializer-json": "^0.1.0"
+    "@adhd/dispatch-core-optimizer": "^0.1.7",
+    "@adhd/dispatch-serializer-json": "^0.1.4",
+    "@adhd/agent-engine-orchestrator": "^2.3.7",
+    "@adhd/agent-store-runtime": "^2.2.5",
+    "@adhd/agent-base-types": "^2.3.7",
+    "better-sqlite3": "12.10.0",
+    "drizzle-orm": "0.45.2"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -19,5 +24,24 @@
   "files": [
     "dist",
     "CHANGELOG.md"
-  ]
+  ],
+  "description": "Orchestrator for @adhd/dispatch - schedule and execute task DAGs with dependency ordering",
+  "keywords": [
+    "dag",
+    "orchestrator",
+    "workflow",
+    "task",
+    "scheduler",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PseudoSky/adhd.git",
+    "directory": "packages/dispatch/dispatch-orchestrator"
+  },
+  "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/dispatch/dispatch-orchestrator#readme",
+  "bugs": {
+    "url": "https://github.com/PseudoSky/adhd/issues"
+  }
 }

@@ -8,7 +8,7 @@
  * Design (a small distributed system, SPEC §13 / §13.1):
  *
  *   1. **Partition by language → plugin.** Each `--source` is routed by its
- *      extension via {@link languageOfSource}: `.ts → api-fastify`, `.py →
+ *      extension via {@link resolveSourceReference}: `.ts → api-fastify`, `.py →
  *      py-flask`.  A `--mount <ns>=<plugin>` override pins a namespace to an
  *      explicit plugin.  Each source's namespace defaults to its filename stem.
  *      When `--mount <ns>=py-grpc` is used, the host's `transport` is `'grpc'`.
@@ -71,7 +71,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { spawn, type ChildProcess } from 'node:child_process';
 import {
-  languageOfSource,
+  resolveSourceReference,
   tokenize,
   type PluginLanguage,
 } from '@adhd/apigen-core-client';
@@ -191,7 +191,8 @@ export function httpNamespaceSegment(raw: string): string {
  * `--source` list, applying any `--mount` overrides.
  *
  * Resolution per source:
- *   1. `language = languageOfSource(file)` — unknown extension → error.
+ *   1. `resolveSourceReference(source)` — unknown extension, executable or
+ *      remote reference → error; `language` is the resolved translator.
  *   2. `namespace = stem(file)`.
  *   3. `plugin = mounts[namespace] ?? DEFAULT_PLUGIN_FOR_LANGUAGE[language]`.
  *   4. `transport = GRPC_PLUGINS.has(plugin) ? 'grpc' : 'http'`.
@@ -206,19 +207,28 @@ export function httpNamespaceSegment(raw: string): string {
  */
 export function resolveHosts(
   sources: string[],
-  mounts: Record<string, string>
+  mounts: Record<string, string>,
 ): Host[] {
   const hosts: Host[] = [];
   const seen = new Map<string, string>(); // canonical http segment -> raw namespace
   for (const src of sources) {
     const source = path.resolve(src);
-    const language = languageOfSource(source);
-    if (language === undefined) {
+    const resolved = resolveSourceReference(src);
+    if (!resolved.ok) {
       throw new Error(
-        `--source ${src}: unrecognised extension; expected one of ` +
-          `.ts/.tsx/.mts/.cts (TypeScript) or .py (Python)`
+        resolved.error.code === 'invalid-reference' && !src.startsWith('bin:')
+          ? `--source ${src}: unrecognised extension; expected one of ` +
+            `.ts/.tsx/.mts/.cts (TypeScript), .py (Python), .rs, .go or .java. ` +
+            resolved.error.message
+          : `--source ${src}: ${resolved.error.message}`,
       );
     }
+    if (resolved.value.asset === 'executable') {
+      throw new Error(
+        `--source ${src}: executable sources are served by adhd-policy run/serve`,
+      );
+    }
+    const language = resolved.value.translator as PluginLanguage;
     const namespace = namespaceOfSource(source);
     const canonical = httpNamespaceSegment(namespace);
     const priorRaw = seen.get(canonical);
@@ -230,7 +240,7 @@ export function resolveHosts(
       throw new Error(
         `duplicate namespace "${namespace}"${collidesOn} — two sources resolve ` +
           `to the same /${canonical}/* prefix; rename one file or use --mount ` +
-          `to disambiguate`
+          `to disambiguate`,
       );
     }
     seen.set(canonical, namespace);
@@ -238,7 +248,7 @@ export function resolveHosts(
     if (!plugin) {
       throw new Error(
         `no default plugin for language "${language}" (source ${src}); ` +
-          `pin one with --mount ${namespace}=<plugin>`
+          `pin one with --mount ${namespace}=<plugin>`,
       );
     }
     const transport: 'http' | 'grpc' = GRPC_PLUGINS.has(plugin)
@@ -319,7 +329,7 @@ function probeHealthOnce(port: number): Promise<boolean> {
           (res.statusCode ?? 500) >= 200 && (res.statusCode ?? 500) < 300;
         res.resume(); // drain
         resolve(ok);
-      }
+      },
     );
     req.on('error', () => resolve(false));
     req.on('timeout', () => {
@@ -404,7 +414,7 @@ function resolveReadyTimeoutMs(override?: number): number {
 export async function waitForReady(
   host: Host,
   timeoutMs = resolveReadyTimeoutMs(),
-  intervalMs = 100
+  intervalMs = 100,
 ): Promise<void> {
   if (host.transport === 'grpc') {
     return waitForGrpcReady(host, timeoutMs, intervalMs);
@@ -413,7 +423,7 @@ export async function waitForReady(
   while (Date.now() < deadline) {
     if (!host.alive) {
       throw new Error(
-        `host "${host.namespace}" (${host.plugin}) exited before becoming ready`
+        `host "${host.namespace}" (${host.plugin}) exited before becoming ready`,
       );
     }
     if (await probeHealthOnce(host.port)) {
@@ -424,7 +434,7 @@ export async function waitForReady(
   }
   throw new Error(
     `host "${host.namespace}" (${host.plugin}) did not become ready within ` +
-      `${timeoutMs}ms (port ${host.port})`
+      `${timeoutMs}ms (port ${host.port})`,
   );
 }
 
@@ -451,13 +461,13 @@ export async function waitForReady(
 async function waitForGrpcReady(
   host: Host,
   timeoutMs = resolveReadyTimeoutMs(),
-  intervalMs = 100
+  intervalMs = 100,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!host.alive) {
       throw new Error(
-        `gRPC host "${host.namespace}" (${host.plugin}) exited before becoming ready`
+        `gRPC host "${host.namespace}" (${host.plugin}) exited before becoming ready`,
       );
     }
     // TCP connect to the gRPC port — if it accepts, the server is ready.
@@ -469,7 +479,7 @@ async function waitForGrpcReady(
   }
   throw new Error(
     `gRPC host "${host.namespace}" (${host.plugin}) did not become ready within ` +
-      `${timeoutMs}ms (port ${host.port})`
+      `${timeoutMs}ms (port ${host.port})`,
   );
 }
 
@@ -505,9 +515,9 @@ export function spawnHost(
   onExit?: (
     host: Host,
     code: number | null,
-    signal: NodeJS.Signals | null
+    signal: NodeJS.Signals | null,
   ) => void,
-  extraArgs: string[] = []
+  extraArgs: string[] = [],
 ): ChildProcess {
   if (host.transport === 'grpc') {
     return spawnGrpcHost(host, cliPath, onExit, extraArgs);
@@ -535,10 +545,13 @@ export function spawnHost(
   args.push(...extraArgs);
 
   const child = spawn(process.execPath, args, {
-    stdio: ['ignore', 'inherit', 'inherit'],
+    // stderr is piped, never inherited: inheriting makes this process's own
+    // stderr pipe blocking, so a full one would hang `serve` on its next log.
+    stdio: ['ignore', 'inherit', 'pipe'],
     env: process.env,
     detached: false,
   });
+  forwardStderr(child);
   host.child = child;
   host.alive = true;
   child.on('exit', (code, signal) => {
@@ -547,6 +560,18 @@ export function spawnHost(
     onExit?.(host, code, signal);
   });
   return child;
+}
+
+/** Cap on host stderr held while this process's stderr is not being read. */
+const MAX_FORWARD_BUFFER = 16 * 1024 * 1024;
+
+/** Copy a host's stderr to ours, dropping it while our reader lags. */
+function forwardStderr(child: ChildProcess): void {
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (process.stderr.writableLength < MAX_FORWARD_BUFFER) {
+      process.stderr.write(chunk);
+    }
+  });
 }
 
 /**
@@ -567,9 +592,9 @@ function spawnGrpcHost(
   onExit?: (
     host: Host,
     code: number | null,
-    signal: NodeJS.Signals | null
+    signal: NodeJS.Signals | null,
   ) => void,
-  extraArgs: string[] = []
+  extraArgs: string[] = [],
 ): ChildProcess {
   const args = [
     cliPath,
@@ -588,10 +613,11 @@ function spawnGrpcHost(
   ];
 
   const child = spawn(process.execPath, args, {
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: process.env,
     detached: false,
   });
+  forwardStderr(child);
   host.child = child;
   host.alive = true;
 
@@ -635,9 +661,9 @@ export async function killAll(hosts: Host[], graceMs = 3000): Promise<void> {
   const exits = live.map(
     (h) =>
       new Promise<void>((resolve) => {
-        if (!h.child || h.child.exitCode !== null || !h.alive) return resolve();
+        if (h.child?.exitCode !== null || !h.alive) return resolve();
         h.child.once('exit', () => resolve());
-      })
+      }),
   );
 
   for (const h of live) h.child?.kill('SIGTERM');
@@ -787,13 +813,13 @@ export function aggregateHealth(hosts: Host[]): {
 function sendGrpcUnavailable(
   stream: http2.ServerHttp2Stream,
   ns: string,
-  reason: string
+  reason: string,
 ): void {
   if (stream.destroyed || stream.closed) return;
   try {
     stream.respond(
       { ':status': 200, 'content-type': 'application/grpc' },
-      { waitForTrailers: true }
+      { waitForTrailers: true },
     );
     stream.once('wantTrailers', () => {
       try {
@@ -845,7 +871,7 @@ function proxyGrpcStream(
   stream: http2.ServerHttp2Stream,
   headers: http2.IncomingHttpHeaders,
   backPort: number,
-  ns: string
+  ns: string,
 ): void {
   let session: http2.ClientHttp2Session;
   try {
@@ -972,7 +998,7 @@ function proxyGrpcStream(
       outStream.on('data', (chunk: Buffer) => {
         if (!stream.destroyed) stream.write(chunk);
       });
-    }
+    },
   );
 
   // Accumulate backend trailing headers; they will be forwarded in wantTrailers.
@@ -1040,7 +1066,7 @@ function handleHttp1Request(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   byNamespaceHttp: Map<string, Host>,
-  allHosts: Host[]
+  allHosts: Host[],
 ): void {
   const url = req.url ?? '/';
   const ns = namespaceFromUrl(url);
@@ -1059,7 +1085,7 @@ function handleHttp1Request(
       JSON.stringify({
         code: 'not_found',
         message: `unknown meta route ${pathOnly}`,
-      })
+      }),
     );
     return;
   }
@@ -1071,7 +1097,7 @@ function handleHttp1Request(
       JSON.stringify({
         code: 'not_found',
         message: `no host mounted at /${ns}`,
-      })
+      }),
     );
     return;
   }
@@ -1086,7 +1112,7 @@ function handleHttp1Request(
       JSON.stringify({
         code: 'invalid_argument',
         message: `host '${ns}' is a gRPC endpoint; use gRPC/HTTP-2 (content-type: application/grpc)`,
-      })
+      }),
     );
     return;
   }
@@ -1116,7 +1142,7 @@ function handleHttp1Request(
     (proxyRes) => {
       res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
       proxyRes.pipe(res);
-    }
+    },
   );
 
   proxyReq.on('error', () => {
@@ -1165,7 +1191,7 @@ function handleH2Stream(
   stream: http2.ServerHttp2Stream,
   headers: http2.IncomingHttpHeaders,
   byNamespaceRaw: Map<string, Host>,
-  allHosts: Host[]
+  allHosts: Host[],
 ): void {
   // Derive the namespace from the gRPC method path: /<package>.<Service>/<Method>
   // `package`'s leading dotted segment is always the snake_cased namespace
@@ -1193,7 +1219,7 @@ function handleH2Stream(
       sendGrpcUnavailable(
         stream,
         'grpc',
-        'no gRPC host available for reflection'
+        'no gRPC host available for reflection',
       );
       return;
     }
@@ -1287,7 +1313,7 @@ export function createFrontServer(hosts: Host[]): http.Server {
     'stream',
     (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
       handleH2Stream(stream, headers, byNamespaceRaw, hosts);
-    }
+    },
   );
   h2Server.on('error', () => {
     /* suppress internal http2 errors */
@@ -1486,11 +1512,11 @@ export async function startServe(opts: {
     spawnHost(h, cliPath, (host, code, signal) => {
       log(
         `[serve] host "${host.namespace}" (${host.plugin}) exited ` +
-          `code=${code} signal=${signal} — /${host.namespace}/* now unavailable`
+          `code=${code} signal=${signal} — /${host.namespace}/* now unavailable`,
       );
     });
     log(
-      `[serve] spawned "${h.namespace}" (${h.plugin}/${h.transport}) → :${h.port}  [${h.source}]`
+      `[serve] spawned "${h.namespace}" (${h.plugin}/${h.transport}) → :${h.port}  [${h.source}]`,
     );
   }
 
@@ -1502,10 +1528,10 @@ export async function startServe(opts: {
     hosts.map((h) =>
       waitForReady(h, readyTimeoutMs).then(() =>
         log(
-          `[serve] host "${h.namespace}" ready on :${h.port} (${h.transport})`
-        )
-      )
-    )
+          `[serve] host "${h.namespace}" ready on :${h.port} (${h.transport})`,
+        ),
+      ),
+    ),
   );
 
   const front = createFrontServer(hosts);
@@ -1516,7 +1542,7 @@ export async function startServe(opts: {
   log(`[serve] front listening on :${opts.port}`);
   for (const h of hosts) {
     log(
-      `[serve]   /${h.namespace}/* → :${h.port} (${h.plugin}/${h.transport})`
+      `[serve]   /${h.namespace}/* → :${h.port} (${h.plugin}/${h.transport})`,
     );
   }
 
@@ -1537,17 +1563,14 @@ export async function startServe(opts: {
     // so a stuck close can never again starve child cleanup — belt-and-
     // suspenders on top of the close() fix, not a substitute for it.
     const closeFront = new Promise<void>((resolve) =>
-      front.close(() => resolve())
+      front.close(() => resolve()),
     );
     let deadlineTimer: NodeJS.Timeout | undefined;
     const deadline = new Promise<void>((resolve) => {
       deadlineTimer = setTimeout(resolve, 5000);
       deadlineTimer.unref?.();
     });
-    await Promise.race([
-      Promise.all([closeFront, killAll(hosts)]),
-      deadline,
-    ]);
+    await Promise.race([Promise.all([closeFront, killAll(hosts)]), deadline]);
     if (deadlineTimer) clearTimeout(deadlineTimer);
 
     // Last-resort sweep: if the deadline won the race, force down anything
@@ -1570,19 +1593,22 @@ export function registerServeCommand(program: Command): void {
       '--source <path>',
       'Source file to mount (repeatable; .ts → api-fastify, .py → py-flask, .java → java-javalin)',
       (val: string, prev: string[]) => [...prev, val],
-      [] as string[]
+      [] as string[],
     )
     .requiredOption('--port <port>', 'Front HTTP/gRPC port', (v) =>
-      Number.parseInt(v, 10)
+      Number.parseInt(v, 10),
     )
     .option(
       '--mount <ns=plugin>',
       'Pin a namespace to an explicit plugin (repeatable; use py-grpc for gRPC)',
       (val: string, prev: string[]) => [...prev, val],
-      [] as string[]
+      [] as string[],
     )
     .action(
       async (opts: { source: string[]; port: number; mount: string[] }) => {
+        // A closed stderr must not end `serve`: its log lines are dropped.
+        process.stderr.on('error', () => undefined);
+
         const mounts = parseMounts(opts.mount);
 
         // BUG-APIGEN-CLI-SERVE-SIGKILL-001: register signal handlers BEFORE
@@ -1626,7 +1652,7 @@ export function registerServeCommand(program: Command): void {
           // closed terminal's SIGHUP) must never be able to hang this process.
           const forceExit = setTimeout(() => {
             process.stderr.write(
-              '[serve] shutdown exceeded deadline — forcing exit\n'
+              '[serve] shutdown exceeded deadline — forcing exit\n',
             );
             process.exit(1);
           }, 8000);
@@ -1676,6 +1702,6 @@ export function registerServeCommand(program: Command): void {
           await shutdown();
         }
         // Keep the process alive; the front server's open handle does this.
-      }
+      },
     );
 }

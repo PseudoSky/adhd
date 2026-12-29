@@ -150,25 +150,75 @@ function operationConstProp(opId: string): JSONSchema {
   return { type: 'string', enum: [opId] };
 }
 
+/**
+ * BUG-APIGEN-CLI-002: every OTHER apigen-mounted operation presents to a
+ * caller as ONE JSON blob — an extracted source op wraps its domain params
+ * under `data` (`compose-schemas.ts`), and every transport (including the
+ * CLI, via `--input <json>`) speaks that single-object convention
+ * uniformly. Before this fix, `_batch/<kind>`'s `branchInputSchema` was flat
+ * — `operation`/`items`/`concurrency`/`mode`/`onItemError`/`itemTimeoutMs`
+ * sat directly on the schema root — so the CLI rendered `batch` as a
+ * two-token `batch <action>` command taking N per-field flags
+ * (`--operation`, `--items`, …) while every other verb was one token taking
+ * a single `--input`. The help table then rendered both shapes identically,
+ * so a caller (frequently an LLM agent reading `--help`) could not tell
+ * `batch` apart from an ordinary op until it tried per-field flags and hit
+ * "Unknown option" — confirmed live via the built CLI.
+ *
+ * The fix: nest every batch control-plane field under one top-level `input`
+ * object, matching the one-flag convention exactly. This is a schema-shape
+ * change only, host-agnostic and fully backward-INcompatible on purpose (an
+ * `--opt` version bump is out of scope for a v0.0.1 batch surface) —
+ * `apigen-plugin-batch`'s `parseBatchRequest` (single call site) is updated
+ * in lockstep to read `data.input.*` instead of `data.*`.
+ *
+ * Side effect: `buildBatchKindSchema`'s `detectDiscriminator` call (below,
+ * ≥2-ops-per-kind branch) no longer finds a discriminator. OpenAPI/JSON
+ * Schema `discriminator.propertyName` names a property that must sit
+ * DIRECTLY on the oneOf'd object itself (a sibling of no other wrapper) —
+ * once `operation` moves one level deeper, inside each branch's own `input`,
+ * it can no longer serve that role; `detectDiscriminator`'s top-level-only
+ * scan correctly returns `undefined` rather than emit a discriminator that
+ * points at a property that isn't actually there. This is not a functional
+ * regression: `_batch/<kind>` mount dispatch never went through Ajv/oneOf
+ * branch selection to begin with (`MOUNT_PASSTHROUGH_SCHEMA` — see
+ * `dispatch-for-plan.ts`'s doc comment) — the ONLY real gatekeeper was
+ * always `apigen-plugin-batch`'s own hand-validating `parseBatchRequest`,
+ * unaffected by this. The `oneOf` branches remain fully distinguishable by
+ * their nested `input.properties.operation.enum` value for any documentation
+ * consumer (OpenAPI viewer, MCP tool description) that reads branch shapes
+ * directly rather than relying on `discriminator`.
+ */
 function branchInputSchema(
   branch: BatchOperationBranch,
   operationProp: JSONSchema
 ): JSONSchema {
   return {
     type: 'object',
-    required: ['operation', 'items'],
+    required: ['input'],
     properties: {
-      operation: operationProp,
-      items: { type: 'array', items: branch.itemsSchema },
-      concurrency: { type: 'number' },
-      mode: { type: 'string', enum: ['parallel', 'serial', 'chained'] },
-      onItemError: { type: 'string', enum: ['continue', 'abort'] },
-      itemTimeoutMs: { type: 'number' },
+      input: {
+        type: 'object',
+        required: ['operation', 'items'],
+        properties: {
+          operation: operationProp,
+          items: { type: 'array', items: branch.itemsSchema },
+          concurrency: { type: 'number' },
+          mode: { type: 'string', enum: ['parallel', 'serial', 'chained'] },
+          onItemError: { type: 'string', enum: ['continue', 'abort'] },
+          itemTimeoutMs: { type: 'number' },
+        },
+        // Additive-forward-compat (§7 open-question 3): a future `batchId`
+        // control-plane field must be addable without a breaking change, so
+        // this branch object must never be a closed schema.
+        additionalProperties: true,
+      },
     },
-    // Additive-forward-compat (§7 open-question 3): a future `batchId`
-    // control-plane field must be addable without a breaking change, so this
-    // branch object must never be a closed schema.
-    additionalProperties: true,
+    // The outer wrapper IS a closed shape — `input` is the only sanctioned
+    // top-level key for a `_batch/<kind>` mount call, mirroring
+    // `compose-schemas.ts`'s BUG-APIGEN-017 top-level `additionalProperties:
+    // false` for every extracted source op's envelope+data wrapper.
+    additionalProperties: false,
   };
 }
 
@@ -195,18 +245,87 @@ export interface BatchKindSchema {
  * for a kind with zero operations; `groupBatchableOperationsByKind` never
  * produces an empty group.
  */
+/**
+ * BUG-APIGEN-BATCH-DANGLING-REF-001: `extract.ts`'s `hoistNestedDefs` already
+ * hoists a single operation's own recursive/self-referential types up to
+ * THAT operation's own `input`/`output` schema root (`op.input.definitions`,
+ * `op.output.definitions` — bare `#/definitions/<Name>` refs, matching
+ * `compose-schemas.ts`'s BUG-APIGEN-029 fix for the `{data:{...}}`-enveloped
+ * path). But a `_batch/<kind>` mount embeds N operations' `input`/`output`
+ * schemas several levels deep inside ITS OWN document (one branch's
+ * `itemsSchema` sits at `oneOf[i].properties.items.items`) — and a bare
+ * `$ref` is always resolved from the root of whatever document `ajv.compile`
+ * was actually called with, never the nearest ancestor object that happens
+ * to carry a `definitions` key. Left unfixed, any batched operation whose
+ * schema uses such a $ref (e.g. real backlog `query`'s `IStatusSelector`)
+ * produces a `_batch/<kind>` schema AJV cannot compile at all.
+ *
+ * Fixed the same way `hoistNestedDefs` merges within one function: collect
+ * every batched operation's own top-level `definitions`/`$defs` up onto the
+ * shared batch document's root, merging by bare name and throwing if two
+ * operations contribute a same-named definition with different content
+ * (apigen cannot safely merge two structurally different types under one
+ * shared key). Existing bare `#/definitions/<Name>` refs inside each
+ * operation's nested schema then resolve correctly without any rewriting,
+ * because JSON Pointer resolution is root-relative, not depth-relative.
+ */
+function collectBatchDefs(
+  ops: readonly Operation[],
+  schemaOf: (op: Operation) => JSONSchema
+): Pick<JSONSchema, 'definitions' | '$defs'> {
+  const definitions: Record<string, unknown> = {};
+  const dollarDefs: Record<string, unknown> = {};
+  const buckets = [
+    ['definitions', definitions],
+    ['$defs', dollarDefs],
+  ] as const;
+
+  for (const op of ops) {
+    const schema = schemaOf(op) as Record<string, unknown>;
+    for (const [defKey, bucket] of buckets) {
+      const defs = schema[defKey] as Record<string, unknown> | undefined;
+      if (!defs) continue;
+      for (const [name, value] of Object.entries(defs)) {
+        const existing = bucket[name];
+        if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(value)) {
+          throw new Error(
+            `[apigen-core-client] _batch mount: operation "${op.id}" contributes a ` +
+              `"${defKey}.${name}" definition that conflicts with an identically-named ` +
+              `definition already hoisted from another batched operation. Two structurally ` +
+              `different types share the same generated definition key, so apigen cannot ` +
+              `safely merge them into one _batch/<kind> schema.`
+          );
+        }
+        bucket[name] = value;
+      }
+    }
+  }
+
+  // The buckets are accumulated as `Record<string, unknown>` because the
+  // values are opaque sub-schemas lifted verbatim out of each operation's
+  // already-generated schema; they are re-narrowed to the declared
+  // `Pick<JSONSchema, …>` shape here rather than re-validated, since nothing
+  // in this merge step inspects their interior.
+  return {
+    ...(Object.keys(definitions).length > 0 ? { definitions } : {}),
+    ...(Object.keys(dollarDefs).length > 0 ? { $defs: dollarDefs } : {}),
+  } as Pick<JSONSchema, 'definitions' | '$defs'>;
+}
+
 export function buildBatchKindSchema(ops: readonly Operation[]): BatchKindSchema {
   if (ops.length === 0) {
     throw new Error('buildBatchKindSchema: at least one operation is required');
   }
   const branches = ops.map(deriveBatchOperationBranch);
+  const inputDefs = collectBatchDefs(ops, (op) => op.input);
+  const outputDefs = collectBatchDefs(ops, (op) => op.output);
 
   if (ops.length === 1) {
     const [op] = ops;
     const [branch] = branches;
     return {
-      input: branchInputSchema(branch, operationConstProp(op.id)),
-      output: { type: 'array', items: branch.resultSchema },
+      input: { ...branchInputSchema(branch, operationConstProp(op.id)), ...inputDefs },
+      output: { type: 'array', items: branch.resultSchema, ...outputDefs },
     };
   }
 
@@ -220,9 +339,11 @@ export function buildBatchKindSchema(ops: readonly Operation[]): BatchKindSchema
     input: {
       oneOf: inputVariants,
       ...(discriminator ? { discriminator } : {}),
+      ...inputDefs,
     },
     output: {
       oneOf: branches.map((b) => ({ type: 'array', items: b.resultSchema })),
+      ...outputDefs,
     },
     ...(discriminator ? { discriminator } : {}),
   };

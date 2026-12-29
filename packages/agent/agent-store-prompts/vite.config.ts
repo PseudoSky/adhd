@@ -1,12 +1,15 @@
 /// <reference types='vitest' />
+import { UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';
 import { defineConfig } from 'vite';
 import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
+import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';
+import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';
 
 export default defineConfig({
   root: __dirname,
-  cacheDir: '../../../node_modules/.vite/packages/ai/agent-registry',
+  cacheDir: projectCacheDir(__dirname),
 
-  plugins: [nxViteTsPaths()],
+  plugins: [nxViteTsPaths(), nxViteTsPathsPre()],
 
   test: {
     globals: true,
@@ -19,11 +22,11 @@ export default defineConfig({
     //   fileParallelism: false serializes files to avoid DB teardown races.
     pool: 'forks',
     fileParallelism: false,
-    include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    include: UNIT_FILE_INCLUDES,
 
     reporters: ['default'],
     coverage: {
-      reportsDirectory: '../../../coverage/packages/ai/agent-registry',
+      reportsDirectory: projectCoverage(__dirname),
       provider: 'v8',
     },
   },

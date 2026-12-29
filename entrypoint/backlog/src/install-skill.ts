@@ -1,5 +1,5 @@
 /**
- * install-skill.ts — `backlog install-skill` (MIGRATION.md §4.2). A PURE
+ * install-skill.ts — `backlog install-skill`. A PURE
  * filesystem operation: copy the packaged `skill/SKILL.md` (this package's
  * OWN single source of truth for the skill's content, versioned in lockstep
  * with `client.ts` in the exact same publish — see `package.json`'s `files`
@@ -10,17 +10,20 @@
  * building the apigen package, the same way `cliPlugin.run()` itself
  * special-cases `--help`/`-h` before consulting its own route table.
  *
- * No new external dependency (`soxe` et al.) — MIGRATION.md §4.2's explicit
+ * No new external dependency (`soxe` et al.) — this package's explicit
  * design decision: a second published package or a hard dependency on an
  * external installer CLI both need human approval this repo has NOT granted
  * (`AGENTS.md`: "You always get human approval before installing external
- * tools"). This is the zero-new-dependency fallback the plan itself
- * recommends.
+ * tools"). Copying the packaged file directly is the zero-new-dependency
+ * approach the design settles on.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/** The long-form reference shipped next to `SKILL.md` (4d24f105 AC10.1). */
+export const SKILL_REFERENCE_FILE = 'REFERENCE.md';
 
 export type SkillHost = 'claude' | 'codex' | 'opencode';
 export type SkillScope = 'user' | 'project';
@@ -36,19 +39,33 @@ export const ALL_HOSTS: readonly SkillHost[] = ['claude', 'codex', 'opencode'];
  * `~/.config/opencode/`, mirroring its own `.opencode/` project-root
  * convention — `sox-host-registry.md` lines 78-81).
  */
-const PROJECT_DIR_BY_HOST: Record<SkillHost, string> = { claude: '.claude', codex: '.codex', opencode: '.opencode' };
+const PROJECT_DIR_BY_HOST: Record<SkillHost, string> = {
+  claude: '.claude',
+  codex: '.codex',
+  opencode: '.opencode',
+};
 
 /** Exported so `install.ts`'s codex MCP-registration path (which needs the
  *  SAME `~/.codex` (or `$CODEX_HOME`) root as the skill installer, but the
  *  file `config.toml` rather than a `skills/` subdirectory) never
  *  re-derives — and risks desyncing from — this resolution rule. */
-export function resolveCodexHomeDir(home: string, homeOverride?: string): string {
+export function resolveCodexHomeDir(
+  home: string,
+  homeOverride?: string
+): string {
   // `CODEX_HOME` is only honored for the REAL machine home (never under a
   // test's isolated `homeOverride`, which must be fully self-contained).
-  return homeOverride ? join(home, '.codex') : (process.env['CODEX_HOME'] ?? join(home, '.codex'));
+  return homeOverride
+    ? join(home, '.codex')
+    : process.env['CODEX_HOME'] ?? join(home, '.codex');
 }
 
-export function hostSkillsDir(host: SkillHost, scope: SkillScope, cwd: string, homeOverride?: string): string {
+export function hostSkillsDir(
+  host: SkillHost,
+  scope: SkillScope,
+  cwd: string,
+  homeOverride?: string
+): string {
   if (scope === 'project') {
     return join(cwd, PROJECT_DIR_BY_HOST[host], 'skills');
   }
@@ -91,6 +108,56 @@ function packagedSkillMdPath(): string {
   return join(here, '..', 'skill', 'SKILL.md');
 }
 
+/**
+ * A USAGE error — the caller typed something wrong — as opposed to a genuine
+ * internal fault. BUG-BACKLOG-INSTALLSKILL-UX-001: `install-skill`/`install`
+ * are special-cased in `cli.ts` BEFORE the apigen command table is built, so
+ * they never get the outcome-envelope error handling the six mounted verbs
+ * get. Their argument errors used to propagate to the bin entry-guard, which
+ * prints `err.stack` — burying a perfectly good one-line message under ten
+ * frames of minified dist. Distinguishing usage errors by TYPE (rather than
+ * catching everything) keeps real faults loud and stack-bearing while giving
+ * typos the short, actionable output the mounted verbs already produce.
+ */
+export class BacklogUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BacklogUsageError';
+  }
+}
+
+/**
+ * Prints a usage error the SAME way the apigen-mounted verbs and every
+ * other CLI command's own rejection path already do — a machine-readable
+ * `{"code":"invalid_argument","message":…}` as the last stderr line, exit
+ * code 2 (`CLI_EXIT_CODE['invalid_argument']`) — plus the human-readable
+ * usage text, so a reader gets both the parse and the fix in one screen.
+ */
+export function failUsage(err: BacklogUsageError, helpText: string): void {
+  console.error(
+    JSON.stringify({ code: 'invalid_argument', message: err.message })
+  );
+  console.error('');
+  console.error(helpText);
+  process.exitCode = 2;
+}
+
+export const INSTALL_SKILL_HELP_TEXT = `backlog install-skill [--host claude|codex|opencode|all] [--scope user|project]
+
+Copies the packaged backlog SKILL.md into an agent host's skills directory.
+(\`backlog install\` is the richer successor — it also registers the MCP server.)
+
+  --host <name>   claude | codex | opencode | all (default: all)
+  --scope <name>  user | project (default: user)
+                  "user" is the machine-wide install (~/.claude/skills/...);
+                  there is no "global" — that is spelled "user" here.
+
+Examples:
+  backlog install-skill
+  backlog install-skill --host opencode --scope user
+  backlog install-skill --host claude --scope project
+`;
+
 interface ParsedInstallSkillArgs {
   hosts: SkillHost[];
   scope: SkillScope;
@@ -103,15 +170,31 @@ function parseArgs(argv: string[]): ParsedInstallSkillArgs {
     const arg = argv[i];
     if (arg === '--host') hostArg = argv[++i] ?? 'all';
     else if (arg === '--scope') scope = (argv[++i] as SkillScope) ?? 'user';
-    else throw new Error(`backlog install-skill: unknown argument "${arg}" (expected --host/--scope)`);
+    else
+      throw new BacklogUsageError(
+        `backlog install-skill: unknown argument "${arg}" (expected --host/--scope)`
+      );
   }
   if (scope !== 'user' && scope !== 'project') {
-    throw new Error(`backlog install-skill: --scope must be "user" or "project", got "${scope}"`);
+    // "global" is the single most common wrong guess (it is what every other
+    // install tool calls this), so name the correct spelling rather than only
+    // listing the valid set. Deliberately NOT silently aliased to "user":
+    // silent coercion of a caller's stated intent is the defect shape this
+    // codebase treats as a bug (see BUG-BACKLOG-UPDATE-ITEM-SILENT-DISCARD-001).
+    const hint =
+      scope === 'global' ? ' — the machine-wide scope is spelled "user"' : '';
+    throw new BacklogUsageError(
+      `backlog install-skill: --scope must be "user" or "project", got "${scope}"${hint}`
+    );
   }
   const hosts = hostArg === 'all' ? [...ALL_HOSTS] : [hostArg as SkillHost];
   for (const h of hosts) {
     if (!ALL_HOSTS.includes(h)) {
-      throw new Error(`backlog install-skill: --host must be one of ${ALL_HOSTS.join('|')}|all, got "${hostArg}"`);
+      throw new BacklogUsageError(
+        `backlog install-skill: --host must be one of ${ALL_HOSTS.join(
+          '|'
+        )}|all, got "${hostArg}"`
+      );
     }
   }
   return { hosts, scope };
@@ -137,7 +220,11 @@ export interface InstallSkillResult {
  * package) — never passed by `runInstallSkillCommand`/the real CLI, which
  * always resolves the genuine machine home directory for `--scope user`.
  */
-export function installSkill(argv: string[], cwd: string = process.cwd(), homeOverride?: string): InstallSkillResult[] {
+export function installSkill(
+  argv: string[],
+  cwd: string = process.cwd(),
+  homeOverride?: string
+): InstallSkillResult[] {
   const { hosts, scope } = parseArgs(argv);
   return installSkillToHosts(hosts, scope, cwd, homeOverride);
 }
@@ -149,12 +236,29 @@ export function installSkill(argv: string[], cwd: string = process.cwd(), homeOv
  * already-parsed `{ hosts, scope }` instead of re-parsing (and risking a
  * DIFFERENT `--host`/`--scope` grammar from) a raw argv a second time.
  */
-export function installSkillToHosts(hosts: SkillHost[], scope: SkillScope, cwd: string, homeOverride?: string): InstallSkillResult[] {
-  const skillMdSource = packagedSkillMdPath();
+export function installSkillToHosts(
+  hosts: SkillHost[],
+  scope: SkillScope,
+  cwd: string,
+  homeOverride?: string,
+  /** TEST-ISOLATION ESCAPE HATCH ONLY (like `homeOverride`): the SKILL.md to install instead of the packaged one. */
+  skillSourceOverride?: string
+): InstallSkillResult[] {
+  const skillMdSource = skillSourceOverride ?? packagedSkillMdPath();
   if (!existsSync(skillMdSource)) {
-    throw new Error(`backlog install-skill: packaged skill file not found at ${skillMdSource} — was @adhd/backlog built/installed correctly?`);
+    throw new Error(
+      `backlog install-skill: packaged skill file not found at ${skillMdSource} — was @adhd/backlog built/installed correctly?`
+    );
   }
   const skillMdContent = readFileSync(skillMdSource, 'utf8');
+  // B-AC12 (5fd61857): refuse BEFORE any write when the precondition fails — an
+  // empty/blank source would otherwise be installed as an empty SKILL.md and
+  // reported as a success.
+  if (skillMdContent.trim().length === 0) {
+    throw new Error(
+      `backlog install-skill: refusing to install — the packaged skill file at ${skillMdSource} is empty; nothing was written`
+    );
+  }
 
   // BUG-013 (FIX B) applies identically here: in a PUBLISHED install,
   // `package.json` is a SIBLING of this file's own directory (both at the
@@ -163,19 +267,61 @@ export function installSkillToHosts(hosts: SkillHost[], scope: SkillScope, cwd: 
   // sibling-first probe as `packagedSkillMdPath()`.
   const hereForPkg = dirname(fileURLToPath(import.meta.url));
   const siblingPkgJson = join(hereForPkg, 'package.json');
-  const pkgJsonPath = existsSync(siblingPkgJson) ? siblingPkgJson : join(hereForPkg, '..', 'package.json');
-  const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { name: string; version: string };
+  const pkgJsonPath = existsSync(siblingPkgJson)
+    ? siblingPkgJson
+    : join(hereForPkg, '..', 'package.json');
+  const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+    name: string;
+    version: string;
+  };
+
+  // 4d24f105 AC10.1: SKILL.md is a short quick reference that links to a
+  // sibling long-form `REFERENCE.md`; ship it alongside so the link resolves
+  // in every host's skills directory. Absent sibling (a test override that
+  // supplies only a SKILL.md) is not an error.
+  const referenceSource = join(dirname(skillMdSource), SKILL_REFERENCE_FILE);
+  const referenceContent = existsSync(referenceSource)
+    ? readFileSync(referenceSource, 'utf8')
+    : undefined;
 
   const results: InstallSkillResult[] = [];
   for (const host of hosts) {
-    const targetDir = join(hostSkillsDir(host, scope, cwd, homeOverride), 'backlog');
+    const targetDir = join(
+      hostSkillsDir(host, scope, cwd, homeOverride),
+      'backlog'
+    );
     mkdirSync(targetDir, { recursive: true });
     const targetSkillMd = join(targetDir, 'SKILL.md');
     writeFileSync(targetSkillMd, skillMdContent, 'utf8');
+    // Read the file back: a write that did not land (full disk, a racing
+    // writer) must not be reported as an install.
+    if (readFileSync(targetSkillMd, 'utf8') !== skillMdContent) {
+      throw new Error(
+        `backlog install-skill: verification failed — ${targetSkillMd} does not contain the packaged skill after writing`
+      );
+    }
+    if (referenceContent !== undefined) {
+      const targetReference = join(targetDir, SKILL_REFERENCE_FILE);
+      writeFileSync(targetReference, referenceContent, 'utf8');
+      if (readFileSync(targetReference, 'utf8') !== referenceContent) {
+        throw new Error(
+          `backlog install-skill: verification failed — ${targetReference} does not contain the packaged reference after writing`
+        );
+      }
+    }
     writeFileSync(
       join(targetDir, 'extension.json'),
-      JSON.stringify({ name: pkg.name, version: pkg.version, type: 'skill', entrypoint: 'SKILL.md' }, null, 2) + '\n',
-      'utf8',
+      JSON.stringify(
+        {
+          name: pkg.name,
+          version: pkg.version,
+          type: 'skill',
+          entrypoint: 'SKILL.md',
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
     );
     results.push({ host, scope, path: targetSkillMd });
   }
@@ -188,6 +334,23 @@ export function installSkillToHosts(hosts: SkillHost[], scope: SkillScope, cwd: 
  *  with the rest of the CLI's output convention despite bypassing apigen
  *  dispatch entirely. */
 export async function runInstallSkillCommand(argv: string[]): Promise<void> {
-  const results = installSkill(argv);
+  // `--help`/`-h` ANYWHERE in argv is a usage request, never an unknown
+  // argument — matching cli-output's own pre-dispatch check and every other
+  // CLI command's own `rest.includes('--help')` handling. Checking for it
+  // here, ahead of `parseArgs`, keeps a usage request from ever being
+  // misread as an unknown argument and surfaced as a raw stack trace, which
+  // would be the exact opposite of what the reader asked for.
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(INSTALL_SKILL_HELP_TEXT);
+    return;
+  }
+  let results: InstallSkillResult[];
+  try {
+    results = installSkill(argv);
+  } catch (err) {
+    if (err instanceof BacklogUsageError)
+      return failUsage(err, INSTALL_SKILL_HELP_TEXT);
+    throw err;
+  }
   console.log(JSON.stringify({ installed: results }));
 }

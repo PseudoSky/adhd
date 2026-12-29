@@ -1,18 +1,24 @@
 /// <reference types='vitest' />
+import { UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';
 import { defineConfig } from 'vite';
 import dts from 'vite-plugin-dts';
 import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
+import { importMetaUrlCjs } from '../../../tools/vite-plugins/import-meta-url-cjs.mjs';
+import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';
+import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';
 import p from 'node:path';
 
-import { vitestPoolOptions } from '../../../tools/vite-plugins/vitest-pool-defaults.mjs';
+import { vitestTestDefaults } from '../../../tools/vite-plugins/vitest-pool-defaults.mjs';
 const repoRoot = p.resolve(__dirname, '../../..');
 
 export default defineConfig({
   root: __dirname,
-  cacheDir: p.join(repoRoot, 'node_modules/.vite/packages/dispatch/dispatch-optimizer'),
+  cacheDir: projectCacheDir(__dirname),
 
   plugins: [
+    importMetaUrlCjs(),
     nxViteTsPaths(),
+    nxViteTsPathsPre(),
     dts({
       entryRoot: 'src',
       tsconfigPath: p.join(__dirname, 'tsconfig.lib.json'),
@@ -38,20 +44,17 @@ export default defineConfig({
   },
 
   test: {
-    poolOptions: vitestPoolOptions,
+    ...vitestTestDefaults,
     globals: true,
     cache: {
       dir: p.join(repoRoot, 'node_modules/.vitest'),
     },
     environment: 'node',
-    include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    include: UNIT_FILE_INCLUDES,
 
     reporters: ['default'],
     coverage: {
-      reportsDirectory: p.join(
-        repoRoot,
-        'coverage/packages/dispatch/dispatch-optimizer'
-      ),
+      reportsDirectory: projectCoverage(__dirname),
       provider: 'v8',
     },
   },

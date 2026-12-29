@@ -13,6 +13,7 @@ import {
   LayerContext,
   readUseOptions,
   readUsePlugins,
+  readExitCodeHook,
   isApiStream,
 } from '@adhd/apigen-engine-runtime';
 import type {
@@ -259,14 +260,83 @@ function paramsText(params: ParamInfo[] | undefined): string {
     .join(', ');
 }
 
-/** Human-readable command listing, derived from the live OpPlan-keyed route table (never hardcoded). */
-function formatUsage(routes: Map<string, CliRoute>): string {
-  const lines = ['Available commands:', ''];
+/**
+ * The `--flag` spellings a route actually ACCEPTS, kebab-case only — the same
+ * non-alias projection {@link parseArgs}'s unknown-option error already lists
+ * (BUG-BACKLOG-CLI-FLAG-CASE-MISMATCH-001: camelCase aliases are accepted on
+ * input but never advertised). Sorted so the rendered order is deterministic.
+ *
+ * This is the per-route FACT the usage listing is built from. The help must
+ * describe only what a route declares: the previous unconditional footer
+ * claimed "per-field flags are also accepted" for EVERY route, which is false
+ * for a one-token verb whose schema decomposes to a single `--input '<json>'`
+ * envelope (the whole `backlog`/`batch action` surface — `get --uid X` is
+ * rejected as `Unknown option: --uid. Available: --input`). Reading the fact
+ * off `plan.cliFlags` is the structural fix: no route is special-cased, and a
+ * host whose schema DOES decompose into per-field flags (e.g. an extracted
+ * `getItem(id, includeArchived)` → `--id`, `--include-archived`) still
+ * advertises them.
+ */
+function advertisedFlags(plan: OpPlan): string[] {
+  return [...plan.cliFlags.entries()]
+    .filter(([, flag]) => flag.aliasOf === undefined)
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
+ * Human-readable command listing, derived from the live OpPlan-keyed route
+ * table (never hardcoded) — rendered as TWO labelled sections so the help text
+ * reflects the SAME dispatch distinction `matchCommand` already makes:
+ *
+ *  - **Namespaced verbs** (`namespace + verb`) — a `--use` MOUNT plugin's
+ *    synthetic operations (`plan.isMount`), e.g. `batch action`. Additive:
+ *    every apigen host that mounts a plugin gains this section.
+ *  - **Verbs** (one-token) — the host package's own source operations.
+ *
+ * Each command line ADVERTISES EXACTLY the flags that command accepts, read
+ * from its `plan.cliFlags`; a command that declares none renders `(no flags)`.
+ * The heading and footer therefore make no capability claim about a route that
+ * the route does not itself declare — fixing the false, unconditional
+ * "(per-field flags are also accepted; run `<verb> --help` for a verb's own
+ * flags)" footer and the "per-field flags" section heading, neither of which
+ * held for the `--input '<json>'`-only verbs the footer was printed beside.
+ *
+ * The classification is `plan.isMount`, not `cli.path.length`: a host's own
+ * verbs also carry their package namespace as the first path segment
+ * (`backlog get`), so a length test cannot distinguish them from a mount's
+ * `namespace verb` — `isMount` is the structural fact.
+ */
+export function formatUsage(routes: Map<string, CliRoute>): string {
   const sorted = [...routes.entries()].sort(([a], [b]) => a.localeCompare(b));
-  for (const [key, { plan }] of sorted) {
-    const text = paramsText(plan.params);
-    lines.push(`  ${key}${text ? `  { ${text} }` : ''}`);
+  const namespaced: Array<[string, CliRoute]> = [];
+  const verbs: Array<[string, CliRoute]> = [];
+  for (const entry of sorted) {
+    (entry[1].plan.isMount ? namespaced : verbs).push(entry);
   }
+
+  const render = ([key, { plan }]: [string, CliRoute]): string => {
+    const text = paramsText(plan.params);
+    const flags = advertisedFlags(plan);
+    const flagNote = flags.length
+      ? `  [${flags.map((f) => `--${f}`).join(', ')}]`
+      : '  (no flags)';
+    return `  ${key}${text ? `  { ${text} }` : ''}${flagNote}`;
+  };
+
+  const lines = [
+    'Available commands:',
+    '',
+    'Namespaced verbs (namespace + verb):',
+  ];
+  if (namespaced.length === 0) lines.push('  (none)');
+  else for (const entry of namespaced) lines.push(render(entry));
+  lines.push('');
+  lines.push('Verbs (one-token):');
+  if (verbs.length === 0) lines.push('  (none)');
+  else for (const entry of verbs) lines.push(render(entry));
+  lines.push('');
+  lines.push('Each command lists the flags it accepts in [brackets].');
   return lines.join('\n');
 }
 
@@ -321,8 +391,14 @@ export function parseArgs(
 
     const spec = flags.get(lookupName);
     if (!spec) {
+      // Alias entries (`aliasOf` set — the camelCase spellings registered by
+      // `computeCliFlags`, BUG-BACKLOG-CLI-FLAG-CASE-MISMATCH-001) are ACCEPTED
+      // on input but never ADVERTISED: kebab-case stays the single canonical
+      // spelling this error points the reader at.
       throw usageError(
-        `Unknown option: --${name}. Available: ${[...flags.keys()]
+        `Unknown option: --${name}. Available: ${[...flags.entries()]
+          .filter(([, f]) => f.aliasOf === undefined)
+          .map(([f]) => f)
           .sort()
           .map((f) => `--${f}`)
           .join(', ')}`
@@ -382,6 +458,28 @@ function reportFailure(err: unknown): void {
   process.exitCode = isApiError(err) ? CLI_EXIT_CODE[err.code] : CLI_EXIT_CODE.internal;
 }
 
+/**
+ * Logs a dispatch failure WITHOUT leaking a full stack trace (local absolute
+ * filesystem paths included) for an ordinary, EXPECTED rejection — bad input,
+ * an auth/permission denial, a not-found lookup — the caller typed something
+ * wrong or asked for something that doesn't exist; that is not a fault in
+ * this process. Only a genuine internal fault (`code: 'internal'`, or
+ * anything that isn't even a well-formed `ApiError`) is logged with its full
+ * `Error` object (pino's default `err` serialization, stack included) — the
+ * ONE population a stack trace is actually diagnostic for.
+ *
+ * Mirrored byte-for-byte in `@adhd/apigen-plugin-mcp`'s `run.ts` and
+ * `@adhd/apigen-plugin-logger`'s `plugin.ts` — the same rule applies to every
+ * transport and to the shared logger plugin, not just the CLI.
+ */
+function logDispatchError(logger: Logger, label: string, err: unknown): void {
+  if (isApiError(err) && err.code !== 'internal') {
+    logger.error({ command: label, code: err.code, message: err.message }, `✗ ${label}`);
+    return;
+  }
+  logger.error({ command: label, err }, `✗ ${label}`);
+}
+
 // ---------------------------------------------------------------------------
 // CliTransportAdapter — the cli `TransportAdapter` port implementation.
 // ---------------------------------------------------------------------------
@@ -392,9 +490,9 @@ export interface CliRawCall {
 }
 
 /** One registered command: its `OpPlan` plus the dispatch closure bound to it (`(call) => dispatchForPlan(plan, invoke, call, opts)`). */
-interface CliRoute {
+export interface CliRoute {
   plan: OpPlan;
-  dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx'>) => Promise<LayerResult>;
+  dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx' | 'transport'>) => Promise<LayerResult>;
 }
 
 /**
@@ -413,11 +511,15 @@ interface CliRoute {
 class CliTransportAdapter implements TransportAdapter<CliRawCall> {
   private readonly routes = new Map<string, CliRoute>();
 
-  constructor(private readonly signal?: AbortSignal) {}
+  constructor(
+    private readonly signal?: AbortSignal,
+    /** Opt-in `options.exitCode` mapper — see `writeResult`. */
+    private readonly exitCodeHook?: (result: unknown) => number | undefined
+  ) {}
 
   registerRoute(
     plan: OpPlan,
-    dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx'>) => Promise<LayerResult>
+    dispatch: (call: Omit<RuntimeCall, 'operation' | 'ctx' | 'transport'>) => Promise<LayerResult>
   ): void {
     this.routes.set(plan.cli.path.join(' '), { plan, dispatch });
   }
@@ -427,7 +529,7 @@ class CliTransportAdapter implements TransportAdapter<CliRawCall> {
     return this.routes;
   }
 
-  readCall(raw: CliRawCall, plan: OpPlan): Omit<RuntimeCall, 'operation' | 'ctx'> {
+  readCall(raw: CliRawCall, plan: OpPlan): Omit<RuntimeCall, 'operation' | 'ctx' | 'transport'> {
     const { domainArgs, envelope } = parseArgs(raw.rest, plan.cliFlags);
     return { domainArgs, envelope, signal: this.signal };
   }
@@ -447,6 +549,14 @@ class CliTransportAdapter implements TransportAdapter<CliRawCall> {
     // BUG-APIGEN-015 parity: `undefined` (a void op) becomes `null` — canonical
     // JSON, never the bare word `undefined` (not valid JSON output on a wire).
     console.log(JSON.stringify(result === undefined ? null : result));
+
+    // Opt-in `options.exitCode` hook. A host whose operations RETURN a failure
+    // outcome instead of throwing (an `{ok:false, error}` envelope) otherwise
+    // exits 0 on a reported failure, so a caller's `&&` chain proceeds and
+    // `set -e` never trips. Absent by default — an unset hook leaves the
+    // existing "returned normally ⇒ exit 0" behaviour untouched.
+    const code = this.exitCodeHook?.(result);
+    if (typeof code === 'number' && code !== 0) process.exitCode = code;
   }
 
   writeError(_raw: CliRawCall, err: unknown, _plan: OpPlan): void {
@@ -505,7 +615,7 @@ export async function run(input: RunInput): Promise<void> {
 
   const usePlugins = readUsePlugins(input.options);
   const useOptions = readUseOptions(input.options);
-  const adapter = new CliTransportAdapter(input.signal);
+  const adapter = new CliTransportAdapter(input.signal, readExitCodeHook(input.options));
 
   // Resolve every op's OpPlan ONCE (buildCommandTable), then compose ONE
   // `--use`-aware invoker per package (BUG-APIGEN-009 / dod.11) and register
@@ -586,6 +696,7 @@ export async function run(input: RunInput): Promise<void> {
           domainArgs: call.domainArgs,
           envelope: call.envelope,
           signal: call.signal,
+          transport: 'cli',
         },
         opts as InvokeOptions
       ),
@@ -684,7 +795,7 @@ export async function run(input: RunInput): Promise<void> {
     await adapter.writeResult(raw, result, plan);
     logger.info({ command: commandLabel, ms: Date.now() - start }, `→ ${commandLabel}`);
   } catch (err) {
-    logger.error({ command: commandLabel, err }, `✗ ${commandLabel}`);
+    logDispatchError(logger, commandLabel, err);
     await adapter.writeError(raw, err, plan);
   }
 }

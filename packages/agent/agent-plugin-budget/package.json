@@ -1,6 +1,6 @@
 {
   "name": "@adhd/agent-plugin-budget",
-  "version": "0.1.0",
+  "version": "0.2.11",
   "description": "Budget enforcement plugin for @adhd/agent-mcp — caps token spend, cost, wall-clock time, and model calls per task/session/agent",
   "type": "module",
   "publishConfig": {
@@ -21,9 +21,34 @@
     "CHANGELOG.md"
   ],
   "peerDependencies": {
-    "@adhd/agent-base-types": "^2.2.0"
+    "@adhd/agent-base-types": "^2.3.13"
   },
   "dependencies": {
-    "zod": "*"
+    "@adhd/agent-core-provider": "^2.2.10",
+    "@adhd/agent-store-runtime": "^2.2.12",
+    "drizzle-orm": "0.45.2",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "better-sqlite3": "12.10.0"
+  },
+  "keywords": [
+    "agent",
+    "budget",
+    "plugin",
+    "llm",
+    "cost",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PseudoSky/adhd.git",
+    "directory": "packages/agent/agent-plugin-budget"
+  },
+  "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/agent/agent-plugin-budget#readme",
+  "bugs": {
+    "url": "https://github.com/PseudoSky/adhd/issues"
   }
 }

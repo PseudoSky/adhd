@@ -1,6 +1,6 @@
 {
   "name": "@adhd/agent-core-env",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "description": "Shared @adhd/environment-backed resolver for the agent-registry family's one shared SQLite file (agent-store-prompts/-tools, agent-core-policy/-provider, agent-engine-compiler) — resolveRegistryDbPath() + lazy openRegistryDb(), no import-time DB open.",
   "type": "module",
   "publishConfig": {
@@ -17,22 +17,22 @@
     }
   },
   "scripts": {
-    "build": "nx build agent-core-env",
-    "typecheck": "tsc -p tsconfig.lib.json --noEmit"
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit"
   },
   "dependencies": {
-    "@adhd/environment": "^0.1.0",
+    "@adhd/environment": "^0.1.8",
+    "@adhd/sox-store-adapter": "^0.13.3",
     "better-sqlite3": "12.10.0",
     "drizzle-orm": "0.45.2"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
-    "@vitest/coverage-v8": "^1.0.4",
+    "@vitest/coverage-v8": "4.1.9",
     "tslib": "^2.6.0",
     "typescript": "^5.5.0",
-    "vite": "~5.0.13",
+    "vite": "^8.3.0",
     "vite-plugin-dts": "~3.8.3",
-    "vitest": "^1.6.0"
+    "vitest": "4.1.9"
   },
   "license": "MIT",
   "repository": {
@@ -43,5 +43,12 @@
   "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/agent/agent-core-env#readme",
   "bugs": {
     "url": "https://github.com/PseudoSky/adhd/issues"
-  }
+  },
+  "keywords": [
+    "agent",
+    "environment",
+    "registry",
+    "sqlite",
+    "typescript"
+  ]
 }

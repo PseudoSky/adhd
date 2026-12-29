@@ -4,6 +4,8 @@ import { handleGetModels, handleChatCompletions, type GatewayDepsRef } from "./c
 import type { TaskStore } from "@adhd/agent-store-runtime";
 import { logger } from "../logger.js";
 import { env } from "../config.js";
+import { resolveBindHost } from "../bind-host.js";
+import { withHttpApiLog } from "../wire/api-log.js";
 
 const KEEPALIVE_INTERVAL_MS = 15_000;
 const TERMINAL_STATUSES = ["completed", "failed", "cancelled"] as const;
@@ -37,7 +39,8 @@ export function startSseServer(
     host: string = env.config.sse.host,
     gatewayDepsRef?: GatewayDepsRef
 ): Promise<SseServerStartResult> {
-    const server = http.createServer((req, res) => {
+    host = resolveBindHost(host, "SSE/gateway server", logger);
+    const server = http.createServer(withHttpApiLog("sse-gateway", (req, res) => {
         const url = req.url ?? "";
         const method = req.method ?? "GET";
 
@@ -139,7 +142,7 @@ export function startSseServer(
         });
 
         req.on("close", cleanup);
-    });
+    }));
 
     return new Promise<SseServerStartResult>((resolve) => {
         let settled = false;
@@ -171,7 +174,21 @@ export function startSseServer(
         server.on("listening", () => {
             const addr = server.address();
             const boundPort = addr && typeof addr === "object" ? addr.port : port;
-            logger.info({ host, port: boundPort }, "SSE server listening");
+            // S11 (backlog 5989ed90): ONE structured, greppable line carrying the
+            // requested vs. actually-bound port, so an operator/client can always
+            // discover where the gateway landed (`fellBack: true` = the requested
+            // port was taken and an OS-assigned ephemeral port was used).
+            logger.info(
+                {
+                    event: "sse.listening",
+                    host,
+                    requestedPort: port,
+                    port: boundPort,
+                    fellBack: triedEphemeralFallback,
+                    streamBaseUrl: `http://${host.includes(":") ? `[${host}]` : host}:${boundPort}`,
+                },
+                "SSE server listening"
+            );
             settle(boundPort);
         });
 

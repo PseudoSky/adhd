@@ -5,7 +5,7 @@
  * Design decisions: D-01 through D-18 in DECISIONS.md
  *
  * Field provenance: dag | derived | scheduler | optimizer | clock | gitnexus
- * Zero dependencies. Pure TypeScript. platform:shared.
+ * Pure TypeScript (type-only dependency on @adhd/agent-base-types). platform:shared.
  */
 
 // ---------------------------------------------------------------------------
@@ -13,6 +13,8 @@
 // ---------------------------------------------------------------------------
 
 /** D-03 + D-18 — which executor the orchestrator routes this operation to. */
+import type { PartialBinding, ProviderType } from '@adhd/agent-base-types';
+
 export type OperationType = 'automated' | 'tool-call' | 'generative';
 
 export type OperationAction =
@@ -34,7 +36,8 @@ export type OperationAction =
   | 'dag.append-dispatch-log'
   | 'fs.move'
   | 'fs.delete'
-  | 'fs.scaffold';
+  | 'fs.scaffold'
+  | 'fs.edit';
 
 export const WRITE_CLASS_ACTIONS: ReadonlySet<OperationAction> = new Set([
   'create',
@@ -63,12 +66,22 @@ export type MilestoneStatus =
   | 'in_progress'
   | 'complete'
   | 'failed'
-  | 'skipped';
+  | 'skipped'
+  /**
+   * The milestone's dispatch fired a sessioned agent-mcp task that suspended
+   * for human input (HITL: `request_human_input` -> `awaiting_input`). The work
+   * is PAUSED, not failed — an operator resumes it with `task_resume` (using the
+   * `resumeToken` recorded on the dispatch_log entry's `suspension`). Distinct
+   * from `failed` so `dispatch-cli status` can surface a resumable suspension
+   * instead of a terminal failure (FEAT; backlog 03145a46).
+   */
+  | 'awaiting_input';
 export type DispatchUnitStatus =
   | 'pending'
   | 'in_progress'
   | 'complete'
   | 'failed';
+export type DispatchExecutionMode = 'model-dispatch' | 'guard-only';
 export type OperationStatus =
   | 'pending'
   | 'in_progress'
@@ -81,7 +94,6 @@ export type Provenance = 'gitnexus' | 'manual' | 'assumed' | 'vendored';
 export type Confidence = 'verified' | 'vendored' | 'documented' | 'assumed';
 export type KiSource = 'estimate' | 'calibrated' | 'actual';
 export type DispatchKind = 'planning' | 'execution';
-export type ProviderType = 'anthropic' | 'openai' | 'claudecli';
 export type SentinelRole = 'prewarm' | 'payload' | 'solo';
 export type ModelTier = 'Haiku' | 'Sonnet' | 'Opus';
 export type EffortTier = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -277,6 +289,7 @@ export interface ShapeOpDag {
   to: string | null;
   position: number | null;
   required: boolean | null;
+  type_spec?: Record<string, string> | null; // NEW (BL-104): field-name -> type-name map for ops whose target is itself a complex interface (e.g. `{ field: 'ProviderConfig' }`), so compilePrompt() can inline the nested shape instead of the model having to guess it. Optional/nullable — every dag.json written before this field existed remains valid without it.
 }
 
 export interface ShapeOpSnapshot extends ShapeOpDag {
@@ -378,21 +391,13 @@ export interface OperationConflict {
 // ── PROVIDER ────────────────────────────────────────────────────────────────
 // ---------------------------------------------------------------------------
 
-export interface RetryConfig {
-  retries: number;
-  min_timeout: number;
-  max_timeout: number;
-  factor: number;
-}
-
-export interface ProviderConfig {
-  type: ProviderType;
-  model_id: string;
-  env_secret: string | null;
-  base_url: string | null;
-  timeout_ms: number;
-  retry_config: RetryConfig;
-}
+/**
+ * Provider bindings in a DAG are the shared camelCase `PartialBinding`
+ * (`@adhd/agent-base-types`) — the same shape agent definitions, sessions and
+ * tasks use. The former snake_case `ProviderConfig`/`RetryConfig` (schema v4)
+ * are gone; `migrateDag` converts v4 documents on load.
+ */
+export type { PartialBinding, ProviderType };
 
 // ---------------------------------------------------------------------------
 // ── DISPATCH LOG ────────────────────────────────────────────────────────────
@@ -450,6 +455,18 @@ export interface DispatchLogEntry {
   turns: Turn[];
   results: DispatchResult[];
   notes: DispatchNote[];
+  /**
+   * Set when this entry's agent-mcp task suspended to `awaiting_input` (HITL —
+   * backlog 03145a46) instead of reaching a terminal status. Carries the
+   * suspended task's id and the opaque `resumeToken` `task_resume` requires, so
+   * `dispatch-cli status` (`statusCore`) can surface the suspension and an
+   * operator can release it. Absent for every non-suspended dispatch.
+   *
+   * NOTE — a suspended dispatch is NOT a failure: the milestone's derived status
+   * is `awaiting_input`, its guards are deliberately NOT run and no correction is
+   * injected (verification is meaningless until the task actually completes).
+   */
+  suspension?: { taskId: string; resumeToken: string } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -510,6 +527,14 @@ export interface MilestoneDag {
   two_stage: boolean;
   read_only: string[];
   guard: string | null;
+  /**
+   * OPTIONAL lane of work this milestone performs (`file-ops`, `research`,
+   * `execution`, `backlog` — see `LANE_TOOL_REQUIREMENTS`). When declared,
+   * `tool_grant` is required and must satisfy the lane (backlog 7ed25125).
+   */
+  lane?: string;
+  /** OPTIONAL tools the executing agent holds; checked against `lane` by `validateDagJson`. */
+  tool_grant?: string[];
 }
 
 export interface CrossPlanDep {
@@ -577,8 +602,22 @@ export interface DagJson {
   terminal: string | string[];
   assumed_baseline?: string[] | Record<string, unknown>;
   cross_plan_deps?: CrossPlanDep[];
+  /**
+   * Optional top-level agent-mcp session stamped onto every `DispatchUnit` the
+   * orchestrator fires (FEAT-DISPATCH-SESSION-001 producer, backlog fa9d3079 /
+   * 03145a46). When set, the run's units fire as SESSIONED tasks in that
+   * agent-mcp session instead of cold ephemeral ones — which is what makes
+   * HITL (`request_human_input` -> awaiting_input) reachable from dispatch and
+   * lets consecutive units share conversational context.
+   *
+   * The caller supplies an existing session id (created via agent-mcp's
+   * `agent` tool). A per-unit `DispatchUnit.session_id`, when already set by
+   * the optimizer, wins over this default. `null`/omitted preserves the
+   * pre-existing ephemeral behavior exactly.
+   */
+  session_id?: string | null;
   optimization: OptimizationConfig;
-  providers: Record<string, ProviderConfig>;
+  providers: Record<string, PartialBinding>;
   effort_max_tokens: Record<string, number>;
   milestones: Record<string, MilestoneDag>;
   operations: OperationDag[] | Record<string, OperationDag>;
@@ -630,12 +669,14 @@ export interface DispatchUnit {
   model: ModelTier | null;
   effort: EffortTier | null;
   two_stage: boolean;
-  provider: ProviderConfig | null;
+  provider: PartialBinding | null;
   agent_name: string;
+  execution_mode: DispatchExecutionMode; // NEW (BL-102): distinguishes a guard-only/tool-call-only unit (compiles to a null `prompt` — e.g. a D-12 milestone with model===null, or an all-tool-call batch) from a genuine model dispatch, as an explicit signal instead of orchestrator.ts inferring it from `prompt !== null` as a side effect of compilePrompt's return contract.
   mcp_servers: Record<string, unknown> | null;
   resolved_max_tokens: number | null;
   background: true;
-  prompt: string | null;
+  systemPrompt: string | null; // NEW (DEBT-DISPATCH-012): stable, milestone-independent preamble baked ONCE at agent_create. Deliberately NOT milestone-specific content (would go stale for every dispatch after the first one under a shared, persistent agent_name — see agent-runner.ts ensureAgent's early-return-if-exists path).
+  prompt: string | null; // per-fire compiled task body (milestone description/ops/guard) — UNCHANGED semantics, sent fresh on every fire(), no longer ALSO baked into systemPrompt.
   context_files: string[];
   si_bytes: number;
   tokens_estimated: number | null;
@@ -643,6 +684,14 @@ export interface DispatchUnit {
   sentinel_role: SentinelRole | null;
   dispatch_log_id: string | null;
   remote_task_id: string | null;
+  /**
+   * agent-mcp session this unit runs in (FEAT-DISPATCH-SESSION-001 / backlog
+   * fa9d3079). When set, `AgentMcpRunner.fire` forwards it to agent-mcp's
+   * `task` tool, so consecutive units sharing a session keep conversational
+   * context instead of each being a cold, session-less (ephemeral) task.
+   * `null`/omitted preserves the pre-existing ephemeral behavior exactly.
+   */
+  session_id?: string | null;
   result: string | null;
   status: DispatchUnitStatus;
   started_at: string | null;
@@ -658,6 +707,8 @@ export interface ValidationError {
   path: string;
   message: string;
   value?: unknown;
+  /** Stable machine-readable code for typed errors (e.g. `lane_tool_grant_unsatisfied`). */
+  code?: string;
 }
 export interface ValidationResult {
   valid: boolean;
@@ -670,4 +721,17 @@ export interface IOptimizerDeps {
   fileSizes?: (paths: string[]) => Map<string, number>;
   readFiles?: (paths: string[]) => Map<string, string>;
   dispatchLog?: DispatchLogEntry[];
+}
+
+/**
+ * B-calibration store contract (SCOPE.md §C4 / §Open Decisions #2 —
+ * `~/.adhd/dispatch-calibration.json`). Formalizes what was previously a
+ * dispatch-orchestrator-local `ICalibrationPlaceholder` (DEBT-DISPATCH-018):
+ * read-only access to whatever calibrated per-tier B values a calibration
+ * utility has persisted. Deliberately minimal — a single `read()` accessor —
+ * so any storage backend (JSON file, DB, in-memory fixture) can implement it
+ * without dispatch-orchestrator depending on the storage mechanism.
+ */
+export interface ICalibrationStore {
+  read(): Promise<Record<string, number>> | Record<string, number>;
 }

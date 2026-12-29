@@ -1,15 +1,22 @@
 /// <reference types='vitest' />
 import { defineConfig } from 'vite';
+import { configDefaults } from 'vitest/config';
+import { E2E_FILE_EXCLUDES, UNIT_FILE_INCLUDES } from '../../../tools/vite-plugins/e2e-globs.mjs';
 import dts from 'vite-plugin-dts';
 import * as path from 'path';
 import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
+import { importMetaUrlCjs } from '../../../tools/vite-plugins/import-meta-url-cjs.mjs';
+import { nxViteTsPathsPre } from '../../../tools/vite-plugins/source-resolution.mjs';
+import { projectCacheDir, projectCoverage } from '../../workspace/workspace-base-vite-paths/src/index';
 
 export default defineConfig({
   root: __dirname,
-  cacheDir: '../../../node_modules/.vite/packages/agent/agent-core-env',
+  cacheDir: projectCacheDir(__dirname),
 
   plugins: [
+    importMetaUrlCjs(),
     nxViteTsPaths(),
+    nxViteTsPathsPre(),
     dts({
       entryRoot: 'src',
       tsconfigPath: path.join(__dirname, 'tsconfig.lib.json'),
@@ -43,7 +50,19 @@ export default defineConfig({
       // `node:fs`/`node:path` (build-breaking `"resolve" is not exported by
       // "__vite-browser-external"`), and bundling `better-sqlite3` would
       // break its native `.node` addon entirely.
-      external: [/^node:/, 'better-sqlite3', 'drizzle-orm', 'drizzle-orm/better-sqlite3', '@adhd/environment'],
+      external: [
+        /^node:/,
+        'better-sqlite3',
+        'drizzle-orm',
+        'drizzle-orm/better-sqlite3',
+        '@adhd/environment',
+        // ADR-0001: the sox store adapter (and its @tursodatabase/* native
+        // deps) is a real runtime dependency — never bundle it. Bundling it
+        // pulls the Turso driver's native resolution into this package and
+        // bloats dist ~300x (measured 1.45 kB → 466 kB).
+        '@adhd/sox-store-adapter',
+        /^@tursodatabase\//,
+      ],
     },
   },
 
@@ -62,11 +81,15 @@ export default defineConfig({
     //      tasks can't race another file's DB finalization.
     pool: 'forks',
     fileParallelism: false,
-    include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    include: UNIT_FILE_INCLUDES,
+    // Subprocess / real-server suites (`*.e2e.ts`, `*.e2e.ts`) run in the separate
+    // `e2e` lane (vitest.e2e.config.ts), never here (backlog 5b839b90 AC1;
+    // docs/decisions/0009-test-lanes-unit-vs-e2e.md). Gated by check-agent-lane-spawn.mjs.
+    exclude: [...configDefaults.exclude, ...E2E_FILE_EXCLUDES],
 
     reporters: ['default'],
     coverage: {
-      reportsDirectory: '../../../coverage/packages/agent/agent-core-env',
+      reportsDirectory: projectCoverage(__dirname),
       provider: 'v8',
     },
   },

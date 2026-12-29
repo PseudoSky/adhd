@@ -1,6 +1,6 @@
 {
   "name": "@adhd/apigen-plugin-java-javalin",
-  "version": "0.0.1",
+  "version": "0.0.6",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
@@ -13,9 +13,9 @@
     "javalin"
   ],
   "dependencies": {
-    "@adhd/apigen-core-client": "^0.2.2",
-    "@adhd/apigen-engine-naming": "^0.2.1",
-    "@adhd/apigen-base-logical": "^0.1.0"
+    "@adhd/apigen-core-client": "^0.3.6",
+    "@adhd/apigen-engine-naming": "^0.2.7",
+    "@adhd/apigen-base-logical": "^0.1.5"
   },
   "publishConfig": {
     "access": "public"
@@ -23,5 +23,15 @@
   "files": [
     "dist",
     "CHANGELOG.md"
-  ]
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PseudoSky/adhd.git",
+    "directory": "packages/apigen/apigen-plugin-java-javalin"
+  },
+  "homepage": "https://github.com/PseudoSky/adhd/tree/main/packages/apigen/apigen-plugin-java-javalin#readme",
+  "bugs": {
+    "url": "https://github.com/PseudoSky/adhd/issues"
+  }
 }

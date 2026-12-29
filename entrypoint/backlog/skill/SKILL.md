@@ -1,148 +1,86 @@
 ---
 name: backlog-usage
-description: "Use whenever filing, claiming, transitioning, or resolving a backlog item (bug/debt/feature/investigation) in ANY repo on this machine — via the `backlog` CLI/MCP, never by hand-editing a BACKLOG.md file. Also use to check current migration status before assuming markdown vs. the tool is authoritative. Examples: \"log this bug\", \"file a debt item for the flaky test\", \"claim BUG-042\", \"what's still open in this repo\", \"is BACKLOG.md still the source of truth here\"."
+description: 'Use whenever filing, reading, claiming, transitioning, relating, or resolving a backlog issue — or registering a project/component/location — in ANY repo on this machine, via the `adhd-backlog` CLI / `mcp__backlog__*` tools, never by hand-editing a `BACKLOG.md` file. Examples: "log this bug", "file a debt item for the flaky test", "claim that issue", "what''s still open in this repo", "where does this tool live".'
 ---
 
-# `@adhd/backlog` usage
+# `adhd-backlog` quick reference
 
-`@adhd/backlog` is a graph-backed, multi-agent, cross-repo backlog tool. It is
-migrating every repo on this machine off hand-edited `BACKLOG.md` files onto
-itself as the source of truth, with `BACKLOG.md` demoted to a generated,
-git-visible *projection* of the graph. This skill is the ONLY place the
-command surface, protocol, and migration-state mechanism are documented —
-the global `CLAUDE.md`/`AGENTS.md` carry just one pointer line to this file.
-
-## 1. Check migration status FIRST, every time
-
-Never trust a hardcoded phase number in this document — it goes stale the
-moment a phase advances. Before deciding whether `BACKLOG.md` or the tool is
-authoritative for the CURRENT repo, run:
+Every verb takes ONE flag, `--input '<json>'` (a bare params object, not an
+`{input:…}` envelope; same params as `mcp__backlog__*`). Per-field flags do not
+exist. Only `search "<text>"` and `get <uid>` accept positionals. `<uid>` is a
+full uid or a unique 8+ hex-char prefix. Success is `{"ok":true,"data":…}`;
+failure is `{"ok":false,"error":{code,message}}` with a non-zero exit. Each
+line below is run by a test, so it is copy-paste correct.
 
 ```
-backlog migration-status
+adhd-backlog get <uid>
+adhd-backlog get --input '{"uid":"<uid>"}'
+adhd-backlog search "flaky test" --limit 5
+adhd-backlog query --input '{"filter":{"status":"open","project":"demo"},"limit":10}'
+adhd-backlog create --input '{"title":"Fix the flaky test","body":"Why and where.","project":"demo","by":"claude:1"}'
+adhd-backlog claim --input '{"uid":"<uid>","by":"claude:1","action":"claim"}'
+adhd-backlog transition --input '{"uid":"<uid>","by":"claude:1","toStatus":"in-progress","note":"started"}'
+adhd-backlog update --input '{"uid":"<uid>","by":"claude:1","priority":"high"}'
+adhd-backlog relate --input '{"sourceUid":"<uid>","targetUid":"<uid2>","rel":"blocks","action":"add","by":"claude:1"}'
+adhd-backlog transition --input '{"uid":"<uid>","by":"claude:1","toStatus":"done","note":"fixed in abc123"}'
 ```
 
-It reports `{ phase, description, toolIsAuthoritative }`. While
-`toolIsAuthoritative` is `false` (phases `not-started`/`phase-1`/`phase-2`),
-`BACKLOG.md` (root, per-plan, per-package) is still the real source of truth
-in this repo — read/file there by hand as usual, but still prefer `backlog
-list-items`/`backlog create-item` for querying and filing so items are
-visible cross-repo and get FTS/symbol dedup for free. Once `toolIsAuthoritative`
-is `true` (`phase-3` and later), **never hand-edit a `BACKLOG.md` file** —
-every one is a generated projection at that point, and a hand-edit will be
-silently overwritten (or, once the parity gate is blocking, rejected in CI).
+Rules that bite:
 
-## 2. Command surface — 36 ops, one CLI convention
+- `by` is a real identity, `"name:instance"` (e.g. `"claude:1"`); a bare
+  role word like `"agent"` is refused.
+- File with the right `project` (and `component`); search before filing so you
+  update an existing item instead of duplicating it.
+- `update` with a `body` mints a successor uid (old one: `conflict` naming the
+  live one); `lookup` on a stale uid returns the live head + `forwardedFrom`.
+- Never edit `BACKLOG.md`; the graph is the source of truth.
+- A wrong `--input` shape fails with `invalid_argument` and prints the exact
+  working invocation; `adhd-backlog --help` lists every verb's live schema.
 
-Every op takes `ctx` as an implicit first argument (never pass it — the CLI/
-MCP host supplies it). The CLI's own parameter-naming convention (verified
-against real spawned-binary tests, `cli.spec.ts`):
+Other verbs: `add-citation attest delete embedding-status lookup merge-project
+move obligate open-curve part-of-rollup priority-matrix recheck remove
+remove-citation remove-note report restore rm-location rm-project spec-append
+spec-check timeline unobligate upsert-component upsert-location
+upsert-project` and `batch action`.
 
-- **Scalar parameters** get individual kebab-case flags, named after the
-  parameter itself: `getItem(ctx, repo, humanId)` → `backlog get-item --repo
-  <repo> --human-id <id>`.
-- **Object-shaped parameters** get a single JSON-blob flag, named after the
-  parameter's own name, kebab-cased: `createItem(ctx, input)` → `backlog
-  create-item --input '<json>'`.
-- The bin name is never part of `argv` — a bare `create-item …`/`get-item …`
-  resolves without any manual namespace prefix.
-- Failures use real process exit codes (never `0` on error — unknown command
-  → exit `4`, bad flag → exit `2`); errors are JSON on the last stderr line.
-- Every op is also available as an MCP tool, named `backlog_client_d_<snake_case_op>`
-  (e.g. `backlog_client_d_create_item`), once `.mcp.json` wires the server —
-  same parameters, same semantics.
+## Long reference (read only when the above is not enough)
 
-| `client.ts` export | CLI form |
-|---|---|
-| `createItem(ctx, input)` | `backlog create-item --input '<CreateItemInput json>'` |
-| `getItem(ctx, repo, humanId)` | `backlog get-item --repo <repo> --human-id <id>` |
-| `updateItem(ctx, repo, humanId, patch)` | `backlog update-item --repo <repo> --human-id <id> --patch '<UpdateItemInput json>'` |
-| `listItems(ctx, filter?)` | `backlog list-items --filter '<BacklogFilter json>'` |
-| `softDeleteItem(ctx, repo, humanId, reason)` | `backlog soft-delete-item --repo <repo> --human-id <id> --reason <text>` |
-| `stats(ctx, scope?)` | `backlog stats --scope '<StatsScope json>'` |
-| `spotlight(ctx, scope?, limit?)` | `backlog spotlight --scope '<json>' --limit <n>` |
-| `readyItems(ctx, scope?)` | `backlog ready-items --scope '<json>'` |
-| `blockers(ctx, repo, humanId)` | `backlog blockers --repo <repo> --human-id <id>` |
-| `dependencyGraph(ctx, scope?)` | `backlog dependency-graph --scope '<json>'` |
-| `topoOrder(ctx, scope?)` | `backlog topo-order --scope '<json>'` |
-| `staleClaims(ctx, maxAgeMin, scope?)` | `backlog stale-claims --max-age-min <n> --scope '<json>'` |
-| `claimItem(ctx, repo, humanId, by, opts?)` | `backlog claim-item --repo <repo> --human-id <id> --by <identity> --opts '<ClaimOpts json>'` |
-| `renewClaim(ctx, repo, humanId, by)` | `backlog renew-claim --repo <repo> --human-id <id> --by <identity>` |
-| `releaseClaim(ctx, repo, humanId, by, opts?)` | `backlog release-claim --repo <repo> --human-id <id> --by <identity> --opts '<json>'` |
-| `assignItem(ctx, repo, humanId, to, by)` | `backlog assign-item --repo <repo> --human-id <id> --to <identity> --by <identity>` |
-| `startWork(ctx, repo, humanId, by)` | `backlog start-work --repo <repo> --human-id <id> --by <identity>` |
-| `transitionStatus(ctx, repo, humanId, status, opts)` | `backlog transition-status --repo <repo> --human-id <id> --status <STATUS> --opts '<TransitionOpts json>'` |
-| `addCitation(ctx, repo, humanId, citation)` | `backlog add-citation --repo <repo> --human-id <id> --citation '<Citation json>'` |
-| `appendNote(ctx, repo, humanId, by, text)` | `backlog append-note --repo <repo> --human-id <id> --by <identity> --text <note>` |
-| `resolveItem(ctx, repo, humanId, status, opts)` | `backlog resolve-item --repo <repo> --human-id <id> --status <STATUS> --opts '<json>'` |
-| `archiveResolved(ctx, scope, opts?)` | `backlog archive-resolved --scope '<StatsScope json>' --opts '<ArchiveOpts json>'` |
-| `addDependency(ctx, repo, humanId, dependsOnHumanId)` | `backlog add-dependency --repo <repo> --human-id <id> --depends-on-human-id <id2>` |
-| `removeDependency(ctx, repo, humanId, dependsOnHumanId)` | `backlog remove-dependency --repo <repo> --human-id <id> --depends-on-human-id <id2>` |
-| `linkRelated(ctx, repo, humanIdA, humanIdB)` | `backlog link-related --repo <repo> --human-id-a <id1> --human-id-b <id2>` |
-| `supersedeItem(ctx, repo, oldHumanId, newInput, reason)` | `backlog supersede-item --repo <repo> --old-human-id <id> --new-input '<CreateItemInput json>' --reason <text>` |
-| `splitItem(ctx, repo, parentHumanId, children)` | `backlog split-item --repo <repo> --parent-human-id <id> --children '<CreateItemInput[] json>'` |
-| `mergeItems(ctx, repo, keepHumanId, dropHumanId, reason)` | `backlog merge-items --repo <repo> --keep-human-id <id1> --drop-human-id <id2> --reason <text>` |
-| `setPriority(ctx, repo, humanId, priority)` | `backlog set-priority --repo <repo> --human-id <id> --priority <PRIORITY>` |
-| `attachToPlan(ctx, repo, humanId, planSlug)` | `backlog attach-to-plan --repo <repo> --human-id <id> --plan-slug <slug>` |
-| `importFromMarkdown(ctx, input)` | `backlog import-from-markdown --input '<ImportMarkdownInput json>'` |
-| `renderToMarkdown(ctx, filter?)` | `backlog render-to-markdown --filter '<BacklogFilter json>'` |
-| `exportJson(ctx, filter?)` | `backlog export-json --filter '<json>'` |
-| `auditTrail(ctx, repo, humanId)` | `backlog audit-trail --repo <repo> --human-id <id>` |
-| `migrationStatus(ctx)` | `backlog migration-status` |
-| `setMigrationPhase(ctx, phase)` | `backlog set-migration-phase --phase <PHASE>` (admin-only — only whoever just verified a phase's DoD should call this) |
+`REFERENCE.md`, in this directory next to this file, holds the complete
+reference for the 33 verbs (plus `batch`): outcome envelopes and MCP tool names
+(§2), worked examples for every
+issue verb (§3), obligations and the actionability verdict (§4), spec revisions
+(§5), read views and catalogs (§6), the project/component/location registry and
+filing rules (§7), batch (§8), citations (§9), verifying writes (§10), stats
+(§11), and sessions and reservations (§13). Read only the section you need
+(`rg -n '^## ' REFERENCE.md` lists them), never the whole file.
 
-Every `<repo>` value is this machine's stable git-remote-derived slug (e.g.
-`PseudoSky/adhd`) — never a bare directory name. A worktree agent
-(`<repo>/.worktrees/*`) resolves to the SAME main-repo `repo` slug, not a
-phantom per-worktree repo.
+## Testing record (a body convention; the backlog schema is unchanged)
 
-## 3. Claim/renew/release protocol (multi-agent use)
+An item that changes behavior carries this section in its `body`. Read it back
+with `get` (`fields:["body"]`) or `query`; nothing validates it at the store.
 
-- Identity is always `${agentName}:${instanceId}` — NEVER a bare role literal
-  like `"agent"`. Two concurrent agents both claiming as `"implementer"`
-  defeats the CAS protocol entirely.
-- `claimItem` is idempotent for the SAME claimant — always `renewed`, no
-  contention check.
-- A long-running task must call `renewClaim` periodically (default
-  staleness: 30 minutes).
-- Every exit path (done/error/abandoned) calls `releaseClaim`
-  unconditionally — it is a no-op on an already-unclaimed item, never an
-  error. Never leave an item claimed after you stop working on it.
-
-## 4. Citations — via tool calls, never hand-typed markdown
-
-The `Citation` type (`{ file, lines?, context? }`) is the structured form of
-one bracketed citation entry in the old hand-edited convention. Instead of
-typing a `Citations: [...]` line by hand:
-
-- Call `transitionStatus`/`resolveItem` with `{ citations: [...] }` when
-  moving into any terminal-done/terminal-workaround status — this is
-  REQUIRED and enforced (a status transition without citations there is
-  rejected).
-- Call `addCitation` to attach evidence without a status change.
-
-## 5. Dedupe before filing — via the tool, not eyeballing
-
-`createItem` runs a dedupe scan (FTS over title+body, plus exact
-symbol/path/errorText metadata match) BEFORE writing, and returns
-`duplicateCandidates` alongside `created: false` when a likely match exists.
-**Always inspect `duplicateCandidates` first.** Only pass `force: true` after
-confirming the candidates are genuinely a distinct issue — never as a way to
-skip reading them.
-
-## 6. Filing a new item — worked example
-
-```
-backlog create-item --input '{
-  "family": "BUG-MYAREA",
-  "title": "Short, specific summary",
-  "body": "Full description, root cause if known, evidence.",
-  "repo": "PseudoSky/adhd",
-  "projectPath": "packages/domain/my-package",
-  "priority": "HIGH"
-}'
+```text
+## Testing record
+change-class: new-behavior | defect-fix | refactor | configuration | dependency | boundary-contract | no-code | test-maintenance
+rigor: none | light | standard | deep
+triggers: <the triggers hit> | none
+ac: AC1 <criterion> ; AC2 <criterion> ; …
+not-testing: <failure modes left untested, and why> | none
+plan: <failure mode → tier → AC>
+expires: <date>
 ```
 
-If the response has `created: false` with non-empty `duplicateCandidates`,
-read them before deciding whether to `force: true` or update the existing
-item instead (`updateItem`/`appendNote`).
+- `change-class` is one of the eight values. `rigor` is derived by the
+  repository's routing command and recorded, never chosen. `ac:` ids are stable
+  and are what tests cite. `expires:` appears only on exception items.
+- **Regression-test evidence (presence only).** Declare an evidence obligation
+  of the existing kind: `obligate` with `applies_to:{"to":"done"}`,
+  `requirement:{"op":"evidence","kind":"regression-test"}`, `on_fail:"warn"`
+  (`"block"` once the repository enforces it), then `attest` with
+  `claim:{"kind":"regression-test"}` and `anchor:{"locator":"path:<test file>",…}`
+  (the project path must be a git work tree to verify). The store checks that
+  evidence exists, not that it passes.
+- **Exceptions and retention work are ordinary items.** An exception carries an
+  `expires:` line in its Testing record and a `relates_to` relation to the item
+  it excuses. A retention ticket is an ordinary item citing its group's standing
+  review item.
