@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   main:
-    # The locked SRT cannot start its seccomp helper under the Ubuntu 26.04
-    # runner's bubblewrap profile. Pin this job to the 24.04 runner image.
-    runs-on: ubuntu-24.04
+    # Stock compatibility runner for SRT's Linux sandbox E2E tests.
+    # Migrate when SRT supports the later images, before Ubuntu 22.04 retirement.
+    runs-on: ubuntu-22.04
     env:
       NX_NO_CLOUD: true
       # Skip CUDA binaries during install on the CPU-only runner.
