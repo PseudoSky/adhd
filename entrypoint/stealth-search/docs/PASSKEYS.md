@@ -47,12 +47,12 @@ result on the site when it matters.
 
 ## Outcomes
 
-| Outcome | Meaning | What to do |
-| --- | --- | --- |
-| `registered` | A new passkey was created and saved. | Check the site lists it. |
-| `signed` | A stored passkey answered the page. | Nothing. |
-| `needs_action` | No passkey was used before `--timeout-ms`. | Read `page` and `hint`, below. |
-| `closed` | The page or browser closed first. | Run it again and leave the window open. |
+| Outcome        | Meaning                                    | What to do                              |
+| -------------- | ------------------------------------------ | --------------------------------------- |
+| `registered`   | A new passkey was created and saved.       | Check the site lists it.                |
+| `signed`       | A stored passkey answered the page.        | Nothing.                                |
+| `needs_action` | No passkey was used before `--timeout-ms`. | Read `page` and `hint`, below.          |
+| `closed`       | The page or browser closed first.          | Run it again and leave the window open. |
 
 `needs_action` returns the page's URL, title, visible text, fields and buttons, each with a CSS selector. A password
 field means the profile is not signed in: capture or sign in with `--visibility foreground`. A button that starts the
@@ -70,15 +70,15 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 
 ## Options
 
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--visibility` | `offscreen` | `foreground` shows the window for capture and waits until you close it. |
-| `--click` | none | CSS selector clicked once before the page asks for the key. |
-| `--timeout-ms` | 30000 (300000 in the foreground) | How long to wait for the passkey request. |
-| `--port`, `--user-data-dir` | the defaults every operation uses | Which Chrome and profile. |
-| `--store-dir` | `~/.adhd/stealth-browser/webauthn` | Where the encrypted passkeys live. |
-| `--key-file` | `store.key` in the store directory | The encryption key, created when missing. |
-| `--browser-disposal` | `close` | `close` closes a Chrome this call started when no other web page is open; `keep` leaves it running. |
+| Flag                        | Default                            | Meaning                                                                                             |
+| --------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `--visibility`              | `offscreen`                        | `foreground` shows the window for capture and waits until you close it.                             |
+| `--click`                   | none                               | CSS selector clicked once before the page asks for the key.                                         |
+| `--timeout-ms`              | 30000 (300000 in the foreground)   | How long to wait for the passkey request.                                                           |
+| `--port`, `--user-data-dir` | the defaults every operation uses  | Which Chrome and profile.                                                                           |
+| `--store-dir`               | `~/.adhd/stealth-browser/webauthn` | Where the encrypted passkeys live.                                                                  |
+| `--key-file`                | `store.key` in the store directory | The encryption key, created when missing.                                                           |
+| `--browser-disposal`        | `close`                            | `close` closes a Chrome this call started when no other web page is open; `keep` leaves it running. |
 
 `--store-dir` and `--key-file` apply to `importPasskeys` too.
 
@@ -99,18 +99,18 @@ which it fails with `WEBAUTHN_BUSY`. To answer many requests, run them one after
 
 ## Errors
 
-| Code | Exit | Meaning |
-| --- | --- | --- |
-| `WEBAUTHN_URL_REFUSED` | 80 | The URL is not https, nor http on loopback. |
-| `WEBAUTHN_BUSY` | 81 | Another authentication held the lock too long. A lock left by a dead process is reclaimed automatically. |
+| Code                   | Exit | Meaning                                                                                                  |
+| ---------------------- | ---- | -------------------------------------------------------------------------------------------------------- |
+| `WEBAUTHN_URL_REFUSED` | 80   | The URL is not https, nor http on loopback.                                                              |
+| `WEBAUTHN_BUSY`        | 81   | Another authentication held the lock too long. A lock left by a dead process is reclaimed automatically. |
 
 The full list is in the [core error reference](../../../packages/stealth/stealth-core-browser/docs/ERRORS.md).
 
 ## Library
 
 ```ts
-import { webauthn } from '@adhd/stealth-core-browser'
+import { webauthn } from '@adhd/stealth-core-browser';
 
-const result = await webauthn.authenticate({ url: 'https://example.com/login' })
-await webauthn.importPasskeyFile({ file: './export.json' })
+const result = await webauthn.authenticate({ url: 'https://example.com/login' });
+await webauthn.importPasskeyFile({ file: './export.json' });
 ```

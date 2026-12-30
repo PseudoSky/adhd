@@ -16,7 +16,9 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const { approvalCli, runNpmWithApproval } = createRequire(import.meta.url)('./npm-web-approval.js');
+const { approvalCli, runNpmWithApproval } = createRequire(import.meta.url)(
+  './npm-web-approval.js',
+);
 
 // Like npm: no link without a terminal; with one, print it and wait until it is approved.
 const FAKE_NPM = `#!/usr/bin/env node
@@ -32,14 +34,25 @@ async function publishWith(outcome) {
   try {
     writeFileSync(join(dir, 'npm'), FAKE_NPM);
     chmodSync(join(dir, 'npm'), 0o755);
-    writeFileSync(join(dir, 'cli.js'), `
+    writeFileSync(
+      join(dir, 'cli.js'),
+      `
       const fs = require('node:fs');
       fs.writeFileSync(process.env.SEEN, JSON.stringify(process.argv.slice(2)));
       if ('${outcome}' === 'signed') fs.writeFileSync(process.env.APPROVED, '');
       console.log(JSON.stringify({ outcome: '${outcome}', hint: 'fake hint', finalUrl: 'x' }));
-    `);
-    const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, APPROVED: join(dir, 'ok'), SEEN: join(dir, 'seen') };
-    const res = await runNpmWithApproval(['publish'], { cli: approvalCli(dir, { ADHD_NPM_APPROVE_CLI: join(dir, 'cli.js') }), env });
+    `,
+    );
+    const env = {
+      ...process.env,
+      PATH: dir + delimiter + process.env.PATH,
+      APPROVED: join(dir, 'ok'),
+      SEEN: join(dir, 'seen'),
+    };
+    const res = await runNpmWithApproval(['publish'], {
+      cli: approvalCli(dir, { ADHD_NPM_APPROVE_CLI: join(dir, 'cli.js') }),
+      env,
+    });
     const { readFileSync } = await import('node:fs');
     return { res, args: JSON.parse(readFileSync(env.SEEN, 'utf8')) };
   } finally {
@@ -47,23 +60,37 @@ async function publishWith(outcome) {
   }
 }
 
-test('the link npm prints is answered and npm finishes', { timeout: 20000 }, async () => {
-  const { res, args } = await publishWith('signed');
-  assert.equal(res.status, 0, res.stderr);
-  assert.deepEqual(args.slice(0, 2), ['auth', 'https://registry.example/approve/1']);
-});
+test(
+  'the link npm prints is answered and npm finishes',
+  { timeout: 20000 },
+  async () => {
+    const { res, args } = await publishWith('signed');
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(args.slice(0, 2), [
+      'auth',
+      'https://registry.example/approve/1',
+    ]);
+  },
+);
 
-test('a failed approval stops npm and says why', { timeout: 20000 }, async () => {
-  const { res } = await publishWith('needs_action');
-  assert.notEqual(res.status, 0);
-  // 3 is the fake giving up on its own: npm must have been stopped, not left polling.
-  assert.notEqual(res.status, 3);
-  assert.match(res.stderr, /approval failed: needs_action: fake hint/);
-});
+test(
+  'a failed approval stops npm and says why',
+  { timeout: 20000 },
+  async () => {
+    const { res } = await publishWith('needs_action');
+    assert.notEqual(res.status, 0);
+    // 3 is the fake giving up on its own: npm must have been stopped, not left polling.
+    assert.notEqual(res.status, 3);
+    assert.match(res.stderr, /approval failed: needs_action: fake hint/);
+  },
+);
 
 test('no CLI, or a CI run, means no approval', () => {
   assert.equal(approvalCli('/nonexistent', {}), null);
   const here = fileURLToPath(import.meta.url);
   assert.equal(approvalCli('/x', { ADHD_NPM_APPROVE_CLI: here }), here);
-  assert.equal(approvalCli('/x', { ADHD_NPM_APPROVE_CLI: here, CI: 'true' }), null);
+  assert.equal(
+    approvalCli('/x', { ADHD_NPM_APPROVE_CLI: here, CI: 'true' }),
+    null,
+  );
 });

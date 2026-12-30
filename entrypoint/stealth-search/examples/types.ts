@@ -7,7 +7,7 @@
  *
  * Ticket 8468f7b1 · plan state search-examples · [search-examples.1]
  */
-import type * as api from '../src/api.js'
+import type * as api from '../src/api.js';
 
 /** The eleven operations an example may call. */
 export type StealthSearchApi = Pick<
@@ -23,9 +23,9 @@ export type StealthSearchApi = Pick<
   | 'listPageTargets'
   | 'checkChromeActivity'
   | 'getPageContext'
->
+>;
 
 /** What `run` receives. */
 export interface ExampleDeps {
-  api: StealthSearchApi
+  api: StealthSearchApi;
 }
