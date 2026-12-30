@@ -625,7 +625,7 @@ test('run-release.mjs: --dry-run shares the real code path, runs version/publish
   assert.match(source, /process\.env\.ADHD_NX_VERSION_DRY_RUN = '1'/);
   assert.match(
     source,
-    /runWaves\('publish', 'publish', waves, \[\.\.\.oneApprovalAtATime, \.\.\.\(DRY_RUN \? \['--dryRun'\] : \[\]\), \.\.\.\(CONFIGURATION \? \[CONFIGURATION\] : \[\]\)\]\)/,
+    /runWaves\('publish', 'publish', waves, \[\.\.\.\(DRY_RUN \? \['--dryRun'\] : \[\]\), \.\.\.\(CONFIGURATION \? \[CONFIGURATION\] : \[\]\)\]\)/,
   );
   const dryExit = source.indexOf(
     'if (DRY_RUN) {',
@@ -702,20 +702,5 @@ test('run-release.mjs: --configuration=<name> is forwarded to every publish wave
     uses.length,
     1,
     'CONFIGURATION must be forwarded only on the publish waves',
-  );
-});
-
-// --- Passkey approval: local publishes run one at a time ---
-test('run-release.mjs: a local (non-CI, non-dry-run) publish wave runs with --parallel=1', () => {
-  const decl = source.match(/const oneApprovalAtATime = (.*);/);
-  assert.ok(decl, 'expected the publish phase to decide its parallelism');
-  const argsFor = (DRY_RUN, env) =>
-    new Function('DRY_RUN', 'process', `return ${decl[1]};`)(DRY_RUN, { env });
-  assert.deepEqual(argsFor(false, {}), ['--parallel=1']);
-  assert.deepEqual(argsFor(false, { CI: 'true' }), []);
-  assert.deepEqual(argsFor(true, {}), []);
-  assert.match(
-    source,
-    /runWaves\('publish', 'publish', waves, \[\.\.\.oneApprovalAtATime,/,
   );
 });

@@ -127,7 +127,7 @@ pnpm release          # approves each publish with the passkey
 pnpm release:commit   # commit the version bumps and published-state.json, then push
 ```
 
-A local release publishes one package at a time within each wave, because one browser answers one approval at a time.
+Publishes within a wave run in parallel; only the approval itself takes turns, because one browser answers one at a time.
 `pnpm release` keeps its own copy of the CLI in `entrypoint/stealth-search/tmp/approval-cli` (the project's `build`
 empties `dist`) and refreshes it on every run. A single package: `npx nx run <project>:publish`.
 
@@ -203,7 +203,7 @@ Exit code is the gate: `0` = everything versioned/published or skipped; non-zero
 
 **Versioning model:** automatic, registry-driven. A package bumps only when its own built artifact differs from what's published (external-dep/metadata/code changes count; a dependency's version moving does **not** — caret ranges absorb that at install time). Brand-new packages publish at their current version. To force a level, `--bump=minor|major`; to version one package, `nx run <project>:version`.
 
-> **Approval + parallelism:** one browser answers one approval at a time, so a local `pnpm release` publishes a wave one package at a time.
+> **Approval + parallelism:** one browser answers one approval at a time; parallel publishes wait their turn at the approval step only.
 
 > **Related, but not a publish step — `lint` is now self-healing for dependency-range drift**
 > (BUILD-TOOLING-VERSION-SYNC-DEPS-001). Every project's `lint` target `dependsOn: ["sync-deps"]`
