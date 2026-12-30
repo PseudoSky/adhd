@@ -1,0 +1,16 @@
+name: Set up the test sandbox
+description: Install the Linux sandbox prerequisites used by the integration tests
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bubblewrap socat ripgrep
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+    - uses: astral-sh/setup-uv@v6
+      with:
+        # Keep uv in the writable cache root used by the sandbox policy.
+        cache-local-path: '~/.cache/uv'

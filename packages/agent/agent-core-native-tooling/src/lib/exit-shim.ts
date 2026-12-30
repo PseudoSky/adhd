@@ -80,7 +80,7 @@ export const EXIT_SHIM_PROTECTED: readonly string[] = Object.freeze([
 /** True when `name` must not be shimmed. */
 export function isExitShimProtected(name: string): boolean {
   return EXIT_SHIM_PROTECTED.some((p) =>
-    p.endsWith('*') ? name.startsWith(p.slice(0, -1)) : name === p
+    p.endsWith('*') ? name.startsWith(p.slice(0, -1)) : name === p,
   );
 }
 
@@ -115,8 +115,11 @@ if [ -z "$real" ]; then
 fi
 PATH=$orig
 export PATH
-"$real" "$@" <&0 &
+# An asynchronous command can start with fd 0 redirected to /dev/null in POSIX sh.
+exec 9<&0
+"$real" "$@" <&9 9<&- &
 pid=$!
+exec 9<&-
 trap 'kill -TERM "$pid" 2>/dev/null' TERM
 trap 'kill -INT "$pid" 2>/dev/null' INT
 trap 'kill -HUP "$pid" 2>/dev/null' HUP
@@ -191,7 +194,8 @@ export function prepareExitShimDir(opts: {
     for (const entry of origPath.split(delimiter)) {
       if (!entry) continue;
       for (const name of listExecutables(entry)) {
-        if (seen.has(name) || !SAFE_NAME.test(name) || name.startsWith('.')) continue;
+        if (seen.has(name) || !SAFE_NAME.test(name) || name.startsWith('.'))
+          continue;
         if (isExitShimProtected(name)) continue;
         if (!isExecutableFile(join(entry, name))) continue;
         seen.add(name);

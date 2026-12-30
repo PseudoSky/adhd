@@ -712,13 +712,7 @@
     "packages/agent/agent-engine-orchestrator/test/unit/claudecli-model-resolution.spec.ts": [
       "H1"
     ],
-    "packages/agent/agent-engine-orchestrator/test/e2e/claudecli-parallel-dispatch.e2e.ts": [
-      "H1"
-    ],
     "packages/agent/agent-engine-orchestrator/test/unit/claudecli-peak-context.spec.ts": [
-      "H1"
-    ],
-    "packages/agent/agent-engine-orchestrator/test/e2e/claudecli-phase2-cache.e2e.ts": [
       "H1"
     ],
     "packages/agent/agent-engine-orchestrator/test/e2e/claudecli-reap.e2e.ts": [

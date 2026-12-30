@@ -1,6 +1,11 @@
 /// <reference types='vitest' />
 import * as path from 'path';
-import { defineConfig, mergeConfig, type UserConfig } from 'vitest/config';
+import {
+  configDefaults,
+  defineConfig,
+  mergeConfig,
+  type UserConfig,
+} from 'vitest/config';
 import {
   projectCacheDir,
   projectCoverage,
@@ -11,20 +16,19 @@ import { e2eTestTimeoutMs } from './test/helpers/spawn-timeout';
 
 const repoRoot = path.resolve(__dirname, '../..');
 
+export const realEmbeddingSpecs = [
+  'test/e2e/api.semantic-production-seam.e2e.ts',
+  'test/e2e/store/embed-drain-real-model.e2e.ts',
+  'test/e2e/store/embed-funnel.e2e.ts',
+];
+
 /**
  * The on-demand E2E lane for `@adhd/backlog`.
  *
- * Imported ONLY by the `e2e` target in `project.json` (`nx run backlog:e2e` /
- * `nx run-many -t e2e`). It collects the resource-heavy `src/**\/*.e2e.ts`
- * suites that were extracted out of the default `test` target — every spawn-a-subprocess /
- * load-the-real-fastembed-model / CPU-or-memory-hog suite — whose cheap
- * `*.spec.ts` stubs stay in the default lane (each stub's header carries a
- * `Resource lane:` tag naming why it was separated).
- *
- * It is the project's own `vite.config.ts` with EXACTLY three overrides:
- * `test.include` narrowed to `*.e2e.ts`, a DISTINCT Vite `cacheDir`, a DISTINCT
- * `test.cache.dir`, and a DISTINCT coverage `reportsDirectory` — so the `test`
- * and `e2e` lanes can never cross-read each other's cache or coverage output.
+ * The E2E target runs the resource-heavy subprocess, HTTP, and store
+ * suites. Real embedding inference runs separately via
+ * `vitest.embedding.config.ts`. The unit and E2E lanes use separate caches
+ * and coverage paths.
  *
  * REACHABILITY (RE-WIRED 2026-09-28, backlog-e2e-cache-separation): this lane
  * is reached AT THE GATE, not through `test.dependsOn` — it was removed from
@@ -83,6 +87,7 @@ const e2eConfig = mergeConfig(
     cacheDir: `${projectCacheDir(__dirname)}-e2e`,
     test: {
       include: E2E_FILE_INCLUDES,
+      exclude: [...configDefaults.exclude, ...realEmbeddingSpecs],
       // SERIAL, and only this lane: the base config's `fileParallelism: false`
       // is not honoured across Vitest 4's fork pool, so these suites were
       // running CONCURRENTLY and racing on shared on-disk state (dist/api.ir.json,
@@ -108,7 +113,7 @@ const e2eConfig = mergeConfig(
       // Distinct from the default lane's `…/coverage/entrypoint/backlog`.
       coverage: { reportsDirectory: `${projectCoverage(__dirname)}-e2e` },
     },
-  })
+  }),
 ) as UserConfig;
 
 // Vite's `mergeConfig` CONCATENATES arrays
