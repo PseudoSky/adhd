@@ -197,6 +197,16 @@ function currentGitRef(root) {
   }
 }
 
+async function advancePublishedFromRef(root, name, cached) {
+  const ref = currentGitRef(root);
+  if (!ref || ref === cached.publishedFromRef) return;
+  await updatePublishedState(root, (state) => {
+    const entry = state[name];
+    if (!entry || entry.version !== cached.version || entry.normalizedHash !== cached.normalizedHash) return state;
+    return { ...state, [name]: { ...entry, publishedFromRef: ref } };
+  });
+}
+
 /**
  * Write-through: compute this package's `{version, normalizedHash,
  * publishedIntegrity, publishedFromRef}` from the dist that was JUST
@@ -475,6 +485,11 @@ async function run(options, context) {
         console.error(
           `publish: ${name}@${version} already on npm with identical content (published-state cache hit, zero network) — nothing to do.`,
         );
+        // This commit is now proven to build the published content, so move the
+        // breadcrumb forward; otherwise release:pending lists it forever.
+        if (!options.dryRun && cached.normalizedHash && cached.publishedFromRef) {
+          await advancePublishedFromRef(context.root, name, cached);
+        }
         return {
           success: true,
           outcome: outcome('skipped-already-published', { name, version }),

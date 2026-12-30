@@ -1245,3 +1245,29 @@ test('metrics: addPhase adds a measured duration without moving the checkpoint',
   assert.equal(rec.phases.a, 15);
   assert.ok(rec.phase('b') >= 0);
 });
+
+test('cache HIT moves publishedFromRef to HEAD, so release:pending stops listing the package; a dry run does not', async (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'publish-impl-'));
+  try {
+    const distPkg = { name: '@adhd/pkg-b', version: '1.0.0' };
+    const { context, distDir } = makeProject({ rootDir, name: 'pkg-b', projectRoot: 'packages/pkg-b', distPkg });
+    const oldRef = 'a'.repeat(40);
+    const head = 'b'.repeat(40);
+    writePublishedState(rootDir, {
+      '@adhd/pkg-b': { version: '1.0.0', normalizedHash: normalizedHash(distDir), publishedIntegrity: 'sha512-x', publishedFromRef: oldRef },
+    });
+    t.mock.method(child_process, 'spawnSync', (cmd) => {
+      assert.equal(cmd, 'git', 'a cache hit never calls npm');
+      return { status: 0, stdout: head + '\n', stderr: '' };
+    });
+    const publishImpl = loadFreshImpl();
+    const recorded = () => JSON.parse(readFileSync(publishedStatePath(rootDir), 'utf8'))['@adhd/pkg-b'].publishedFromRef;
+
+    await publishImpl({ dryRun: true }, context);
+    assert.equal(recorded(), oldRef);
+    await publishImpl({}, context);
+    assert.equal(recorded(), head);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
