@@ -1063,6 +1063,54 @@ test('publish-verify.versionManifestMatches: only an exact 200-for-this-version 
   );
 });
 
+// --- publish-verify poll cadence: the wait is npm's, the polling must not add to it ---
+async function pollGaps(appearsAfterMs, extra = {}) {
+  let now = 0;
+  const gaps = [];
+  const res = await publishVerify.verifyVersionRetrievable({
+    name: '@x/p',
+    version: '1.0.0',
+    timeoutMs: 30 * 60_000,
+    now: () => now,
+    sleep: async (ms) => {
+      gaps.push(ms);
+      now += ms;
+    },
+    readVersion: async () =>
+      now < appearsAfterMs
+        ? { status: 404, body: null }
+        : { status: 200, body: { name: '@x/p', version: '1.0.0' } },
+    ...extra,
+  });
+  return { res, gaps, now };
+}
+
+test('publish-verify: with no explicit interval, a version is noticed within 2s of appearing in the first 10 minutes', async () => {
+  const saved = process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  delete process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  try {
+    const { res, now } = await pollGaps(301_000);
+    assert.equal(res.retrievable, true);
+    assert.ok(now - 301_000 < 2_000, `noticed ${now - 301_000}ms late`);
+  } finally {
+    if (saved !== undefined)
+      process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS = saved;
+  }
+});
+
+test('publish-verify: polling slows to 15s once the version is far later than usual', async () => {
+  const saved = process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  delete process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  try {
+    const { gaps } = await pollGaps(11 * 60_000);
+    assert.equal(gaps[0], publishVerify.DEFAULT_FAST_INTERVAL_MS);
+    assert.equal(gaps.at(-1), publishVerify.DEFAULT_INTERVAL_MS);
+  } finally {
+    if (saved !== undefined)
+      process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS = saved;
+  }
+});
+
 test('publish-verify.verifyVersionRetrievable: polls until the version appears, then stops', async () => {
   let fakeNow = 0;
   let reads = 0;
