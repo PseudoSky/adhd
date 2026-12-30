@@ -52,6 +52,7 @@ import { BacklogValidationError } from '../write/errors.js';
 import { nowISO } from '../write/tx.js';
 import { citationFromNode } from '../citation.js';
 import { readRevision } from '../write/revision.js';
+import { extractClaimMeta } from '../write/claim-lease.js';
 import {
   getIncomingEdges,
   getOutgoingEdges,
@@ -701,6 +702,11 @@ export async function assembleIssueCard(
   if (want('assignee')) {
     const assignee = issue.metadata?.assignee;
     if (typeof assignee === 'string') card.assignee = assignee;
+  }
+  if (want('claimedBy') || want('claimedAt')) {
+    const { claimedBy, claimedAt } = extractClaimMeta(issue.metadata);
+    if (want('claimedBy') && claimedBy !== undefined) card.claimedBy = claimedBy;
+    if (want('claimedAt') && claimedAt !== undefined) card.claimedAt = claimedAt;
   }
   // Item-level disclosure-contract provenance, a sibling of `assignee` in the
   // same metadata blob — populated only when requested AND non-empty, so a

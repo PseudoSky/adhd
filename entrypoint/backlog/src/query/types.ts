@@ -45,8 +45,8 @@ import type { CatalogKindName, ICatalogTerm, ICatalogView } from './views/catalo
  * it — never a silent drop.
  *
  * `plain` fields are cheap: each is either a column on the `issue` node
- * itself or a scalar living in `issue.meta.metadata` (`assignee`, `closedAt`,
- * `gitContext` — SPEC.md §6.5's own reclassification of `closedAt` as
+ * itself or a scalar living in `issue.meta.metadata` (`assignee`, `claimedBy`,
+ * `claimedAt`, `closedAt`, `gitContext` — SPEC.md §6.5 reclassified `closedAt` as
  * `plain`, since it is read in the SAME single-row fetch as `assignee`, not a
  * second query; `gitContext` is the item-level disclosure-contract git
  * context, a sibling of `assignee` in the same metadata blob).
@@ -66,6 +66,8 @@ export type IIssuePlainField =
   | 'createdAt'
   | 'updatedAt'
   | 'assignee'
+  | 'claimedBy'
+  | 'claimedAt'
   | 'author'
   | 'closedAt'
   | 'gitContext';
@@ -105,6 +107,8 @@ export const ISSUE_PLAIN_FIELDS: readonly IIssuePlainField[] = [
   'createdAt',
   'updatedAt',
   'assignee',
+  'claimedBy',
+  'claimedAt',
   'author',
   'closedAt',
   'gitContext',
@@ -325,6 +329,10 @@ export interface IIssueCard {
   createdAt?: string;
   updatedAt?: string;
   assignee?: string;
+  /** Stored lease holder, independent of the durable assignee. */
+  claimedBy?: string;
+  /** Time of the last claim or renewal, including leases that may be stale. */
+  claimedAt?: string;
   author?: string;
   closedAt?: string;
   /**
