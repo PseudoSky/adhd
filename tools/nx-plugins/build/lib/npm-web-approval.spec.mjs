@@ -29,7 +29,8 @@ setInterval(() => { if (existsSync(process.env.APPROVED)) process.exit(0); }, 20
 setTimeout(() => process.exit(3), 8000);
 `;
 
-async function publishWith(outcome) {
+// `old`: a CLI from before the check flags, which refuses them as the real one does.
+async function publishWith(outcome, { old = false, extraEnv = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'npm-approval-'));
   try {
     writeFileSync(join(dir, 'npm'), FAKE_NPM);
@@ -38,7 +39,12 @@ async function publishWith(outcome) {
       join(dir, 'cli.js'),
       `
       const fs = require('node:fs');
-      fs.writeFileSync(process.env.SEEN, JSON.stringify(process.argv.slice(2)));
+      const argv = process.argv.slice(2);
+      if (${old} && argv.includes('--check')) {
+        console.error('HOST_FLAG_INVALID: --check: unknown flag for this operation');
+        process.exit(77);
+      }
+      fs.writeFileSync(process.env.SEEN, JSON.stringify(argv));
       if ('${outcome}' === 'signed') fs.writeFileSync(process.env.APPROVED, '');
       console.log(JSON.stringify({ outcome: '${outcome}', hint: 'fake hint', finalUrl: 'x' }));
     `,
@@ -48,6 +54,7 @@ async function publishWith(outcome) {
       PATH: dir + delimiter + process.env.PATH,
       APPROVED: join(dir, 'ok'),
       SEEN: join(dir, 'seen'),
+      ...extraEnv,
     };
     const res = await runNpmWithApproval(['publish'], {
       cli: approvalCli(dir, { ADHD_NPM_APPROVE_CLI: join(dir, 'cli.js') }),
@@ -82,6 +89,44 @@ test(
     // 3 is the fake giving up on its own: npm must have been stopped, not left polling.
     assert.notEqual(res.status, 3);
     assert.match(res.stderr, /approval failed: needs_action: fake hint/);
+  },
+);
+
+const flag = (args, name) => args[args.indexOf(name) + 1];
+
+test(
+  'the CLI is asked to tick the cooldown checkbox, by selector and by label',
+  { timeout: 20000 },
+  async () => {
+    const { args } = await publishWith('signed');
+    assert.equal(flag(args, '--check'), '#cooldownOptin_didOptForCooldown');
+    assert.equal(flag(args, '--check-label'), 'Do not challenge');
+  },
+);
+
+test(
+  'the checkbox selector and label can be overridden',
+  { timeout: 20000 },
+  async () => {
+    const { args } = await publishWith('signed', {
+      extraEnv: {
+        ADHD_NPM_APPROVE_CHECK: '#other',
+        ADHD_NPM_APPROVE_CHECK_LABEL: 'remember me',
+      },
+    });
+    assert.equal(flag(args, '--check'), '#other');
+    assert.equal(flag(args, '--check-label'), 'remember me');
+  },
+);
+
+test(
+  'a CLI that does not know the check flags is run again without them',
+  { timeout: 20000 },
+  async () => {
+    const { res, args } = await publishWith('signed', { old: true });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(!args.includes('--check') && !args.includes('--check-label'));
+    assert.ok(args.includes('--click'));
   },
 );
 

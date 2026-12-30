@@ -49,6 +49,13 @@ export type CeremonyOutcome =
   | 'needs_action'
   | 'closed';
 
+/** What happened to the checkbox a caller asked to have ticked. `failed`: it is there but could not be ticked. */
+export type CheckboxOutcome =
+  | 'checked'
+  | 'already_checked'
+  | 'not_found'
+  | 'failed';
+
 export interface CeremonyResult {
   outcome: CeremonyOutcome;
   /** Relying party ids that were signed for or registered. */
@@ -57,6 +64,8 @@ export interface CeremonyResult {
   finalUrl: string;
   /** Present for `needs_action`. */
   page?: PageHints;
+  /** Present when a checkbox was asked for. */
+  checkbox?: CheckboxOutcome;
   /** What to do next, when something is left to do. */
   hint?: string;
 }

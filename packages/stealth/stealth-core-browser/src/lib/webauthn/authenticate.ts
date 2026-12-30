@@ -32,6 +32,8 @@ export interface AuthenticateOptions {
   url: string;
   visibility?: 'offscreen' | 'foreground';
   click?: string;
+  check?: string;
+  checkLabel?: string;
   timeoutMs?: number;
   port?: number;
   userDataDir?: string;
@@ -156,6 +158,10 @@ export async function authenticate(
             timeoutMs,
             mode: foreground ? 'enroll' : 'answer',
             ...(options.click === undefined ? {} : { click: options.click }),
+            ...(options.check === undefined ? {} : { check: options.check }),
+            ...(options.checkLabel === undefined
+              ? {}
+              : { checkLabel: options.checkLabel }),
           });
         } finally {
           page.close();
