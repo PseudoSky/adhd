@@ -40,8 +40,8 @@
  *
  * THE POLL: `verifyVersionRetrievable` retries the reader until the predicate
  * passes or the budget elapses, returning `{retrievable, attempts, lastStatus}`.
- * Defaults: ~30 min total (observed promotion lag is ~20 min), ~15 s between
- * attempts. Both are env-overridable — `ADHD_PUBLISH_VERIFY_TIMEOUT_MS` and
+ * Defaults: ~30 min total (observed promotion lag is ~20 min), 2 s between
+ * attempts for the first 10 minutes and 15 s after that. Both are env-overridable — `ADHD_PUBLISH_VERIFY_TIMEOUT_MS` and
  * `ADHD_PUBLISH_VERIFY_INTERVAL_MS` — so tests can pin them to 0 and never
  * sleep. `sleep`, `now`, and `readVersion` are all injectable so the poll
  * logic is testable with no wall-clock and no network.
@@ -54,6 +54,10 @@
 /** Total poll budget before declaring "not retrievable". ~30 min: promotion lag observed at ~20 min. */
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 /** Delay between attempts. */
+// The registry makes a version available minutes after accepting it (npm scans it first), and dependents wait for that,
+// so poll quickly while that is still expected and slow down once it is overdue.
+const DEFAULT_FAST_INTERVAL_MS = 2 * 1000;
+const DEFAULT_FAST_WINDOW_MS = 10 * 60 * 1000;
 const DEFAULT_INTERVAL_MS = 15 * 1000;
 /** Per-attempt HTTP timeout, so a hung connection cannot eat the whole budget in one read. */
 const DEFAULT_PER_ATTEMPT_MS = 15 * 1000;
@@ -151,7 +155,16 @@ function __resetReadVersion() {
 async function verifyVersionRetrievable(options = {}) {
   const { name, version } = options;
   const budget = options.timeoutMs !== undefined ? options.timeoutMs : envInt('ADHD_PUBLISH_VERIFY_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
-  const interval = options.intervalMs !== undefined ? options.intervalMs : envInt('ADHD_PUBLISH_VERIFY_INTERVAL_MS', DEFAULT_INTERVAL_MS);
+  const fixed =
+    options.intervalMs !== undefined
+      ? options.intervalMs
+      : envInt('ADHD_PUBLISH_VERIFY_INTERVAL_MS', undefined);
+  const intervalAfter = (elapsed) =>
+    fixed !== undefined
+      ? fixed
+      : elapsed < DEFAULT_FAST_WINDOW_MS
+        ? DEFAULT_FAST_INTERVAL_MS
+        : DEFAULT_INTERVAL_MS;
   const read = options.readVersion || readVersionImpl;
   const clock = options.now || (() => Date.now());
   const doSleep = options.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -176,7 +189,7 @@ async function verifyVersionRetrievable(options = {}) {
     if (clock() - started >= budget) {
       return { retrievable: false, attempts, lastStatus };
     }
-    await doSleep(interval);
+    await doSleep(intervalAfter(clock() - started));
   }
 }
 
@@ -189,5 +202,7 @@ module.exports = {
   __resetReadVersion,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_INTERVAL_MS,
+  DEFAULT_FAST_INTERVAL_MS,
+  DEFAULT_FAST_WINDOW_MS,
   DEFAULT_PER_ATTEMPT_MS,
 };

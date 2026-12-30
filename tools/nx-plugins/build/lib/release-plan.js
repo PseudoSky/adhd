@@ -18,7 +18,7 @@ const { readState } = require('./published-state');
  * @param {{ workspaceRoot: string, writeManifest?: boolean, releaseSet?: object[], state?: object,
  *           pending?: Array<{name:string}>, nameOf?: (root:string, projectRoot:string)=>string }} opts
  * @returns {{ projects: Array<{name:string, projectRoot:string, version:string, nxName:string, reasons:string[]}>,
- *             projectNames: string[], waves: string[][] }} waves are nx project names
+ *             projectNames: string[], waves: string[][], deps: Record<string,string[]> }} waves and deps are nx project names
  */
 function planRelease(opts) {
   if (!opts || !opts.workspaceRoot) throw new Error('release-plan: planRelease requires { workspaceRoot }');
@@ -33,8 +33,16 @@ function planRelease(opts) {
     .sort((a, b) => a.nxName.localeCompare(b.nxName));
   const waves = computeWaves(releaseSet, pending.map((p) => p.name)).map((w) => w.map((n) => nxByNpm.get(n)));
   const projectNames = projects.map((p) => p.nxName);
+  const deps = Object.fromEntries(
+    releaseSet
+      .filter((p) => nxByNpm.has(p.name) && projectNames.includes(nxByNpm.get(p.name)))
+      .map((p) => [
+        nxByNpm.get(p.name),
+        [...new Set(p.deps.map((d) => nxByNpm.get(d.depName)).filter((n) => projectNames.includes(n) && n !== nxByNpm.get(p.name)))],
+      ]),
+  );
   if (opts.writeManifest !== false) writeReleaseManifest(workspaceRoot, projectNames, { baseRef: 'published-state' });
-  return { projects, projectNames, waves };
+  return { projects, projectNames, waves, deps };
 }
 
 module.exports = { planRelease };
