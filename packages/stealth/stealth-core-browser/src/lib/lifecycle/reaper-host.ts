@@ -136,6 +136,8 @@ export interface ReaperHost {
 interface ClientEntry {
   pid: number | null
   checkHistory: boolean
+  /** The idle timeout the client was configured with. */
+  idleTimeoutMs: number
   lastActivityAt: number | null
 }
 
@@ -151,15 +153,16 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
-/** `hello` params: `{ pid: positive integer | null, checkHistory?: boolean, keepAlive?: boolean }`; anything else is malformed. */
-function parseHello(params: unknown): { pid: number | null; checkHistory: boolean | undefined; keepAlive: boolean | undefined } | null {
+/** `hello` params: `{ pid: positive integer | null, checkHistory?: boolean, keepAlive?: boolean, idleTimeoutMs?: positive number }`; anything else is malformed. */
+function parseHello(params: unknown): { pid: number | null; checkHistory: boolean | undefined; keepAlive: boolean | undefined; idleTimeoutMs: number | undefined } | null {
   if (!isRecord(params)) return null
-  const { pid, checkHistory, keepAlive } = params
+  const { pid, checkHistory, keepAlive, idleTimeoutMs } = params
   const pidOk = pid === null || (typeof pid === 'number' && Number.isInteger(pid) && pid > 0)
   const chOk = checkHistory === undefined || typeof checkHistory === 'boolean'
   const kaOk = keepAlive === undefined || typeof keepAlive === 'boolean'
-  if (!pidOk || !chOk || !kaOk) return null
-  return { pid: pid as number | null, checkHistory: checkHistory as boolean | undefined, keepAlive: keepAlive as boolean | undefined }
+  const idleOk = idleTimeoutMs === undefined || (typeof idleTimeoutMs === 'number' && idleTimeoutMs > 0)
+  if (!pidOk || !chOk || !kaOk || !idleOk) return null
+  return { pid: pid as number | null, checkHistory: checkHistory as boolean | undefined, keepAlive: keepAlive as boolean | undefined, idleTimeoutMs: idleTimeoutMs as number | undefined }
 }
 
 export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
@@ -171,19 +174,22 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
   let lastPinAt: number | null = deps.now()
   /** The newest client that said either way: true stops the ticker from closing Chrome; an explicit request still may. */
   let keptAlive = false
+  /** How long the idle windows of departed clients still run: a CLI run exits long before its idle timeout does. */
+  let idleUntil = 0
   let chromeUp = false
   /** The evaluation in flight and the question it answers (grace window + excluded caller). */
   let reaping: { key: string; promise: Promise<ReapOutcome> } | null = null
 
   const views = (): ClientView[] =>
-    [...registry.entries()].map(([id, c]) => ({ id, pid: c.pid, checkHistory: c.checkHistory, lastActivityAt: c.lastActivityAt }))
+    [...registry.entries()].map(([id, c]) => ({ id, pid: c.pid, checkHistory: c.checkHistory, idleTimeoutMs: c.idleTimeoutMs, lastActivityAt: c.lastActivityAt }))
 
-  /** A client leaving while it still pinned Chrome starts the grace window now (N2). */
+  /** A client leaving keeps its idle window; one that still pinned Chrome also starts the grace window now (N2). */
   const drop = (connectionId: string, why: string): void => {
     const c = registry.get(connectionId)
     if (!c) return
     registry.delete(connectionId)
     const now = deps.now()
+    if (c.lastActivityAt !== null) idleUntil = Math.max(idleUntil, c.lastActivityAt + c.idleTimeoutMs)
     if (isClientActive({ id: connectionId, ...c }, now, deps.idleTimeoutMs)) lastPinAt = now
     log(`client ${connectionId} (pid ${c.pid ?? '?'}) left: ${why}`)
   }
@@ -258,11 +264,12 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
     chromeUp = false
   }
 
-  const evaluate = async (graceMs: number, callerId?: string): Promise<ReapOutcome> => {
+  /** `debounced` = nobody asked for Chrome to close, so the idle windows of departed clients still hold it. */
+  const evaluate = async (graceMs: number, debounced: boolean, callerId?: string): Promise<ReapOutcome> => {
     // One evaluation at a time. A caller asking the SAME question (same grace window, same excluded caller) shares
     // the in-flight answer; a different question (a `reapIfIdle` with graceMs 0 during a grace tick, or another
     // caller excluded) waits for it to finish and is then answered on its own terms.
-    const key = `${graceMs}|${callerId ?? ''}`
+    const key = `${graceMs}|${debounced}|${callerId ?? ''}`
     while (reaping) {
       if (reaping.key === key) return reaping.promise
       await reaping.promise.catch(() => undefined)
@@ -278,6 +285,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         callerId,
         idleTimeoutMs: deps.idleTimeoutMs,
         graceMs,
+        idleUntil: debounced ? idleUntil : null,
         chromeUp: up,
         httpPageCount: await httpPages(),
         // The history database is only read when the tier is enabled.
@@ -332,6 +340,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         registry.set(ctx.connectionId, {
           pid: hello.pid,
           checkHistory: hello.checkHistory ?? checkHistoryDefault,
+          idleTimeoutMs: hello.idleTimeoutMs ?? deps.idleTimeoutMs,
           // Registration is not activity: keep an existing stamp, never create one.
           lastActivityAt: prev?.lastActivityAt ?? null,
         })
@@ -343,7 +352,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         const now = deps.now()
         // An activity on an unknown connection (e.g. after a host restart) re-registers it.
         if (c) c.lastActivityAt = now
-        else registry.set(ctx.connectionId, { pid: null, checkHistory: checkHistoryDefault, lastActivityAt: now })
+        else registry.set(ctx.connectionId, { pid: null, checkHistory: checkHistoryDefault, idleTimeoutMs: deps.idleTimeoutMs, lastActivityAt: now })
         deps.onActivity?.()
         return ok(id, { ok: true })
       }
@@ -351,7 +360,8 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         drop(ctx.connectionId, 'release')
         return ok(id, { released: true })
       case 'reapIfIdle': {
-        const out = await evaluate(0, ctx.connectionId)
+        const debounced = isRecord(req.params) && req.params['debounce'] === true
+        const out = await evaluate(0, debounced, ctx.connectionId)
         return ok(id, out)
       }
       case 'status':
@@ -370,7 +380,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
       drop(connectionId, `disconnect (${reason})`)
     },
     tick: async () => {
-      if (!keptAlive) return evaluate(deps.shutdownGraceMs)
+      if (!keptAlive) return evaluate(deps.shutdownGraceMs, true)
       // Still probed: a Chrome the user quit must let the reaper retire.
       return { action: (await probe()) ? 'keep' : 'none', reaped: false }
     },

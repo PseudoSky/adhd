@@ -109,7 +109,7 @@ export function isManagedAt(host: string, port: number): boolean {
 export async function shutdownIdleAt(host: string, port: number): Promise<void> {
   const live = managersAt(host, port)
   if (live.length > 0) {
-    await Promise.all(live.map((m) => m.shutdownIfIdle()))
+    await Promise.all(live.map((m) => m.shutdownIfIdle({ explicit: true })))
     return
   }
   if (host !== '127.0.0.1' && host !== 'localhost') return

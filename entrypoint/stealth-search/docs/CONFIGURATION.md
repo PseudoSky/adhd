@@ -48,10 +48,12 @@ Runtime state files are written owner-only (0600).
 
 | Setting | Default | Flag |
 | --- | --- | --- |
-| Idle shutdown of the Chrome this host launched | off | `--idle-shutdown <ms>` |
-| Never close Chrome on idle | on | `--keep-alive` (also overrides `--idle-shutdown`) |
+| Idle shutdown of the Chrome this host launched | `120000` ms | `--idle-shutdown <ms>` |
+| Never close Chrome on idle | off | `--keep-alive` |
 | Soft-shut Chrome down before the first operation | off | `--restart-browser` |
 | Let a recent Chrome history visit keep Chrome alive | off | `--check-history` |
+
+The idle time is counted from the last use of Chrome by any process, so a CLI run that has exited still holds Chrome open for its `--idle-shutdown` time, and runs inside that time share one Chrome. After the last process leaves, Chrome stays open at least 30 seconds, even with a shorter idle time.
 
 ## MCP transport
 

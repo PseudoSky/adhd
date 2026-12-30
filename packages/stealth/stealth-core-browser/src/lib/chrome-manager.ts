@@ -369,9 +369,9 @@ export class ChromeManager {
    * force-kills a Chrome another session or a human's captcha window is using.
    * Safe for process-exit paths.
    */
-  async shutdownIfIdle(): Promise<void> {
+  async shutdownIfIdle(opts: { explicit?: boolean } = {}): Promise<void> {
     this.idle?.cancel()
-    await this.softReap()
+    await this.softReap(opts.explicit !== true)
   }
 
   /**
@@ -381,7 +381,7 @@ export class ChromeManager {
   async closeIfIdle(): Promise<void> {
     this.wire()
     await this.ensureLink()
-    await this.softReap()
+    await this.softReap(false)
   }
 
   /** Leave the reaper registry (the process may live on; its next `ready()` re-registers). Never throws. */
@@ -457,7 +457,7 @@ export class ChromeManager {
     this.idle = new IdleShutdown({
       timeoutMs: this.idleTimeoutMs,
       logger: (m) => this.log(m),
-      onShutdown: () => this.softReap(),
+      onShutdown: () => this.softReap(true),
     })
   }
 
@@ -470,7 +470,7 @@ export class ChromeManager {
    * The soft path (idle fire, `shutdownIfIdle`): the host decides. Keep / wait /
    * no answer re-arm and write nothing; degraded never closes Chrome.
    */
-  private async softReap(): Promise<void> {
+  private async softReap(debounce: boolean): Promise<void> {
     let link = this.link
     if (!link?.isUp()) {
       // One retry of a previously failed ensure, then fail-safe defer (D1).
@@ -487,7 +487,7 @@ export class ChromeManager {
     }
     let out: ReapOutcome | null | 'timeout' = null
     try {
-      out = await withTimeout(link.reapIfIdle(), REAP_IF_IDLE_TIMEOUT_MS)
+      out = await withTimeout(link.reapIfIdle(debounce ? { debounce } : undefined), REAP_IF_IDLE_TIMEOUT_MS)
     } catch (e) {
       this.log(`reapIfIdle failed: ${errorMessage(e)}`)
       out = null

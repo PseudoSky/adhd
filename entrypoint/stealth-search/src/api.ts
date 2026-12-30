@@ -387,7 +387,7 @@ export interface AuthInput {
   storeDir?: string;
   /** File holding the store's encryption key (default: store.key in the store directory); created when missing. */
   keyFile?: string;
-  /** `keep` (default) leaves Chrome running for the next call; `close` closes a Chrome this call started once no other web page is open in it. */
+  /** `keep` (default) leaves closing to the idle timeout; `close` also asks, as `shutdownChrome` does, for a Chrome this call started to close. */
   browserDisposal?: 'close' | 'keep';
 }
 

@@ -83,9 +83,9 @@ describe('8468f7b1 [chrome-lifecycle.15] ensure dispositions', () => {
       const conn = must(backend.dials[0])
       expect(conn.opts.socketPath).toMatch(new RegExp(`^${STATE_DIR}/`))
       expect(conn.opts.backoff).toEqual({ giveUpAfterMs: LINK_GIVE_UP_MS })
-      expect(conn.sent[0]).toMatchObject({ method: 'hello', params: { pid: 4321, checkHistory: false } })
+      expect(conn.sent[0]).toMatchObject({ method: 'hello', params: { pid: 4321, checkHistory: false, idleTimeoutMs: 120_000 } })
       // The host registered this client under its connection, history flag included; hello is not activity.
-      expect(must(backend.host).clients()).toEqual([{ id: conn.connectionId, pid: 4321, checkHistory: false, lastActivityAt: null }])
+      expect(must(backend.host).clients()).toEqual([{ id: conn.connectionId, pid: 4321, checkHistory: false, idleTimeoutMs: 120_000, lastActivityAt: null }])
     })
   }
 

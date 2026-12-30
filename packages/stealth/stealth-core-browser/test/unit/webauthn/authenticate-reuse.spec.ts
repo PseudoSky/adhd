@@ -1,8 +1,7 @@
 /**
- * guards: auth quits the Chrome after every call, so each run starts a new app instance
+ * guards: auth quits the Chrome itself, bypassing the idle debounce, so the next run starts a new app instance
  * tier: S
- * teeth: red: npx vitest run test/unit/webauthn/authenticate-reuse.spec.ts -> 2 failed, with auth closing by default
- *        and launching outside the managed instance
+ * teeth: red: npx vitest run test/unit/webauthn/authenticate-reuse.spec.ts -> 3 failed, with auth closing Chrome itself
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +10,16 @@ const chrome = vi.hoisted(() => ({
   launches: 0,
   closes: 0,
   port: 9223,
+  calls: [] as string[],
+  fail: false,
+}));
+
+vi.mock('../../../src/lib/managers.js', () => ({
+  noteManagerActivity: (_host: string, port: number) =>
+    chrome.calls.push(`activity ${port}`),
+  shutdownIdleAt: async (_host: string, port: number) => {
+    chrome.calls.push(`soft shutdown ${port}`);
+  },
 }));
 
 vi.mock('../../../src/lib/ready-chrome.js', () => ({
@@ -24,7 +33,6 @@ vi.mock('../../../src/lib/ready-chrome.js', () => ({
   },
 }));
 vi.mock('../../../src/lib/cdp/targets.js', () => ({
-  isChromeReachable: async () => chrome.up,
   createPageTarget: async () => ({ targetId: 't', pageWsUrl: 'ws://page' }),
   closePageTarget: async () => undefined,
   getChromeInfo: async () => ({ browserWsUrl: 'ws://browser' }),
@@ -45,7 +53,11 @@ vi.mock('../../../src/lib/cdp/session.js', () => ({
 }));
 vi.mock('../../../src/lib/webauthn/ceremony.js', () => ({
   assertCeremonyUrl: () => undefined,
-  runCeremony: async () => ({ outcome: 'signed' }),
+  runCeremony: async () => {
+    chrome.calls.push('ceremony');
+    if (chrome.fail) throw new Error('ceremony failed');
+    return { outcome: 'signed' };
+  },
 }));
 vi.mock('../../../src/lib/webauthn/store.js', () => ({
   openPasskeyStore: () => ({ dir: '/unused', prepare: async () => undefined }),
@@ -60,30 +72,45 @@ beforeEach(() => {
   chrome.up = false;
   chrome.launches = 0;
   chrome.closes = 0;
+  chrome.calls = [];
+  chrome.fail = false;
 });
 
 describe('authenticate reuses one Chrome', () => {
-  it('leaves the Chrome running so the next call attaches to it', async () => {
-    await authenticate({ url: 'https://example.test/a' });
-    await authenticate({ url: 'https://example.test/b' });
+  const url = 'https://example.test/a';
+
+  it('leaves closing to the idle window, which starts when the ceremony ends', async () => {
+    await authenticate({ url });
+    await authenticate({ url });
     expect(chrome.launches).toBe(1);
     expect(chrome.closes).toBe(0);
+    expect(chrome.calls).toEqual([
+      'ceremony',
+      'activity 9223',
+      'ceremony',
+      'activity 9223',
+    ]);
   });
 
-  it('closes a Chrome it started only when asked to', async () => {
-    await authenticate({
-      url: 'https://example.test/a',
-      browserDisposal: 'close',
-    });
-    expect(chrome.closes).toBe(1);
+  it('starts the idle window after a failed ceremony too', async () => {
+    chrome.fail = true;
+    await expect(authenticate({ url })).rejects.toThrow('ceremony failed');
+    expect(chrome.calls).toEqual(['ceremony', 'activity 9223']);
   });
 
-  it('never closes a Chrome that was already running', async () => {
-    chrome.up = true;
-    await authenticate({
-      url: 'https://example.test/a',
-      browserDisposal: 'close',
-    });
+  it("routes 'close' through the soft shutdown, never a direct Browser.close", async () => {
+    await authenticate({ url, browserDisposal: 'close' });
+    expect(chrome.calls).toEqual([
+      'ceremony',
+      'activity 9223',
+      'soft shutdown 9223',
+    ]);
     expect(chrome.closes).toBe(0);
+  });
+
+  it('never asks to close a Chrome that was already running', async () => {
+    chrome.up = true;
+    await authenticate({ url, browserDisposal: 'close' });
+    expect(chrome.calls).toEqual(['ceremony', 'activity 9223']);
   });
 });

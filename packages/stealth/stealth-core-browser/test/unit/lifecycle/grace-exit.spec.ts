@@ -5,8 +5,8 @@
  * Several agents start at once on one machine: they share ONE Chrome and ONE
  * reaper host. When the last client leaves (an orderly `release` on exit, or a
  * disconnect when it was killed) the host does not close Chrome at once: its
- * periodic tick waits `shutdownGraceMs` (fake clock) so a quickly-restarting
- * client re-adopts the same Chrome, then closes it.
+ * periodic tick waits out their idle window (never less than `shutdownGraceMs`,
+ * fake clock) so a later client re-adopts the same Chrome, then closes it.
  * Simulated machine (manager-world); no socket, no process, no real port.
  * guards: three concurrent ready() calls: one Chrome, one reaper host, three registered clients
  * tier: S
@@ -23,7 +23,7 @@ import { GRACE, resetSp, resetWorld, world } from '../../helpers/lifecycle/manag
 import { client, makeHub } from '../../helpers/lifecycle/manager-clients.js'
 import { must } from '../../helpers/must.js'
 
-/** Long client idle window so only the host tick (with shutdownGraceMs) decides here. */
+/** Longer than the grace window: the clients' idle window is what holds Chrome after they leave. */
 const CLIENT_IDLE = 600_000
 const shutdownGraceMs = GRACE
 
@@ -55,12 +55,12 @@ describe('8468f7b1 [chrome-lifecycle.19] N managers share one Chrome', () => {
   })
 })
 
-describe('8468f7b1 [chrome-lifecycle.19] the host closes Chrome within shutdownGraceMs after the last client leaves', () => {
-  it('after the last release, the tick waits shutdownGraceMs then reaps', async () => {
+describe('8468f7b1 [chrome-lifecycle.19] the host closes Chrome once the idle window of the clients that left has passed', () => {
+  it('after the last release, the tick waits out the idle window then reaps', async () => {
     const { hub, cs } = await threeClients()
     for (const c of cs) await c.manager.release()
     expect(must(hub.host).clients()).toEqual([])
-    await vi.advanceTimersByTimeAsync(shutdownGraceMs - 1)
+    await vi.advanceTimersByTimeAsync(CLIENT_IDLE - 1)
     expect(await must(hub.host).tick()).toMatchObject({ action: 'wait', pinnedBy: 'grace', reaped: false })
     expect(world.chromeUp).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
@@ -68,11 +68,11 @@ describe('8468f7b1 [chrome-lifecycle.19] the host closes Chrome within shutdownG
     expect(world.chromeUp).toBe(false)
   })
 
-  it('after the last client disconnects (killed, no release), the tick reaps within shutdownGraceMs', async () => {
+  it('after the last client disconnects (killed, no release), the tick reaps once the idle window has passed', async () => {
     const { hub, cs } = await threeClients()
     for (const c of cs) c.link.kill9()
     expect(must(hub.host).clients()).toEqual([])
-    await vi.advanceTimersByTimeAsync(shutdownGraceMs)
+    await vi.advanceTimersByTimeAsync(CLIENT_IDLE)
     expect(await must(hub.host).tick()).toMatchObject({ reaped: true })
     expect(world.chromeUp).toBe(false)
   })

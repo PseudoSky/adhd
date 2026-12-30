@@ -78,7 +78,10 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 | `--port`, `--user-data-dir` | the defaults every operation uses  | Which Chrome and profile.                                                                           |
 | `--store-dir`               | `~/.adhd/stealth-browser/webauthn` | Where the encrypted passkeys live.                                                                  |
 | `--key-file`                | `store.key` in the store directory | The encryption key, created when missing.                                                           |
-| `--browser-disposal`        | `keep`                             | `keep` leaves Chrome running for the next call; `close` closes one this call started when no other web page is open. |
+| `--browser-disposal`        | `keep`                             | `keep` leaves closing to the idle timeout; `close` also asks for a Chrome this call started to close. |
+
+`close` follows the rules of `shutdownChrome`: Chrome stays open while another session, a web page or (with
+`--check-history`) a visit in the last two minutes is using it, and then closes on the idle timeout.
 
 `--store-dir` and `--key-file` apply to `importPasskeys` too.
 

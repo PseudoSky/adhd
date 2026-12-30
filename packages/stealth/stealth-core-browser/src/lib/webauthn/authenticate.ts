@@ -2,23 +2,19 @@
  * @adhd/stealth-core-browser: src/lib/webauthn/authenticate.ts
  *
  * The whole flow on a real Chrome: the same managed instance, port and profile as every other verb, so the sites signed in
- * there stay signed in; one ceremony at a time across processes; one foreground tab. The Chrome is left running for
- * the next call. With `browserDisposal: 'close'`, one this call started is closed cleanly (so cookies are written) unless
- * another web page is open in it. A Chrome that was already running is never closed.
+ * there stay signed in; one ceremony at a time across processes; one foreground tab. It never closes Chrome itself: the
+ * idle timeout runs from the end of the call. `browserDisposal: 'close'` also asks for the Chrome this call started to be
+ * closed now, on the terms of any soft shutdown (no other session, web page or recent visit using it).
  */
 import { join } from 'node:path';
-import {
-  systemProcessProbe,
-} from '../cdp/browser.js';
 import { CdpSession } from '../cdp/session.js';
 import {
   closePageTarget,
   createPageTarget,
   getChromeInfo,
-  isChromeReachable,
   listPageTargetsOnly,
 } from '../cdp/targets.js';
-import { countActiveWebPages } from '../lifecycle/page-tier.js';
+import { noteManagerActivity, shutdownIdleAt } from '../managers.js';
 import { readyManagedChrome } from '../ready-chrome.js';
 import { assertCeremonyUrl, runCeremony } from './ceremony.js';
 import { withFileLock } from './lock.js';
@@ -51,54 +47,6 @@ async function onBrowser(
   } finally {
     browser.close();
   }
-}
-
-/** Closed only on request, and only a Chrome this call started that nothing else has a web page open in. */
-export function shouldCloseBrowser(state: {
-  launched: boolean;
-  disposal: 'close' | 'keep' | undefined;
-  otherPages: number | 'unreachable';
-}): boolean {
-  return (
-    state.launched &&
-    state.disposal === 'close' &&
-    (state.otherPages === 0 || state.otherPages === 'unreachable')
-  );
-}
-
-/** Our own tab can still be listed just after it is closed; it must not keep the browser open. */
-export function withoutOwnTarget<T extends { id: string }>(
-  targets: T[],
-  own: string | undefined,
-): T[] {
-  return targets.filter((t) => t.id !== own);
-}
-
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
-};
-
-/**
- * Close the browser and wait until it is gone. A Chrome that is still exiting answers its port and holds the profile, so
- * the next call would attach to it or hand its launch over to it.
- */
-async function closeBrowser(cdpHost: string, port: number): Promise<void> {
-  const pids = systemProcessProbe.listeners(port);
-  // Browser.close flushes cookies; the socket may drop before the reply arrives.
-  await onBrowser(cdpHost, (browser) => browser.send('Browser.close')).catch(
-    () => undefined,
-  );
-  const deadline = Date.now() + 10_000;
-  while (
-    Date.now() < deadline &&
-    (pids.some(alive) || (await isChromeReachable(cdpHost)))
-  )
-    await new Promise((r) => setTimeout(r, 100));
 }
 
 export async function authenticate(
@@ -161,18 +109,10 @@ export async function authenticate(
           await closePageTarget(cdpHost, targetId).catch(() => undefined);
         }
       } finally {
-        // Any web page counted here belongs to someone else.
-        const otherPages = await countActiveWebPages(async () =>
-          withoutOwnTarget(await listPageTargetsOnly(cdpHost), ownTarget),
-        );
-        if (
-          shouldCloseBrowser({
-            launched,
-            disposal: options.browserDisposal,
-            otherPages,
-          })
-        )
-          await closeBrowser(cdpHost, used);
+        // The idle window starts when the ceremony ends, however it ended. Closing is the manager's and the reaper's.
+        noteManagerActivity('127.0.0.1', used);
+        if (launched && options.browserDisposal === 'close')
+          await shutdownIdleAt('127.0.0.1', used);
       }
     },
   );

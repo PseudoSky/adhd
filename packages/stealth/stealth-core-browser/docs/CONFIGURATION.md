@@ -67,6 +67,7 @@ If the directory cannot be created or is not safely owned, the manager runs in d
 - `stateDir` replaces the state directory above.
 - `reaperScope: 'launched-only'` (default) lets the reaper close only a Chrome whose ownership record proves this tool launched it; a Chrome it did not launch is never signalled. `'port-occupant'` is an explicit opt-in that lets the reaper close whichever Chrome answers on the port.
 - `keepAlive` also reaches the reaper: the newest client that states it decides whether the reaper's own ticker may close Chrome after that client has exited. An explicit `shutdownChrome` still closes it when idle.
+- `idleTimeoutMs` also reaches the reaper: it is counted from a client's last use of Chrome, also after that client has exited, and `shutdownGraceMs` is the least time Chrome stays open after the last client leaves. The idle timer and the process exit hooks wait for it; `shutdownChrome` and `webauthn.authenticate` with `browserDisposal: 'close'` ask without waiting.
 - `configureManagers({ userDataDir, cdpPort })` sets the profile and the port used when a call names none. With no `cdpPort`, the profile's running Chrome decides the port.
 - `orphanWindowMs` is how long a reaper nobody uses stays alive after Chrome is gone.
 
