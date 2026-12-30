@@ -22,7 +22,7 @@
  */
 
 import { ChromeManager, type ChromeManagerOptions } from './chrome-manager.js'
-import { configuredProfileDir, setConfiguredProfileDir } from './configured-profile.js'
+import { configuredProfileDir, setConfiguredPort, setConfiguredProfileDir } from './configured-profile.js'
 import type { ExitHookTarget } from './lifecycle/exit-hooks.js'
 
 /** Host-supplied settings applied to every manager created AFTER the call. */
@@ -39,6 +39,8 @@ export interface ManagerSettings {
   logger?: (msg: string) => void
   /** The profile every manager uses when a call names none. Default: the library's own profile directory. */
   userDataDir?: string
+  /** The port used when a call names none. Default: wherever the profile's Chrome runs, or a free port. */
+  cdpPort?: number
 }
 
 let settings: ManagerSettings = {}
@@ -51,6 +53,7 @@ const managers = new Map<string, ChromeManager>()
 export function configureManagers(next: ManagerSettings = {}): void {
   settings = { ...next }
   setConfiguredProfileDir(next.userDataDir)
+  setConfiguredPort(next.cdpPort)
 }
 
 function managerOptions(): Partial<ChromeManagerOptions> {

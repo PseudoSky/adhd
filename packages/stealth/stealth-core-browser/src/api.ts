@@ -24,7 +24,7 @@ import { resolveEndpoint as resolveChromeEndpoint } from './lib/endpoint.js'
 import { lifecycleError } from './lib/lifecycle/errors.js'
 import { findProfileChrome, PORT_SCAN_LIMIT } from './lib/cdp/browser.js'
 import { getChromeInfo, isChromeReachable, listPageTargetsOnly } from './lib/cdp/targets.js'
-import { configuredProfileDir } from './lib/configured-profile.js'
+import { configuredPort, configuredProfileDir } from './lib/configured-profile.js'
 import { isManagedAt, managerFor, noteManagerActivity, shutdownIdleAt } from './lib/managers.js'
 import { readyManagedChrome } from './lib/ready-chrome.js'
 import { checkChromeActivity as readChromeActivity } from './lib/queries/activity.js'
@@ -143,7 +143,8 @@ function resolveEndpoint(input: ChromeEndpointInput = {}): { host: string; port:
  * answering, the default port is used, so a verb on a stopped Chrome reports against the port it always has.
  */
 async function resolveVerbEndpoint(input?: ChromeEndpointInput): Promise<{ host: string; port: number; cdpHost: string }> {
-  if (input?.port !== undefined) return resolveEndpoint(input)
+  const port = input?.port ?? configuredPort()
+  if (port !== undefined) return resolveEndpoint({ ...input, port })
   const fallback = resolveEndpoint(input ?? {})
   if (fallback.host === '127.0.0.1' || fallback.host === 'localhost') {
     const profileDir = configuredProfileDir()

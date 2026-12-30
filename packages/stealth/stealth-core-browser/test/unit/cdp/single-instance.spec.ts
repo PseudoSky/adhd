@@ -228,4 +228,12 @@ describe('the managed Chrome with no port given', () => {
     });
     expect(spawned).toHaveLength(1);
   });
+
+  it('uses the port the host configured when the call gives none', async () => {
+    configureManagers({ userDataDir: profileDir, cdpPort: 9333 });
+    await expect(readyManagedChrome({ probe })).resolves.toMatchObject({
+      port: 9333,
+      launched: true,
+    });
+  });
 });

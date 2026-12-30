@@ -321,6 +321,17 @@ export function renderCliHelpFlags(): string[] {
  * is passed (the defaults of the table are the defaults of the config), so a flag can never be
  * lost between the parser and the guard.
  */
+/**
+ * The part of the settings every Chrome manager takes. A port or profile left at its default is not passed, so the
+ * profile's running Chrome decides the port.
+ */
+export function managerSettings(s: HostSettings): { cdpPort?: number; userDataDir?: string } {
+  return {
+    ...(s.cdpPort === DEFAULT_CDP_PORT ? {} : { cdpPort: s.cdpPort }),
+    ...(s.userDataDir === undefined ? {} : { userDataDir: s.userDataDir }),
+  }
+}
+
 export function toSearchHostConfig(s: HostSettings): Partial<SearchHostConfig> {
   return {
     dataDir: s.dataDir,

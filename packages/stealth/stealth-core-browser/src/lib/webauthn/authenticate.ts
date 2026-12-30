@@ -2,13 +2,12 @@
  * @adhd/stealth-core-browser: src/lib/webauthn/authenticate.ts
  *
  * The whole flow on a real Chrome: the same managed instance, port and profile as every other verb, so the sites signed in
- * there stay signed in; one ceremony at a time per port across processes; one foreground tab. The Chrome is left running for
+ * there stay signed in; one ceremony at a time across processes; one foreground tab. The Chrome is left running for
  * the next call. With `browserDisposal: 'close'`, one this call started is closed cleanly (so cookies are written) unless
  * another web page is open in it. A Chrome that was already running is never closed.
  */
 import { join } from 'node:path';
 import {
-  DEFAULT_CDP_PORT,
   systemProcessProbe,
 } from '../cdp/browser.js';
 import { CdpSession } from '../cdp/session.js';
@@ -117,7 +116,7 @@ export async function authenticate(
   await store.prepare();
 
   return withFileLock(
-    join(store.dir, `auth-${options.port ?? DEFAULT_CDP_PORT}.lock`),
+    join(store.dir, 'auth.lock'),
     timeoutMs + 30_000,
     async () => {
       // Unset port and profile mean the configured ones, as for search and launchChrome.
