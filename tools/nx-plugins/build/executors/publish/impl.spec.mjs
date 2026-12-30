@@ -1130,3 +1130,69 @@ test('publish-verify.versionUrl: scoped names encode the slash and a cache-buste
     'https://registry.npmjs.org/left-pad/1.0.0',
   );
 });
+
+// A publish record has to say where its time went: waiting on npm, on the approval, or on the registry.
+const webApproval = require('../../lib/npm-web-approval.js');
+const { MetricsRecorder } = require('../../../lib/metrics.js');
+
+async function publishRecord(t, approval) {
+  const rootDir = mkdtempSync(join(tmpdir(), 'publish-impl-'));
+  try {
+    const { context } = makeProject({
+      rootDir,
+      name: 'pkg-b',
+      projectRoot: 'packages/pkg-b',
+      distPkg: { name: '@adhd/pkg-b', version: '1.0.0' },
+    });
+    t.mock.method(child_process, 'spawnSync', makeSpawnSyncMock(newState()));
+    t.mock.method(webApproval, 'approvalCli', () => (approval ? '/cli' : null));
+    t.mock.method(webApproval, 'runNpmWithApproval', async () => ({
+      status: 0,
+      stderr: '',
+      approval,
+    }));
+    const publishImpl = loadFreshImpl();
+    assert.equal((await publishImpl({}, context)).success, true);
+    const { records } = JSON.parse(
+      readFileSync(join(rootDir, 'metrics.json'), 'utf8'),
+    );
+    return records[records.length - 1];
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+}
+
+const commands = (record) => Object.keys(record.subprocess.byCommand);
+const npmPublish = (record) =>
+  commands(record).filter((c) => c.startsWith('npm publish '));
+
+test('metrics: an approved publish records npm, the auth CLI, its lock wait and ceremony, and the verify', async (t) => {
+  const record = await publishRecord(t, { ms: 5000, lockWaitMs: 3000 });
+  assert.equal(npmPublish(record).length, 1);
+  assert.equal(record.subprocess.byCommand['stealth-search auth'].ms, 5000);
+  assert.ok(commands(record).includes('registry verify'));
+  assert.equal(record.phases['approval: lock wait'], 3000);
+  assert.equal(record.phases['approval: ceremony'], 2000);
+  assert.doesNotMatch(JSON.stringify(record), /https?:/);
+});
+
+test('metrics: a CLI that reports no lock wait gets no invented split', async (t) => {
+  const record = await publishRecord(t, { ms: 5000 });
+  assert.equal(record.subprocess.byCommand['stealth-search auth'].ms, 5000);
+  assert.equal(record.phases['approval: ceremony'], undefined);
+});
+
+test('metrics: a publish without approval still records npm and the verify', async (t) => {
+  const record = await publishRecord(t, undefined);
+  assert.equal(npmPublish(record).length, 1);
+  assert.ok(commands(record).includes('registry verify'));
+  assert.ok(!commands(record).includes('stealth-search auth'));
+});
+
+test('metrics: addPhase adds a measured duration without moving the checkpoint', () => {
+  const rec = new MetricsRecorder('t');
+  rec.addPhase('a', 10);
+  rec.addPhase('a', 5);
+  assert.equal(rec.phases.a, 15);
+  assert.ok(rec.phase('b') >= 0);
+});

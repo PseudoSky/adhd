@@ -105,7 +105,7 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 ## Concurrency
 
 One `auth` runs at a time per CDP port; another waits for it. The wait is its own `--timeout-ms` plus 30 seconds, after
-which it fails with `WEBAUTHN_BUSY`. To answer many requests, run them one after another.
+which it fails with `WEBAUTHN_BUSY`. The result's `lockWaitMs` says how long the call waited for its turn. To answer many requests, run them one after another.
 
 ## Errors
 

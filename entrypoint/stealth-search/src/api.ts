@@ -421,6 +421,8 @@ export interface AuthPage {
 /** Result of auth. `signed` means the browser answered the page; it does not prove the site accepted the answer. */
 export interface AuthOutput {
   outcome: 'signed' | 'registered' | 'needs_action' | 'closed';
+  /** How long the call waited for another authentication on the same port to finish, in ms. */
+  lockWaitMs?: number;
   /** Present when a checkbox was asked for; `failed` means it is there but could not be ticked. */
   checkbox?: 'checked' | 'already_checked' | 'not_found' | 'failed';
   rpIds: string[];

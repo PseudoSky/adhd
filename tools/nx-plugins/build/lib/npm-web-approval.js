@@ -126,20 +126,26 @@ function answer(cli, url, env, { check = true } = {}) {
         console.error(
           `publish: approval cooldown checkbox: ${result.checkbox}`,
         );
-      if (result.outcome === 'signed') return resolve({ ok: true });
+      const { lockWaitMs } = result;
+      if (result.outcome === 'signed') return resolve({ ok: true, lockWaitMs });
       // The page's buttons and their selectors are what ADHD_NPM_APPROVE_CLICK needs if npm's page differs.
       const controls = ((result.page && result.page.controls) || [])
         .map((c) => `\n  ${c.text}: ${c.selector}`)
         .join('');
       resolve({
         ok: false,
+        lockWaitMs,
         detail: `${result.outcome}: ${result.hint || ''} (page: ${(result.page && result.page.title) || result.finalUrl})${controls}`,
       });
     });
   });
 }
 
-/** @returns {Promise<{status: number, stderr: string}>} the shape of the spawnSync result the executor reads */
+/**
+ * @returns {Promise<{status: number, stderr: string, approval?: {ms: number, lockWaitMs?: number}}>} the shape of the
+ *   spawnSync result the executor reads, plus how long an approval took and, if the CLI says, how much of it was spent
+ *   waiting its turn. Durations only: never the link.
+ */
 function runNpmWithApproval(args, { cli, env = process.env }) {
   const npmEnv = {
     ...env,
@@ -156,6 +162,7 @@ function runNpmWithApproval(args, { cli, env = process.env }) {
     let stdout = '';
     let stderr = '';
     let approval = null;
+    let timing;
     npm.stdout.on('data', (d) => {
       process.stdout.write(d);
       stdout += d;
@@ -165,7 +172,14 @@ function runNpmWithApproval(args, { cli, env = process.env }) {
         'publish: npm asked for approval; answering it with the stored passkey',
       );
       // auth runs with the caller's environment, not npm's.
+      const asked = Date.now();
       approval = answer(cli, link[1], env).then((r) => {
+        timing = {
+          ms: Date.now() - asked,
+          ...(Number.isFinite(r.lockWaitMs)
+            ? { lockWaitMs: r.lockWaitMs }
+            : {}),
+        };
         // npm polls its link for as long as it is allowed to; an unanswered one would hang the release.
         if (!r.ok) npm.kill();
         return r;
@@ -177,7 +191,11 @@ function runNpmWithApproval(args, { cli, env = process.env }) {
       const r = approval ? await approval : null;
       if (r && !r.ok)
         stderr += `\npublish: the passkey approval failed: ${r.detail}\n`;
-      resolve({ status: code === null ? 1 : code, stderr });
+      resolve({
+        status: code === null ? 1 : code,
+        stderr,
+        ...(timing ? { approval: timing } : {}),
+      });
     });
   });
 }

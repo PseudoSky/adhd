@@ -120,7 +120,7 @@ export async function authenticate(
   return withFileLock(
     join(store.dir, `auth-${options.port ?? DEFAULT_CDP_PORT}.lock`),
     timeoutMs + 30_000,
-    async () => {
+    async (lockWaitMs) => {
       // Unset port and profile mean the library defaults, the ones search and launchChrome use.
       const { port: used, pid } = await ensureChromeRunning({
         ...(options.port === undefined ? {} : { port: options.port }),
@@ -152,7 +152,7 @@ export async function authenticate(
               });
             });
           }
-          return await runCeremony(page, {
+          const result = await runCeremony(page, {
             url: options.url,
             store,
             timeoutMs,
@@ -163,6 +163,7 @@ export async function authenticate(
               ? {}
               : { checkLabel: options.checkLabel }),
           });
+          return { ...result, lockWaitMs };
         } finally {
           page.close();
           await closePageTarget(cdpHost, targetId).catch(() => undefined);

@@ -46,7 +46,7 @@ async function publishWith(outcome, { old = false, extraEnv = {} } = {}) {
       }
       fs.writeFileSync(process.env.SEEN, JSON.stringify(argv));
       if ('${outcome}' === 'signed') fs.writeFileSync(process.env.APPROVED, '');
-      console.log(JSON.stringify({ outcome: '${outcome}', hint: 'fake hint', finalUrl: 'x' }));
+      console.log(JSON.stringify({ outcome: '${outcome}', hint: 'fake hint', finalUrl: 'x', lockWaitMs: 7 }));
     `,
     );
     const env = {
@@ -127,6 +127,17 @@ test(
     assert.equal(res.status, 0, res.stderr);
     assert.ok(!args.includes('--check') && !args.includes('--check-label'));
     assert.ok(args.includes('--click'));
+  },
+);
+
+test(
+  'says how long the approval took and how much of it was waiting its turn',
+  { timeout: 20000 },
+  async () => {
+    const { res } = await publishWith('signed');
+    assert.equal(res.approval.lockWaitMs, 7);
+    assert.ok(res.approval.ms > 0);
+    assert.doesNotMatch(JSON.stringify(res.approval), /https?:/);
   },
 );
 

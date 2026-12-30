@@ -26,13 +26,15 @@ function ownerAlive(file: string): boolean {
   }
 }
 
+/** `fn` is told how long the lock took to get. */
 export async function withFileLock<T>(
   file: string,
   waitMs: number,
-  fn: () => Promise<T>,
+  fn: (waitedMs: number) => Promise<T>,
 ): Promise<T> {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + waitMs;
+  const asked = Date.now();
+  const deadline = asked + waitMs;
   for (;;) {
     try {
       writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
@@ -59,7 +61,7 @@ export async function withFileLock<T>(
     await new Promise((r) => setTimeout(r, 100));
   }
   try {
-    return await fn();
+    return await fn(Date.now() - asked);
   } finally {
     try {
       unlinkSync(file);

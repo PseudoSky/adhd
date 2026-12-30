@@ -64,6 +64,8 @@ export interface CeremonyResult {
   finalUrl: string;
   /** Present for `needs_action`. */
   page?: PageHints;
+  /** How long the call waited for another authentication on the same port to finish. */
+  lockWaitMs?: number;
   /** Present when a checkbox was asked for. */
   checkbox?: CheckboxOutcome;
   /** What to do next, when something is left to do. */
