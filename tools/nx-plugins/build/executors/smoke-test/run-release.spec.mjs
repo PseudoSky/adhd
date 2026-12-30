@@ -741,3 +741,9 @@ test('run-release.mjs: GATE 2 smokes what this run published, found from publish
   assert.match(source, /`--packages=\$\{published\.join\(','\)\}`/);
   assert.match(source, /nothing was published by this run/);
 });
+
+test('run-release.mjs: a skipped GATE 2 is never reported as passed, and a failed one names the full recheck', () => {
+  assert.match(source, /!published\.length\s*\?\s*'skipped \(nothing published\)'/);
+  assert.match(source, /smoke pass' : 'nothing new to smoke'/);
+  assert.match(source, /run `pnpm run check:clean-room-smoke`; the next release will not smoke these packages again/);
+});

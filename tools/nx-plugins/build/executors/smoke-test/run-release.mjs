@@ -565,12 +565,18 @@ async function main() {
     `run-release: sync-global (operator CLI currency, BUG-027): ${syncOk ? 'OK — verified current' : `FAILED (exit ${syncExit})`}`,
   );
   console.error(
-    `run-release: clean-room-smoke: ${smokeOk ? 'OK' : `FAILED (exit ${smokeExit})`}`,
+    `run-release: clean-room-smoke: ${
+      !published.length
+        ? 'skipped (nothing published)'
+        : smokeOk
+          ? 'OK'
+          : `FAILED (exit ${smokeExit})`
+    }`,
   );
 
   if (publishOk && smokeOk && syncOk) {
     console.error(
-      'run-release: RESULT (a) — full publish + smoke pass + operator global CLI verified current. Release complete.',
+      `run-release: RESULT (a) — full publish + ${published.length ? 'smoke pass' : 'nothing new to smoke'} + operator global CLI verified current. Release complete.`,
     );
     process.exit(0);
   } else if (!publishOk && smokeOk) {
@@ -584,7 +590,8 @@ async function main() {
   } else if (!smokeOk) {
     console.error(
       `run-release: RESULT (c) — clean-room-smoke FAILED${publishOk ? ' (publish itself succeeded)' : ' (publish also failed)'}. ` +
-        'See the smoke output above for which entrypoint(s) failed to install/start cleanly.',
+        'See the smoke output above for which entrypoint(s) failed to install/start cleanly. After fixing, ' +
+        'run `pnpm run check:clean-room-smoke`; the next release will not smoke these packages again.',
     );
     process.exit(1);
   } else if (!syncOk) {
