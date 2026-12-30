@@ -89,6 +89,14 @@ npm asks for every publish to be approved on the web. Locally, the `publish` tas
 `stealth-search auth`, which answers it with a passkey captured once on this machine. No terminal, typing or one-time
 code is needed. How passkeys, capture and `auth` work: [the stealth-search passkey guide](entrypoint/stealth-search/docs/PASSKEYS.md).
 
+npm's approval page offers a checkbox that stops it asking again for a few minutes ("Do not challenge … for the next 5
+minutes"). The task ticks it before approving, so the other publishes of a release go through without a ceremony each,
+and prints `publish: approval cooldown checkbox: <outcome>`. A page without the box is approved as usual.
+
+Each publish record in `metrics.json` times `npm publish` and `registry verify`. npm waits for the approval, so the
+phases `approval: lock wait` and `approval: ceremony` say how much of npm's time that was (`approval` if the CLI does not
+report its wait).
+
 This is **local only**. With `CI` set it is off, and CI is not set up for it.
 
 #### One-time capture for npm
@@ -135,10 +143,12 @@ empties `dist`) and refreshes it on every run. A single package: `npx nx run <pr
 
 The publish task stops npm and prints the outcome, a hint and the page's buttons with their selectors.
 
-| Variable                 | Use                                                                   |
-| ------------------------ | --------------------------------------------------------------------- |
-| `ADHD_NPM_APPROVE_CLICK` | CSS selector of npm's security-key button, if npm redesigns the page. |
-| `ADHD_NPM_APPROVE_CLI`   | A different built CLI.                                                |
+| Variable                       | Use                                                                                 |
+| ------------------------------ | ----------------------------------------------------------------------------------- |
+| `ADHD_NPM_APPROVE_CLICK`       | CSS selector of npm's security-key button, if npm redesigns the page.               |
+| `ADHD_NPM_APPROVE_CHECK`       | CSS selector of the cooldown checkbox (default `#cooldownOptin_didOptForCooldown`). |
+| `ADHD_NPM_APPROVE_CHECK_LABEL` | Label text used when the selector matches nothing (default `Do not challenge`).     |
+| `ADHD_NPM_APPROVE_CLI`         | A different built CLI.                                                              |
 
 ---
 

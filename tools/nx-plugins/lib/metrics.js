@@ -164,6 +164,17 @@ class MetricsRecorder {
   }
 
   /**
+   * Add a duration measured elsewhere (inside a child process, say) to the phase `name`. Unlike {@link phase} it does
+   * not move the checkpoint.
+   *
+   * @param {string} name
+   * @param {number} ms
+   */
+  addPhase(name, ms) {
+    this.phases[name] = round((this.phases[name] || 0) + ms);
+  }
+
+  /**
    * Manually record a subprocess invocation the caller already measured
    * itself (e.g. bracketing an existing `spawnSync`/`execFileSync` call with
    * `performance.now()` before/after). `cmd` should identify WHAT ran (the

@@ -377,6 +377,10 @@ export interface AuthInput {
   visibility?: 'offscreen' | 'foreground';
   /** CSS selector to click once, for a page that asks for the passkey only after a button press. */
   click?: string;
+  /** CSS selector of a checkbox to tick, if the page has it, before the click. An already ticked box is left alone. */
+  check?: string;
+  /** Text in that checkbox's label, used when `check` is absent or matches nothing. */
+  checkLabel?: string;
   /** How long to wait for the passkey request, in ms (default 30000; 300000 in the foreground). */
   timeoutMs?: number;
   /** CDP remote-debugging port (default 9222, the Chrome every other operation uses). */
@@ -417,6 +421,10 @@ export interface AuthPage {
 /** Result of auth. `signed` means the browser answered the page; it does not prove the site accepted the answer. */
 export interface AuthOutput {
   outcome: 'signed' | 'registered' | 'needs_action' | 'closed';
+  /** How long the call waited for another authentication on the same port to finish, in ms. */
+  lockWaitMs?: number;
+  /** Present when a checkbox was asked for; `failed` means it is there but could not be ticked. */
+  checkbox?: 'checked' | 'already_checked' | 'not_found' | 'failed';
   rpIds: string[];
   finalUrl: string;
   page?: AuthPage;

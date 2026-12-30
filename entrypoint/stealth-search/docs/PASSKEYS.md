@@ -37,7 +37,15 @@ While the window is open:
 ```bash
 stealth-search auth <url-that-asks-for-the-key>
 stealth-search auth <url> --click 'button[type=submit]'   # the page asks only after a button press
+stealth-search auth <url> --click '#go' --check '#remember' --check-label 'remember this'
 ```
+
+Some pages offer a checkbox next to the button, such as "don't ask again for a while". `--check <selector>` and
+`--check-label <text>` tick it before the click. The selector is tried first; the label text (part of it is enough, any
+letter case) is used when the selector matches no checkbox, and only when exactly one label matches. A box that is
+already ticked is left alone, and a page without the box is handled as if neither flag was given. The result's
+`checkbox` says what happened: `checked`, `already_checked`, `not_found`, or `failed` when the box is there but stays
+unticked (the click still happens).
 
 To confirm a capture worked, sign out of the site (or open a page that re-asks for the key) and run `auth` on it. The
 result is `signed`, and the site shows you as signed in.
@@ -74,6 +82,8 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 | --------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `--visibility`              | `offscreen`                        | `foreground` shows the window for capture and waits until you close it.                             |
 | `--click`                   | none                               | CSS selector clicked once before the page asks for the key.                                         |
+| `--check`                   | none                               | CSS selector of a checkbox ticked, if present, before the click.                                    |
+| `--check-label`             | none                               | Label text of that checkbox, used when the selector matches none.                                   |
 | `--timeout-ms`              | 30000 (300000 in the foreground)   | How long to wait for the passkey request.                                                           |
 | `--port`, `--user-data-dir` | the defaults every operation uses  | Which Chrome and profile.                                                                           |
 | `--store-dir`               | `~/.adhd/stealth-browser/webauthn` | Where the encrypted passkeys live.                                                                  |
@@ -95,7 +105,7 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 ## Concurrency
 
 One `auth` runs at a time per CDP port; another waits for it. The wait is its own `--timeout-ms` plus 30 seconds, after
-which it fails with `WEBAUTHN_BUSY`. To answer many requests, run them one after another.
+which it fails with `WEBAUTHN_BUSY`. The result's `lockWaitMs` says how long the call waited for its turn. To answer many requests, run them one after another.
 
 ## Errors
 

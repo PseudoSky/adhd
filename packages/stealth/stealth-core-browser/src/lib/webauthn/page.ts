@@ -1,10 +1,15 @@
 /**
  * @adhd/stealth-core-browser: src/lib/webauthn/page.ts
  *
- * Read a page's visible fields and controls, and click one, through the CDP DOM and Input domains only (never
- * `Runtime.evaluate`). The main document only: frames and shadow roots are not addressable by a plain selector.
+ * Read a page's visible fields and controls, click one and tick a checkbox, through the CDP DOM and Input domains only
+ * (never `Runtime.evaluate`). The main document only: frames and shadow roots are not addressable by a plain selector.
  */
-import type { PageControl, PageField, PageHints } from './types.js';
+import type {
+  CheckboxOutcome,
+  PageControl,
+  PageField,
+  PageHints,
+} from './types.js';
 
 /** The one command sender the ceremony needs; a `CdpSession` satisfies it. */
 export interface CdpSender {
@@ -183,7 +188,11 @@ export async function clickSelector(
     nodeId: root.nodeId,
     selector,
   });
-  if (!nodeId) return false;
+  return nodeId ? clickNode(cdp, nodeId) : false;
+}
+
+/** Press the middle of a node with a real mouse event. False when the node is not rendered. */
+async function clickNode(cdp: CdpSender, nodeId: number): Promise<boolean> {
   let quad: number[];
   try {
     await cdp.send('DOM.scrollIntoViewIfNeeded', { nodeId });
@@ -213,4 +222,115 @@ export async function clickSelector(
     clickCount: 1,
   });
   return true;
+}
+
+/** Which checkbox to tick: the one `selector` matches, else the only one whose label contains `label`. */
+export interface CheckboxTarget {
+  selector?: string;
+  label?: string;
+}
+
+interface Checkbox {
+  nodeId: number;
+  disabled: boolean;
+  labelNodeId?: number;
+}
+
+const READ_BACK_TRIES = 10;
+const READ_BACK_MS = 50;
+
+const isCheckbox = (e: Element): boolean =>
+  e.node.localName === 'input' &&
+  (e.attrs['type'] ?? '').toLowerCase() === 'checkbox';
+
+/** Each checkbox with its `<label>`: the one naming its id, else the one around it. */
+function checkboxes(all: Element[]): Array<{ box: Element; label?: Element }> {
+  const labels = all.filter((e) => e.node.localName === 'label');
+  const contains = (node: DomNode, nodeId: number): boolean =>
+    (node.children ?? []).some(
+      (c) => c.nodeId === nodeId || contains(c, nodeId),
+    );
+  return all.filter(isCheckbox).map((box) => {
+    const label =
+      labels.find(
+        (l) => box.attrs['id'] && l.attrs['for'] === box.attrs['id'],
+      ) ?? labels.find((l) => contains(l.node, box.node.nodeId));
+    return label ? { box, label } : { box };
+  });
+}
+
+async function findCheckbox(
+  cdp: CdpSender,
+  target: CheckboxTarget,
+): Promise<{ rootId: number; box: Checkbox } | undefined> {
+  const { root } = await cdp.send<{ root: DomNode }>('DOM.getDocument', {
+    depth: -1,
+  });
+  const found = checkboxes(elements(root));
+  let match: (typeof found)[number] | undefined;
+  if (target.selector) {
+    const { nodeId } = await cdp.send<{ nodeId: number }>('DOM.querySelector', {
+      nodeId: root.nodeId,
+      selector: target.selector,
+    });
+    match = found.find((c) => c.box.node.nodeId === nodeId);
+  }
+  const wanted = clean(target.label ?? '').toLowerCase();
+  if (!match && wanted) {
+    const named = found.filter(({ box, label }) =>
+      clean(
+        `${label ? textOf(label.node) : ''} ${box.attrs['aria-label'] ?? ''}`,
+      )
+        .toLowerCase()
+        .includes(wanted),
+    );
+    // Two boxes saying the same thing: ticking either would be a guess.
+    if (named.length === 1) match = named[0];
+  }
+  if (!match) return undefined;
+  return {
+    rootId: root.nodeId,
+    box: {
+      nodeId: match.box.node.nodeId,
+      disabled: 'disabled' in match.box.attrs,
+      ...(match.label ? { labelNodeId: match.label.node.nodeId } : {}),
+    },
+  };
+}
+
+/** The live state. The `checked` attribute is only the state the markup started with. */
+async function isChecked(
+  cdp: CdpSender,
+  rootId: number,
+  nodeId: number,
+): Promise<boolean> {
+  const { nodeIds } = await cdp.send<{ nodeIds: number[] }>(
+    'DOM.querySelectorAll',
+    { nodeId: rootId, selector: 'input:checked' },
+  );
+  return nodeIds.includes(nodeId);
+}
+
+/**
+ * Tick a checkbox, never untick one: it is pressed only while its live state is unchecked. A box that cannot be pressed
+ * itself (hidden behind a styled label) is pressed through its label.
+ */
+export async function ensureChecked(
+  cdp: CdpSender,
+  target: CheckboxTarget,
+): Promise<CheckboxOutcome> {
+  const found = await findCheckbox(cdp, target);
+  if (!found) return 'not_found';
+  const { rootId, box } = found;
+  if (await isChecked(cdp, rootId, box.nodeId)) return 'already_checked';
+  if (box.disabled) return 'failed';
+  for (const nodeId of [box.nodeId, box.labelNodeId]) {
+    if (nodeId === undefined || !(await clickNode(cdp, nodeId))) continue;
+    // Read back before any second press: a late update would otherwise be toggled off again.
+    for (let i = 0; i < READ_BACK_TRIES; i++) {
+      if (await isChecked(cdp, rootId, box.nodeId)) return 'checked';
+      await new Promise((r) => setTimeout(r, READ_BACK_MS));
+    }
+  }
+  return 'failed';
 }
