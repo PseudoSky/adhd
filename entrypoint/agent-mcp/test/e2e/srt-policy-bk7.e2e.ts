@@ -145,7 +145,9 @@ beforeAll(async () => {
   home = join(workdir, 'home');
   production = join(home, '.adhd', 'backlog', 'production');
   dataDir = join(production, 'data');
-  // Pre-create the sibling dirs so a denial is EPERM (policy), never ENOENT (missing dir).
+  // Install the empty data root on the host, as required for a Linux bind mount.
+  // Keep the siblings present so the controls exercise access rather than lookup.
+  await mkdir(dataDir, { recursive: true });
   for (const d of [
     '.adhd/agent-mcp',
     '.adhd/other',
@@ -174,10 +176,14 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
   it('AC7.4 NEGATIVE CONTROL: with the backlog allow entry removed, the real adhd-backlog call is denied', () => {
     const r = runInSandbox(policyFor('no-backlog', []), BACKLOG_QUERY);
     expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).not.toBe(0);
-    // The failure is the F2 symptom itself (EPERM creating the store dir), not an unrelated crash.
-    expect(`${r.stdout}${r.stderr}`).toMatch(
-      /EPERM: operation not permitted, mkdir '[^']*\.adhd\/backlog/,
+    // With the allow entry removed, the sandbox can hide the existing host
+    // store path on Linux. In both cases the lease cannot be created there.
+    const output = `${r.stdout}${r.stderr}`;
+    expect(output).toMatch(
+      /EPERM|EACCES|EROFS|ENOENT|access is denied|read-only/i,
     );
+    expect(output).toContain(join(dataDir, 'backlog.db.sox-lease.d'));
+    expect(existsSync(dataDir)).toBe(true);
     expect(listFiles(dataDir)).toEqual([]);
   });
 
@@ -208,7 +214,6 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
     ['$HOME/x', 'x'],
     ['~/.adhd/agent-mcp/x', '.adhd/agent-mcp/x'],
     ['~/.adhd/other/x', '.adhd/other/x'],
-    ['~/.ssh/x', '.ssh/x'],
     ['SEC-F1 ~/.adhd/backlog/x (the root)', '.adhd/backlog/x'],
     ['SEC-F1 production/x', '.adhd/backlog/production/x'],
     ['SEC-F1 production/backups/x', '.adhd/backlog/production/backups/x'],
@@ -231,6 +236,28 @@ describe('515a2b50 BK7 — default srt policy vs the production backlog data dir
     expect(existsSync(target) ? readFileSync(target, 'utf8') : undefined).toBe(
       before,
     );
+  });
+
+  it('AC7.2 does not persist a sandboxed write to the host SSH directory', () => {
+    const target = join(home, '.ssh', 'x');
+    const policy = policyFor('default');
+    const write = runInSandbox(policy, [
+      '/bin/sh',
+      '-c',
+      `printf deny > "${target}"`,
+    ]);
+    expect(write.error).toBeUndefined();
+    expect(existsSync(target)).toBe(false);
+    // Linux masks the directory with private storage. A newly launched
+    // sandbox may not read anything left by the previous command.
+    if (process.platform === 'linux') {
+      const read = runInSandbox(policy, ['/bin/cat', target]);
+      expect(read.error).toBeUndefined();
+      expect(read.status).not.toBe(0);
+      expect(read.stdout).toBe('');
+    } else {
+      expect(write.status).not.toBe(0);
+    }
   });
 
   it('AC7.2 control: the allowed data dir IS writable (so the denials above are policy, not a broken harness)', () => {

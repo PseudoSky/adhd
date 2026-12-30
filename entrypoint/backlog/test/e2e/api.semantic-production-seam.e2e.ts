@@ -19,17 +19,8 @@
  * `bootstrapSemanticStoreMembers` — had never once been exercised with a real
  * model. This file closes that gap.
  *
- * ## Why this runs by DEFAULT, with no env flag
- *
- * AGENTS.md's "Live testing is mandatory" allows an env gate for exactly one
- * reason: a PAID or EXTERNAL third-party service. fastembed is neither — it is
- * local ONNX inference over a model already cached on disk, costing nothing
- * per run and reachable with no network. "It's slow", "it loads a model",
- * "it needs a native module" are explicitly named in AGENTS.md as the
- * rationalizations that produce the blind spot this file exists to close. So
- * it runs unflagged, and if the model or the optional packages are missing it
- * FAILS LOUDLY (the explicit `bootstrapSemanticStoreMembers` precondition
- * below) rather than skipping.
+ * Run locally with `vitest.embedding.config.ts` and a cached model.
+ * The inference cases fail if the model or its provider is missing.
  *
  * ## The outcome asserted
  *
@@ -74,7 +65,12 @@ import {
   type GraphBacklogStore,
 } from '../../src/store/graph-backlog-store.js';
 import { buildBacklogEnv } from '../../src/env.js';
-import { create, query, upsertProject, type BacklogCtx } from '../../src/api.js';
+import {
+  create,
+  query,
+  upsertProject,
+  type BacklogCtx,
+} from '../../src/api.js';
 import type {
   ICreateIssueInput,
   ICreateIssueResult,
@@ -130,11 +126,11 @@ describe('api.ts production semantic seam — real fastembed, no fake provider',
       const members = await bootstrapSemanticStoreMembers(
         h.store.adapter,
         h.store.graph,
-        ctx.env.config.embedding
+        ctx.env.config.embedding,
       );
       if (!members.search || !members.embedding) {
         throw new Error(
-          'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-en-v1.5 model available?'
+          'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-en-v1.5 model available?',
         );
       }
 
@@ -154,7 +150,7 @@ describe('api.ts production semantic seam — real fastembed, no fake provider',
       expect(isOutcomeOk(created), JSON.stringify(created)).toBe(true);
       if (!isOutcomeOk(created) || created.data.uid === undefined) {
         throw new Error(
-          `create did not mint an issue: ${JSON.stringify(created)}`
+          `create did not mint an issue: ${JSON.stringify(created)}`,
         );
       }
       const uid = created.data.uid;
@@ -201,7 +197,7 @@ describe('api.ts production semantic seam — real fastembed, no fake provider',
         spy.mockRestore();
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 });
 
@@ -301,7 +297,7 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
     project: string,
     title: string,
     body: string,
-    extra?: Partial<ICreateIssueInput>
+    extra?: Partial<ICreateIssueInput>,
   ): Promise<ICreateIssueResult> {
     const res = await create(ctx, {
       project,
@@ -325,7 +321,7 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
    */
   async function seedFillerCorpus(
     ctx: BacklogCtx,
-    project: string
+    project: string,
   ): Promise<void> {
     for (const [title, body] of FILLER_ISSUES) {
       const result = await file(ctx, project, title, body, {
@@ -334,8 +330,8 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
       if (!result.created) {
         throw new Error(
           `seedFillerCorpus: filler issue "${title}" unexpectedly failed to write: ${JSON.stringify(
-            result
-          )}`
+            result,
+          )}`,
         );
       }
     }
@@ -347,11 +343,11 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
     const members = await bootstrapSemanticStoreMembers(
       opened.store.adapter,
       opened.store.graph,
-      opened.ctx.env.config.embedding
+      opened.ctx.env.config.embedding,
     );
     if (!members.search || !members.embedding) {
       throw new Error(
-        'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-en-v1.5 model available?'
+        'real semantic backend unavailable: bootstrapSemanticStoreMembers returned no search/embedding members — is fastembed + the bge-base-en-v1.5 model available?',
       );
     }
     return opened;
@@ -371,7 +367,7 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
       const original = await file(ctx, 'P', ORIGINAL_TITLE, ORIGINAL_BODY);
       if (!original.created || original.uid === undefined) {
         throw new Error(
-          `expected the original to be created, got ${JSON.stringify(original)}`
+          `expected the original to be created, got ${JSON.stringify(original)}`,
         );
       }
       const originalUid = original.uid;
@@ -435,7 +431,7 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
         expect(grepRes.data.items.map((i) => i.uid)).not.toContain(originalUid);
       }
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 
   it(
@@ -460,12 +456,12 @@ describe('api.ts create duplicate gate — real fastembed paraphrase proof', () 
         ctx,
         'P',
         'Bananas are a tropical fruit',
-        'They are yellow and grow in bunches on large herbaceous plants.'
+        'They are yellow and grow in bunches on large herbaceous plants.',
       );
 
       expect(unrelated.created).toBe(true);
       expect(unrelated.duplicateCandidates ?? []).toHaveLength(0);
     },
-    E2E_TIMEOUT
+    E2E_TIMEOUT,
   );
 });

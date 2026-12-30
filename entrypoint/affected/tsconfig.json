@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "Node16",
+    "moduleResolution": "Node16",
+    "rootDir": "src",
+    "outDir": "dist",
+    "incremental": true,
+    "tsBuildInfoFile": "../../tmp/affected/build.tsbuildinfo",
+    "declaration": true,
+    "importHelpers": false,
+    "types": ["node"]
+  },
+  "include": ["src"]
+}

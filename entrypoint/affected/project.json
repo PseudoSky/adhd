@@ -1,0 +1,38 @@
+{
+  "name": "affected",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "entrypoint/affected/src",
+  "projectType": "application",
+  "tags": [
+    "domain:entrypoint",
+    "pkg-kind:entrypoint",
+    "pkg-class:entrypoint",
+    "layer:entrypoints",
+    "platform:node",
+    "access:public"
+  ],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/dist"],
+      "options": {
+        "cwd": "entrypoint/affected",
+        "command": "tsc --build tsconfig.json"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "command": "tsc --noEmit -p {projectRoot}/tsconfig.json --tsBuildInfoFile tmp/affected/typecheck.tsbuildinfo"
+      }
+    },
+    "typecheck-spec": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "command": "tsc --noEmit -p {projectRoot}/tsconfig.spec.json"
+      }
+    }
+  }
+}

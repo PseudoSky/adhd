@@ -5,10 +5,10 @@
  * Embeddings mocked here: vi.mock('@adhd/sox-embedding-provider') below swaps in the deterministic fake.
  *
  * The paired stub for `embed-drain-real-model.e2e.ts`. The real-model cases run
- * in the `e2e` lane (CI-only). This file is the tier S lane's entry for that
- * suite: it holds no real model and spawns no process.
+ * through the local embedding E2E config. This tier S entry uses a fake
+ * provider in the default test lane.
  *
- * - AC1: the e2e header names its lane and command and drops the false "by default" claim.
+ * - AC1: the E2E header names the local embedding command.
  * - AC2: every `it(` title in the e2e file is listed in `MIRRORED_E2E_TITLES`. Adding an
  *   e2e case without listing it here turns the AC2 test red.
  * - AC3: the wiring of `bootstrapSemanticStoreMembers` resolves its members through the
@@ -16,8 +16,8 @@
  *
  * red: pending (user hold) — no test has been run in this wave; no run is recorded here.
  *   - AC1 test: command `npx nx test backlog -- embed-drain-real-model.spec`, against a base
- *     whose e2e header still says "runs by DEFAULT" or omits `npx nx run backlog:e2e`; expected
- *     failing assertion: `expect(header).not.toMatch(/by DEFAULT/)` or `toContain('npx nx run backlog:e2e')`.
+ *     with an E2E header that omits the local command; expected failing
+ *     assertion: `toContain('npx vitest run --config entrypoint/backlog/vitest.embedding.config.ts')`.
  *   - AC2 tests: same command, against an e2e file with one extra, renamed, skipped, `.only`,
  *     `.each`, `test(` or non-single-quoted case; expected failing assertion: the sorted-title
  *     `toEqual` in the AC2 test (unmirrored title listed in the diff). The extractor itself is
@@ -49,7 +49,7 @@ vi.mock('@adhd/sox-embedding-provider', () => createFakeEmbeddingModule());
 const ENV_VAR = 'ADHD_BACKLOG_EMBEDDING_ENABLED';
 const E2E_FILE = join(
   dirname(fileURLToPath(import.meta.url)),
-  '../../e2e/store/embed-drain-real-model.e2e.ts'
+  '../../e2e/store/embed-drain-real-model.e2e.ts',
 );
 
 /** Every `it(` title of `embed-drain-real-model.e2e.ts`, in source order. Keep in step with that file (AC2). */
@@ -72,7 +72,9 @@ function e2eSource(): string {
  */
 function e2eItTitles(rawSrc: string): string[] {
   // Header and inline prose may contain `test (` / `it (`; only code declares cases.
-  const src = rawSrc.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/^\s*\/\/.*$/gm, '');
+  const src = rawSrc
+    .replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '))
+    .replace(/^\s*\/\/.*$/gm, '');
   const entries: string[] = [];
   const head = /\b(?:it|test)((?:\.[A-Za-z]+)*)\s*\(/g;
   let m: RegExpExecArray | null;
@@ -82,7 +84,10 @@ function e2eItTitles(rawSrc: string): string[] {
     let i = head.lastIndex;
     while (/\s/.test(src[i] ?? '')) i++;
     const quote = src[i];
-    if (modifier.includes('each') || (quote !== "'" && quote !== '"' && quote !== '`')) {
+    if (
+      modifier.includes('each') ||
+      (quote !== "'" && quote !== '"' && quote !== '`')
+    ) {
       entries.push(`${prefix}<unparsed>`);
       continue;
     }
@@ -115,13 +120,14 @@ describe('embed-drain-real-model (tier S stub for the e2e lane)', () => {
     else process.env[ENV_VAR] = prevEnvVar;
   });
 
-  it('4256bc8b AC1: the e2e header names the e2e lane and its command, and drops the false "by default" claim', () => {
+  it('4256bc8b AC1: the E2E header names the local embedding lane and command', () => {
     const src = e2eSource();
     const header = src.slice(0, src.indexOf('import '));
-    expect(header).not.toMatch(/runs by DEFAULT/);
-    expect(header).not.toMatch(/by DEFAULT/);
-    expect(header).toMatch(/e2e lane/);
-    expect(header).toContain('npx nx run backlog:e2e');
+    expect(header).toContain('Run locally');
+    expect(header).toContain(
+      'npx vitest run --config entrypoint/backlog/vitest.embedding.config.ts',
+    );
+    expect(header).not.toMatch(/by DEFAULT|nx run backlog:e2e/i);
   });
 
   it('4256bc8b AC2: every it( title in the e2e file is mirrored in MIRRORED_E2E_TITLES', () => {
@@ -154,8 +160,12 @@ describe('embed-drain-real-model (tier S stub for the e2e lane)', () => {
       '[each] <unparsed>',
     ]);
     // Prose in comments is not code: a `test (` in a block or line comment is never a case.
-    expect(e2eItTitles('/* per test (budget) */\n// it (x)\nit(\'real\', () => {});')).toEqual(['real']);
-    for (const entry of e2eItTitles(synthetic).filter((e) => e.startsWith('['))) {
+    expect(
+      e2eItTitles("/* per test (budget) */\n// it (x)\nit('real', () => {});"),
+    ).toEqual(['real']);
+    for (const entry of e2eItTitles(synthetic).filter((e) =>
+      e.startsWith('['),
+    )) {
       expect(MIRRORED_E2E_TITLES).not.toContain(entry);
     }
   });
@@ -169,7 +179,7 @@ describe('embed-drain-real-model (tier S stub for the e2e lane)', () => {
       const members = await bootstrapSemanticStoreMembers(
         handle.adapter,
         handle.graph,
-        env.config.embedding
+        env.config.embedding,
       );
       expect(members.search, 'search member must be wired').toBeDefined();
       expect(members.embedding, 'embedding member must be wired').toBeDefined();
