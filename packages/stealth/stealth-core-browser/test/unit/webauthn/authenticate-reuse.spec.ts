@@ -13,30 +13,14 @@ const chrome = vi.hoisted(() => ({
   port: 9223,
 }));
 
-vi.mock('../../../src/lib/cdp/browser.js', async (orig) => ({
-  ...(await orig<typeof import('../../../src/lib/cdp/browser.js')>()),
-  selectLaunchPort: async () => ({ port: chrome.port, reachable: chrome.up }),
-  systemProcessProbe: {
-    listeners: () => [],
-    commandLine: () => null,
-    groupOf: () => null,
-  },
-}));
-vi.mock('../../../src/lib/managers.js', () => ({
-  managerFor: () => {
-    let owns = false;
-    return {
-      ready: async () => {
-        if (!chrome.up) {
-          chrome.launches++;
-          chrome.up = true;
-          owns = true;
-        }
-      },
-      get ownsChrome() {
-        return owns;
-      },
-    };
+vi.mock('../../../src/lib/ready-chrome.js', () => ({
+  readyManagedChrome: async () => {
+    const launched = !chrome.up;
+    if (launched) {
+      chrome.launches++;
+      chrome.up = true;
+    }
+    return { port: chrome.port, launched };
   },
 }));
 vi.mock('../../../src/lib/cdp/targets.js', () => ({

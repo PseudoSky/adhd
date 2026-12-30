@@ -1,6 +1,8 @@
 /**
  * guards: a second Chrome is started (or handed off to and timed out) while the profile already has one running
  * tier: S
+ * The manager is a stand-in whose `ready()` is the real `ensureChromeRunning`, so the managed entry point is exercised
+ * over the real port selection and launch lock.
  * teeth: red: npx vitest run test/unit/cdp/single-instance.spec.ts -> 4 failed, with port selection ignoring the
  *        profile's running Chrome and the launch lock keyed by port
  */
@@ -18,6 +20,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const machine = vi.hoisted(() => ({
   spawn: (_args: string[]): unknown => undefined,
+  ready: async (_port: number, _profile: string | undefined) =>
+    ({ pid: null }) as { pid: number | null },
+}));
+vi.mock('../../../src/lib/chrome-manager.js', () => ({
+  ChromeManager: class {
+    ownsChrome = false;
+    isReady = false;
+    constructor(
+      private readonly o: { cdpHost: string; userDataDir?: string },
+    ) {}
+    async ready() {
+      const port = Number(this.o.cdpHost.split(':')[1]);
+      const { pid } = await machine.ready(port, this.o.userDataDir);
+      this.ownsChrome ||= pid !== null;
+      this.isReady = true;
+    }
+  },
 }));
 vi.mock('node:child_process', async (orig) => {
   const real = await orig<typeof import('node:child_process')>();
@@ -38,14 +57,29 @@ import {
   ensureChromeRunning,
   type ProcessProbe,
 } from '../../../src/lib/cdp/browser.js';
+import { configureManagers } from '../../../src/lib/managers.js';
+import { readyManagedChrome } from '../../../src/lib/ready-chrome.js';
 
 /** Chromes by port; each entry is what `ps` would show for its main process. */
 const chromes = new Map<number, { pid: number; command: string }>();
 let spawned: string[][] = [];
+/** Ports whose Chrome has a process but does not answer DevTools yet. */
+const booting = new Set<number>();
+let bootMs = 0;
 let dir: string;
 let profileDir: string;
 let chromePath: string;
 const savedFetch = globalThis.fetch;
+
+const singleton = (profile: string, pid: number): void => {
+  // rmSync(force) follows a dangling link and leaves it in place.
+  try {
+    unlinkSync(join(profile, 'SingletonLock'));
+  } catch {
+    // no lock yet
+  }
+  symlinkSync(`host.local-${pid}`, join(profile, 'SingletonLock'));
+};
 
 const run = (port: number, pid: number, profile = profileDir): void => {
   chromes.set(port, {
@@ -72,9 +106,20 @@ beforeEach(() => {
   mkdirSync(profileDir, { recursive: true });
   chromePath = join(dir, 'chrome-stand-in');
   writeFileSync(chromePath, '');
+  booting.clear();
+  bootMs = 0;
+  configureManagers({ userDataDir: profileDir });
+  machine.ready = (port, profile) =>
+    ensureChromeRunning({
+      port,
+      profileDir: profile ?? join(dir, 'default-profile'),
+      chromePath,
+      probe,
+      quiet: true,
+    });
   globalThis.fetch = (async (input: string | URL) => {
     const port = Number(new URL(String(input)).port);
-    if (!chromes.has(port)) throw new TypeError('fetch failed');
+    if (!chromes.has(port) || booting.has(port)) throw new TypeError('fetch failed');
     return Response.json({
       webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/B`,
       Browser: 'Chrome/150',
@@ -86,15 +131,14 @@ beforeEach(() => {
       /--remote-debugging-port=(\d+)/.exec(args.join(' '))?.[1],
     );
     const pid = 7000 + spawned.length;
-    run(port, pid);
-    // Chrome takes the profile singleton as it starts.
-    // rmSync(force) follows a dangling link and leaves it in place.
-    try {
-      unlinkSync(join(profileDir, 'SingletonLock'));
-    } catch {
-      // no lock yet
+    const profile = /--user-data-dir=(.+?)(?= --|$)/.exec(args.join(' '))?.[1];
+    run(port, pid, profile ?? profileDir);
+    if (bootMs > 0) {
+      booting.add(port);
+      setTimeout(() => booting.delete(port), bootMs);
     }
-    symlinkSync(`host.local-${pid}`, join(profileDir, 'SingletonLock'));
+    // Chrome takes the profile singleton as it starts.
+    singleton(profile ?? profileDir, pid);
     return { pid, unref: () => undefined, once: () => undefined };
   };
 });
@@ -154,5 +198,34 @@ describe('one Chrome per profile', () => {
     const out = await Promise.allSettled([ensure(9222), ensure(9230)]);
     expect(spawned).toHaveLength(1);
     expect(out.map((o) => o.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+});
+
+describe('the managed Chrome with no port given', () => {
+  it('joins a Chrome another caller is still starting on another port', async () => {
+    bootMs = 700;
+    const winner = ensure(9333);
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
+    const loser = await readyManagedChrome({ probe });
+    await winner;
+    expect(loser).toMatchObject({ port: 9333, launched: false });
+    expect(spawned).toHaveLength(1);
+  }, 30_000);
+
+  it('uses the configured profile, on the port its Chrome already has', async () => {
+    run(9223, 601);
+    await expect(readyManagedChrome({ probe })).resolves.toMatchObject({
+      port: 9223,
+      launched: false,
+    });
+    expect(spawned).toHaveLength(0);
+  });
+
+  it('launches once and says so', async () => {
+    await expect(readyManagedChrome({ probe })).resolves.toMatchObject({
+      port: 9222,
+      launched: true,
+    });
+    expect(spawned).toHaveLength(1);
   });
 });

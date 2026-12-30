@@ -10,7 +10,10 @@ function world() {
   const core = makeFakeCore();
   const ensured: number[] = [];
   core.core.ensureChrome = async (_host, port) => void ensured.push(port);
-  core.core.choosePort = async () => 9223;
+  core.core.ensureAnyChrome = async () => {
+    ensured.push(9223);
+    return 9223;
+  };
   const w = makeWorld({ core });
   return { w, core, ensured };
 }
@@ -24,7 +27,7 @@ const run = async (port?: number) => {
 };
 
 describe('the Chrome a search addresses', () => {
-  it('is the one the core chooses when no port was given', async () => {
+  it('is the one the core readied when no port was given', async () => {
     const out = await run();
     expect(out.ensured).toEqual([9223]);
     expect(out.hosts[0]).toBe('127.0.0.1:9223');

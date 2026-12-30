@@ -121,8 +121,8 @@ export interface SearchPage {
 
 /** Everything the verb needs from Chrome. The default reaches the core's `cdp.*` and `lifecycle.*`. */
 export interface SearchCore {
-  /** The port of the one Chrome, asked when the caller gave none: it may be running on another port than the default. */
-  choosePort?(): Promise<number>
+  /** Start or reuse the one local Chrome when the caller gave no port, and answer the port it is on. */
+  ensureAnyChrome?(): Promise<number>
   /** Start or reuse the managed Chrome at host:port. */
   ensureChrome(host: string, port: number): Promise<void>
   /** Genuine use of Chrome: re-arm its idle timer. */
@@ -162,7 +162,7 @@ export interface SearchDeps {
 /** The production core: Chrome only through the core's `cdp` and `lifecycle` namespaces. */
 export function defaultSearchCore(): SearchCore {
   return {
-    choosePort: async () => (await cdp.selectLaunchPort()).port,
+    ensureAnyChrome: async () => (await lifecycle.readyManagedChrome()).port,
     ensureChrome: (host, port) => lifecycle.managerFor(host, port).ready(),
     noteActivity: (host, port) => lifecycle.managerFor(host, port).bump(),
     openPage: (cdpHost, options) =>
@@ -801,10 +801,12 @@ export function createSearchService(options: SearchServiceOptions = {}): SearchS
           }
         }
         try {
-          if (input.port === undefined && deps.core.choosePort && (endpoint.host === '127.0.0.1' || endpoint.host === 'localhost')) {
-            endpoint = resolveEndpoint({ ...(input.host === undefined ? {} : { host: input.host }), port: await deps.core.choosePort() })
+          if (input.port === undefined && deps.core.ensureAnyChrome && (endpoint.host === '127.0.0.1' || endpoint.host === 'localhost')) {
+            const port = await deps.core.ensureAnyChrome()
+            endpoint = resolveEndpoint({ ...(input.host === undefined ? {} : { host: input.host }), port })
+          } else {
+            await deps.core.ensureChrome(endpoint.host, endpoint.port)
           }
-          await deps.core.ensureChrome(endpoint.host, endpoint.port)
           deps.core.noteActivity(endpoint.host, endpoint.port)
           try {
             const out = isFetch

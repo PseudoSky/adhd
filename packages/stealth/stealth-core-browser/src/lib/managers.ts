@@ -22,6 +22,7 @@
  */
 
 import { ChromeManager, type ChromeManagerOptions } from './chrome-manager.js'
+import { configuredProfileDir, setConfiguredProfileDir } from './configured-profile.js'
 import type { ExitHookTarget } from './lifecycle/exit-hooks.js'
 
 /** Host-supplied settings applied to every manager created AFTER the call. */
@@ -36,6 +37,8 @@ export interface ManagerSettings {
   checkHistory?: boolean
   /** Diagnostics sink of every manager. Default: the manager's own console logger. */
   logger?: (msg: string) => void
+  /** The profile every manager uses when a call names none. Default: the library's own profile directory. */
+  userDataDir?: string
 }
 
 let settings: ManagerSettings = {}
@@ -47,6 +50,7 @@ const managers = new Map<string, ChromeManager>()
  */
 export function configureManagers(next: ManagerSettings = {}): void {
   settings = { ...next }
+  setConfiguredProfileDir(next.userDataDir)
 }
 
 function managerOptions(): Partial<ChromeManagerOptions> {
@@ -64,7 +68,8 @@ function managerOptions(): Partial<ChromeManagerOptions> {
  * constructs it from the current settings, later calls return the same one.
  * `userDataDir` is the profile that manager launches and may kill.
  */
-export function managerFor(host: string, port: number, userDataDir?: string): ChromeManager {
+export function managerFor(host: string, port: number, profile?: string): ChromeManager {
+  const userDataDir = profile ?? configuredProfileDir()
   const key = `${host}:${port}#${userDataDir ?? ''}`
   let manager = managers.get(key)
   if (!manager) {

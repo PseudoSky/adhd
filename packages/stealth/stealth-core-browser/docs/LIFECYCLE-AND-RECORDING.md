@@ -7,6 +7,7 @@ Members of the `lifecycle`, `recording` and `endpoint` namespaces, which have no
 | Member | Purpose |
 |---|---|
 | `managerFor`, `configureManagers`, `chromeExitTarget` | The manager seam: one Chrome manager per host and port, and its settings |
+| `readyManagedChrome` | Get the one local Chrome ready when the port may be open: the port the profile's Chrome runs on, or a free one; concurrent callers end up on the same instance |
 | `createProxyReaperLink`, `defaultReaperEntry`, `reaperSingletonKey`, `REAPER_ENTRY_SCRIPT`, `LINK_GIVE_UP_MS`, `ReaperLink` | The connection to the per-port reaper host |
 | `reaper-host` and `reaper-entry` exports | The reaper host that registers clients and performs the ordered reap |
 | `reap-policy` exports, `ReaperScope` | The decision whether an idle Chrome may be closed (`launched-only` or `port-occupant`) |

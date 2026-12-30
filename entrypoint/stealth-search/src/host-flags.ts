@@ -138,7 +138,7 @@ export const HOST_FLAGS: readonly FlagSpec[] = [
   { name: 'cdp-host', arg: '<host>', key: 'cdpHost', help: 'Chrome remote-debugging host (a non-loopback host given here is allowed for this run)', shown: DEFAULT_CDP_HOST, parse: nonEmpty },
   { name: 'allow-cdp-hosts', arg: '<list>', key: 'allowCdpHosts', help: 'Comma-separated non-loopback hosts a tool call may address with its host input (loopback only otherwise)', parse: hostList },
   { name: 'cdp-port', arg: '<n>', key: 'cdpPort', help: 'Chrome remote-debugging port', shown: String(DEFAULT_CDP_PORT), parse: port },
-  { name: 'user-data-dir', arg: '<path>', key: 'userDataDir', help: 'Chrome profile directory launchChrome uses when none is given', parse: nonEmpty },
+  { name: 'user-data-dir', arg: '<path>', key: 'userDataDir', help: 'Chrome profile directory every operation uses when none is given', parse: nonEmpty },
   { name: 'transport', arg: '<name>', key: 'transport', help: 'MCP transport: stdio, sse or streaming-http (MCP host)', shown: DEFAULT_TRANSPORT, parse: nonEmpty },
   { name: 'listen-port', arg: '<n>', key: 'listenPort', help: 'Port the sse and streaming-http transports bind (MCP host)', shown: String(DEFAULT_LISTEN_PORT), parse: port },
   { name: 'listen-host', arg: '<addr>', key: 'listenHost', help: 'Address the sse and streaming-http transports bind (MCP host); a non-loopback address needs --allow-remote-listen', shown: DEFAULT_LISTEN_HOST, parse: nonEmpty },

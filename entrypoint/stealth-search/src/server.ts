@@ -904,6 +904,7 @@ export async function startMcpHost(
   configureManagers({
     idleTimeoutMs: settings.idleShutdownMs,
     keepAlive: settings.keepAlive,
+    ...(settings.userDataDir === undefined ? {} : { userDataDir: settings.userDataDir }),
     checkHistory: settings.checkHistory,
     entryPath: deps.entryPath ?? resolveCoreEntry(),
     logger: logLine,

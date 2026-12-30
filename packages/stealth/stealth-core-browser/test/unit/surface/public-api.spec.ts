@@ -184,6 +184,7 @@ const MEMBERS: Record<string, string[]> = {
     'managerFor',
     'openIsolatedPage',
     'ownerRecordPath',
+    'readyManagedChrome',
     'reaperSingletonKey',
     'resolveStateDir',
     'runChromeReaper',

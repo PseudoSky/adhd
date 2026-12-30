@@ -9,7 +9,6 @@
 import { join } from 'node:path';
 import {
   DEFAULT_CDP_PORT,
-  selectLaunchPort,
   systemProcessProbe,
 } from '../cdp/browser.js';
 import { CdpSession } from '../cdp/session.js';
@@ -21,7 +20,7 @@ import {
   listPageTargetsOnly,
 } from '../cdp/targets.js';
 import { countActiveWebPages } from '../lifecycle/page-tier.js';
-import { managerFor } from '../managers.js';
+import { readyManagedChrome } from '../ready-chrome.js';
 import { assertCeremonyUrl, runCeremony } from './ceremony.js';
 import { withFileLock } from './lock.js';
 import { openPasskeyStore } from './store.js';
@@ -121,17 +120,14 @@ export async function authenticate(
     join(store.dir, `auth-${options.port ?? DEFAULT_CDP_PORT}.lock`),
     timeoutMs + 30_000,
     async () => {
-      // Unset port and profile mean the library defaults, the ones search and launchChrome use.
-      const { port: used, reachable } = await selectLaunchPort({
+      // Unset port and profile mean the configured ones, as for search and launchChrome.
+      const { port: used, launched } = await readyManagedChrome({
         ...(options.port === undefined ? {} : { port: options.port }),
         ...(options.userDataDir === undefined
           ? {}
-          : { profileDir: options.userDataDir }),
+          : { userDataDir: options.userDataDir }),
       });
       const cdpHost = `127.0.0.1:${used}`;
-      const manager = managerFor('127.0.0.1', used, options.userDataDir);
-      await manager.ready();
-      const launched = !reachable && manager.ownsChrome;
       let ownTarget: string | undefined;
       try {
         // Foreground within its own window: a background tab has no focus. The window itself stays minimized.
