@@ -68,12 +68,12 @@ test('run-release.mjs: no unscoped "nx run-many -t version" call exists anywhere
   );
 });
 
-test('run-release.mjs: publish and version run per WAVE, and every wave invocation is scoped with a --projects= argument', () => {
+test('run-release.mjs: version runs per WAVE, publish runs over the pending set only, and every invocation is scoped', () => {
   // The only `nx run-many` call that takes a wave goes through runWaves, which must pass `--projects=<wave>`.
   assert.match(
     source,
-    /runWaves\(\s*'publish'\s*,\s*'publish'\s*,\s*waves/,
-    'expected the publish phase to run through runWaves over the computed waves',
+    /publishPending\(projectNames, deps, \[/,
+    'expected the publish phase to publish exactly the pending set in dependency order',
   );
   assert.match(
     source,
@@ -377,7 +377,7 @@ test('RED-equivalent: the pre-fix source (no GATE 0 at all) is exactly the shape
 // --- Step 3.5: publish -> global-CLI sync (sync-global.mjs) ---
 
 test('run-release.mjs: the sync-global run() call (step 3.5) appears AFTER the publish run() call and BEFORE GATE 2 (clean-room-smoke) in source order', () => {
-  const publishIdx = source.indexOf("runWaves('publish', 'publish', waves");
+  const publishIdx = source.indexOf('await publishPending(');
   const syncIdx = source.indexOf(
     "run('sync-global (global CLI shims -> published artifacts)'",
   );
@@ -608,15 +608,15 @@ test('run-release.mjs: the test gate runs once over the pending set, AFTER GATE 
   );
 });
 
-test('run-release.mjs: ALL version waves settle before GATE 1, and GATE 1 runs once before any publish wave', () => {
+test('run-release.mjs: ALL version waves settle before GATE 1, and GATE 1 runs once before any publish', () => {
   const version = source.indexOf(
     "runWaves('version (explicit prior phase, GATE 1 timing fix)'",
   );
   const gate1 = source.indexOf("run('GATE 1: check-release-ranges'");
-  const publish = source.indexOf("runWaves('publish', 'publish', waves");
+  const publish = source.indexOf('await publishPending(');
   assert.ok(
     version < gate1 && gate1 < publish,
-    `expected version waves (${version}) < GATE 1 (${gate1}) < publish waves (${publish}); versioning wave-by-wave with publish interleaved would feed GATE 1 stale versions`,
+    `expected version waves (${version}) < GATE 1 (${gate1}) < publish (${publish}); versioning wave-by-wave with publish interleaved would feed GATE 1 stale versions`,
   );
 });
 
@@ -625,11 +625,11 @@ test('run-release.mjs: --dry-run shares the real code path, runs version/publish
   assert.match(source, /process\.env\.ADHD_NX_VERSION_DRY_RUN = '1'/);
   assert.match(
     source,
-    /runWaves\('publish', 'publish', waves, \[\.\.\.\(DRY_RUN \? \['--dryRun'\] : \[\]\), \.\.\.\(CONFIGURATION \? \[CONFIGURATION\] : \[\]\)\]\)/,
+    /publishPending\(projectNames, deps, \[\.\.\.\(DRY_RUN \? \['--dryRun'\] : \[\]\), \.\.\.\(CONFIGURATION \? \[CONFIGURATION\] : \[\]\)\]\)/,
   );
   const dryExit = source.indexOf(
     'if (DRY_RUN) {',
-    source.indexOf("runWaves('publish', 'publish', waves"),
+    source.indexOf('await publishPending('),
   );
   const sync = source.indexOf(
     "run('sync-global (global CLI shims -> published artifacts)'",
@@ -692,7 +692,7 @@ test('run-release.mjs: --publish-only skips GATE 0, the test gate and the build,
   );
 });
 
-test('run-release.mjs: --configuration=<name> is forwarded to every publish wave and to nothing else', () => {
+test('run-release.mjs: --configuration=<name> is forwarded to every publish and to nothing else', () => {
   assert.match(
     source,
     /const CONFIGURATION = \(process\.argv\.find\(\(a\) => a\.startsWith\('--configuration='\)\)/,
@@ -701,6 +701,30 @@ test('run-release.mjs: --configuration=<name> is forwarded to every publish wave
   assert.equal(
     uses.length,
     1,
-    'CONFIGURATION must be forwarded only on the publish waves',
+    'CONFIGURATION must be forwarded only on publish',
   );
+});
+
+// --- Publish phase: prerequisites once, then one publish per project in dependency order ---
+test('run-release.mjs: the publish prerequisites are exactly what publish depends on, minus version', () => {
+  const plugin = readFileSync(join(here, '../../plugin.js'), 'utf8');
+  const dependsOn = plugin.match(
+    /"publish": \{[^}]*?"dependsOn": \[([^\]]*)\]/,
+  );
+  assert.ok(dependsOn, 'expected the publish target in plugin.js');
+  const expected = [...dependsOn[1].matchAll(/"([^"]+)"/g)]
+    .map((m) => m[1])
+    .filter((t) => t !== 'version');
+  const declared = source.match(/const PUBLISH_PREREQUISITES = '([^']+)'/);
+  assert.ok(declared, 'expected the prerequisite list');
+  assert.deepEqual(declared[1].split(','), expected);
+});
+
+test('run-release.mjs: each publish runs alone, without re-running its dependency tasks', () => {
+  assert.match(
+    source,
+    /\['nx', 'run', `\$\{name\}:publish`, '--excludeTaskDependencies', \.\.\.extra\]/,
+  );
+  assert.match(source, /concurrency: PUBLISH_CONCURRENCY/);
+  assert.match(source, /if \(gates !== 0\) return gates;/);
 });

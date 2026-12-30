@@ -102,8 +102,9 @@
  *      costs a build, never a bump.
  *   3. GATE 1 (`check-release-ranges.mjs`) once: a hard pre-gate; an unresolvable internal range never attempts a
  *      publish.
- *   4. Publish waves: `publish` per wave, dependency-first; a failed wave stops the later waves, whose members
- *      may depend on it. The exit code is CAPTURED, not thrown (BUG-003): GATE 2 below runs regardless.
+ *   4. Publish, dependency-first: each project as soon as the pending projects it depends on are published (the
+ *      prerequisites of `publish` run once, first). After a failure nothing new starts; the exit code is CAPTURED,
+ *      not thrown (BUG-003): GATE 2 below runs regardless.
  *   4.5. `sync-global.mjs` (BUG-027): flip stale global CLI link shims and verify the operator's global install is
  *      current. Exit code captured; it feeds the compound verdict.
  *   5. `clean-room-smoke.mjs` (GATE 2) ALWAYS runs after publish, regardless of its outcome. It runs unscoped
@@ -133,7 +134,7 @@
  * waves, or GATE 1 (check-release-ranges) all exit non-zero before
  * either publish or smoke runs.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -142,6 +143,7 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { planRelease } = require('../../lib/release-plan.js');
+const { runDependencyOrder } = require('../../lib/release-waves.js');
 const { buildApprovalCli } = require('../../lib/npm-web-approval.js');
 
 // `--dry-run`: the same flow, with version/publish in their dry-run modes and no sync-global / smoke. One code path
@@ -204,7 +206,76 @@ function runWaves(label, target, waves, extra = []) {
   return 0;
 }
 
-function main() {
+// Publishes that may be in flight at once. Each mostly waits for the registry. Local ones queue for the passkey
+// approval, one browser at a time: the queue gives up after 150s and a ceremony takes about 4s of page time, so
+// twelve stays well inside it.
+const PUBLISH_CONCURRENCY =
+  Number(process.env.ADHD_RELEASE_PUBLISH_PARALLEL) || 12;
+
+// Everything the publish target depends on except `version`, which has run in its own phase. Run once for the whole
+// pending set, so no publish rebuilds anything while others are reading their dist.
+const PUBLISH_PREREQUISITES =
+  'test,dist-manifest,verify-dist-load,publish-hygiene,release-reset-check';
+
+/** Run one command without blocking the others; its output is printed in one block when it ends. */
+function runCaptured(label, command, args) {
+  console.error(
+    `\nrun-release: [${label}] running: ${command} ${args.join(' ')}`,
+  );
+  return new Promise((resolve) => {
+    const chunks = [];
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: workspaceRoot,
+      shell: false,
+    });
+    child.stdout.on('data', (d) => chunks.push(d));
+    child.stderr.on('data', (d) => chunks.push(d));
+    child.on('error', (e) => chunks.push(Buffer.from(`${e.message}\n`)));
+    child.on('close', (code) => {
+      const exit = code ?? 1;
+      console.error(`\nrun-release: [${label}] finished with exit ${exit}`);
+      process.stderr.write(Buffer.concat(chunks));
+      resolve(exit);
+    });
+  });
+}
+
+/**
+ * Publish the pending set dependency-first: each project goes as soon as the pending projects it depends on are on
+ * the registry. @returns {Promise<number>} the first failing exit code, or 0
+ */
+async function publishPending(projectNames, deps, extra) {
+  const gates = run('publish prerequisites', 'pnpm', [
+    'nx',
+    'run-many',
+    '-t',
+    PUBLISH_PREREQUISITES,
+    `--projects=${projectNames.join(',')}`,
+    // --dryRun is an option of publish alone; test and the other checks do not take it.
+    ...extra.filter((arg) => arg !== '--dryRun'),
+  ]);
+  if (gates !== 0) return gates;
+  const { exit, unstarted } = await runDependencyOrder({
+    deps,
+    concurrency: PUBLISH_CONCURRENCY,
+    start: (name) =>
+      runCaptured(`publish ${name}`, 'pnpm', [
+        'nx',
+        'run',
+        `${name}:publish`,
+        '--excludeTaskDependencies',
+        ...extra,
+      ]),
+  });
+  if (unstarted.length)
+    console.error(
+      `run-release: not published because a publish failed first: ${unstarted.join(', ')}`,
+    );
+  return exit;
+}
+
+async function main() {
   // Run-scoped freshness token (F1 root fix) — MUST be the very first thing
   // this run does. `planRelease` (step 0, below) writes the
   // release manifest, and `release-manifest.js` stamps this value into it;
@@ -240,7 +311,7 @@ function main() {
     return;
   }
 
-  const { projectNames, waves, projects } = plan;
+  const { projectNames, waves, projects, deps } = plan;
   console.error(
     `\nrun-release: pending set (release:pending): ${projectNames.length} publishable project(s) in ${waves.length} wave(s)` +
       (projectNames.length
@@ -375,8 +446,8 @@ function main() {
   // Publish attempt — SCOPED to the computed project list (§6.1 fix). Exit
   // code captured, never thrown. GATE 2 below must run regardless of what
   // happens here (BUG-003).
-  // Publish waves: a dependency is on the registry before any dependent publishes. A failed wave stops the rest.
-  const publishExit = runWaves('publish', 'publish', waves, [
+  // Dependency-first: a dependency is on the registry before any dependent publishes.
+  const publishExit = await publishPending(projectNames, deps, [
     ...(DRY_RUN ? ['--dryRun'] : []),
     ...(CONFIGURATION ? [CONFIGURATION] : []),
   ]);
@@ -515,4 +586,4 @@ function main() {
   }
 }
 
-main();
+await main();

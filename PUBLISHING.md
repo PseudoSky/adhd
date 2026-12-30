@@ -60,7 +60,7 @@ Consequences for releasing:
   internal dependency ranges are correct **independent of versioning order** — this is what fixes
   the stale/unsatisfiable-range failure `nx release` itself couldn't (`BUG-RELEASE-PIPELINE-UNFIT-FOR-FULL-PUBLISH-001`,
   Defect C — the reason `nx release` was retired for this repo in the first place).
-- **One command:** `pnpm release` (= `node tools/nx-plugins/build/executors/smoke-test/run-release.mjs`): the pending set from `pnpm release:pending`, a test gate, a build, `version` in dependency waves, `check-release-ranges`, `publish` in dependency waves, `sync-global`, then the clean-room smoke.
+- **One command:** `pnpm release` (= `node tools/nx-plugins/build/executors/smoke-test/run-release.mjs`): the pending set from `pnpm release:pending`, a test gate, a build, `version` in dependency waves, `check-release-ranges`, dependency-first `publish`, `sync-global`, then the clean-room smoke.
   Building first (proper dependency order) also sidesteps the composite-tsc cold-build parallelism
   race (`DEBT-BUILD-COMPOSITE-TSC-PARALLEL-001`).
 - **Already-published, unchanged packages are skipped**, not republished — npm refuses to publish
@@ -127,7 +127,7 @@ pnpm release          # approves each publish with the passkey
 pnpm release:commit   # commit the version bumps and published-state.json, then push
 ```
 
-Publishes within a wave run in parallel; only the approval itself takes turns, because one browser answers one at a time.
+Each package publishes as soon as the pending packages it depends on are published, up to twelve at once (`ADHD_RELEASE_PUBLISH_PARALLEL`); only the approval itself takes turns, because one browser answers one at a time. After npm accepts a version it scans it before serving it, usually for a few minutes; the publish task polls until the version is served and only then lets dependents go.
 `pnpm release` keeps its own copy of the CLI in `entrypoint/stealth-search/tmp/approval-cli` (the project's `build`
 empties `dist`) and refreshes it on every run. A single package: `npx nx run <project>:publish`.
 
@@ -175,7 +175,7 @@ npx nx run apigen-cli:reconcile            # backfill/refresh just one package's
 > every task in the invocation (nx's task workers inherit the parent process's env),
 > unlike the CLI flag. `pnpm release:dry` already does this for you.
 
-`pnpm release` runs two per-project tasks, `version` then `publish`, each in dependency waves over the pending set. Both are per-project and **not cached**:
+`pnpm release` runs two per-project tasks over the pending set: `version` in dependency waves, then `publish` in dependency order. Both are per-project and **not cached**:
 
 - **`version`** (`dependsOn: [build, assets]`, inferred by `tools/nx-plugins/build/plugin.js`'s `createNodes`) bumps a package's SOURCE `version` **iff** it needs a new release: if the current version isn't on npm → a release is already _pending_ → leave it; if it IS on npm → compare the built `dist` against the **published tarball** (ignoring the version field and internal `@adhd/*` ranges) → **changed → bump** (patch by default, `--bump=minor|major` to override), **identical → leave**. The `build` + `assets` dependencies ensure `dist/` is fresh AND doc-complete before comparison (a bare `build` alone doesn't include README/CHANGELOG — comparing it against an already-published tarball that has them would falsely register as "changed" every time); `pnpm release` runs `version` in dependency waves (`release-waves.js`), so every internal dependency settles before its dependents. It writes the bump but does **not** commit (review `git diff`).
   - **Runtime-dependency `version` ordering — topological dependent-range sync (BUILD-TOOLING-VERSION-SYNC-DEPS-001):** the release script (`run-release.mjs`) runs `version` in dependency waves over the pending set, ordered by each package's `dependencies`/`peerDependencies`/`optionalDependencies` (never `devDependencies`, which consumers do not install), so a package's internal `@adhd/*` runtime dependencies' `version` tasks run FIRST, so by the time a package's own `version` task runs, every dependency it declares has already settled its version. After deciding its own bump (or not), `version`'s final step (`reconcileInternalRangesFromDisk`) reconciles the package's declared internal `@adhd/*` ranges in `dependencies`/`peerDependencies`/`optionalDependencies` to that now-settled state by reading each dependency's `package.json` off disk (`@adhd/*` names are mapped to Nx projects through each project's `package.json#name`, so `@adhd/environment` resolves to `environment-core-node`). It writes **only that package's own** `package.json`. **`devDependencies` ranges are not rewritten by `version`:** no `version` task is ordered before this one for a dev edge, so the on-disk version it would read may not be settled, consumers never install dev dependencies (the published manifest strips them), and no gate checks them (lint's dependency-checks does not flag a stale dev range). To refresh dev-edge ranges run `npx nx run <project>:sync-deps` (or `npx nx affected -t sync-deps`) after a version phase; skipping it is safe. This never forces a cascade bump: `compare-published.js`'s `normalizeManifest` already strips internal `@adhd/*` ranges before diffing, so a range-only edit is invisible to the next run's change-detector — a caret range absorbs a dependency's bump at install time, and `dist-manifest` (above) already resolves published ranges independent of source-side sync order. This eliminates the manual `sync-deps` pass previously needed after a batch of bumps to keep dependents' declared ranges from drifting.
@@ -183,7 +183,7 @@ npx nx run apigen-cli:reconcile            # backfill/refresh just one package's
 
 **Ordering across projects is not in the task graph.** `plugin.js` gives `version` and `publish` no edge to any dependency's tasks (an edge pulls every unchanged dependency's `test`/`version`/`publish`/dist tasks into each release: `backlog:publish` was 210 tasks, now 50). Two things hold the guarantee instead:
 
-1. `run-release.mjs` runs `version` and then `publish` in topological waves over the pending set only; all version waves settle before `check-release-ranges`, and a failed publish wave stops the later waves.
+1. `run-release.mjs` runs `version` in topological waves over the pending set only, all of which settle before `check-release-ranges`. It then runs `publish`'s other prerequisites once for the whole set and starts each `publish` when the pending packages it depends on have succeeded; after a failure no further publish starts.
 2. The `publish` executor refuses any package whose internal `@adhd/*` ranges are ahead of what `published-state.json` records as published (`lib/internal-deps-published.js`, `BUG-RELEASE-ATOMICITY-DEP-RANGE-AHEAD-OF-TARGET-PUBLISH-001`), so a caller that bypasses the waves gets a refusal, not an uninstallable package. A dry run publishes nothing and skips this check.
 
 Never run a bare `nx run-many -t version|publish` for a release: it has no dependency order and writes no release manifest.
@@ -195,6 +195,8 @@ Never run a bare `nx run-many -t version|publish` for a release: it has no depen
 | `backlog:publish` graph                      | 210 tasks, 204 run, 17.8 s wall, 56.6 s CPU, exit non-zero (dependency publishes refused in dry run) | 50 tasks, 5.0 s wall, 10.3 s CPU, exit 0                                                                 |
 | every publishable project pending (69 of 69) | 762 tasks in one `nx` invocation: 129 s wall, 331 s CPU                                              | 7 version waves + 7 publish waves + test gate + build (about 17 `nx` invocations): 231 s wall, 828 s CPU |
 
+The figures above are from a dry run, where no publish waits for the registry.
+
 The new flow wins when a few projects are pending and loses when everything is, because each wave pays Nx startup and
 input hashing again. A cold cache (`nx reset`) made the old graph take 518 s wall and 2,354 s CPU, so cold and warm numbers must
 not be compared with each other.
@@ -203,7 +205,7 @@ Exit code is the gate: `0` = everything versioned/published or skipped; non-zero
 
 **Versioning model:** automatic, registry-driven. A package bumps only when its own built artifact differs from what's published (external-dep/metadata/code changes count; a dependency's version moving does **not** — caret ranges absorb that at install time). Brand-new packages publish at their current version. To force a level, `--bump=minor|major`; to version one package, `nx run <project>:version`.
 
-> **Approval + parallelism:** one browser answers one approval at a time; parallel publishes wait their turn at the approval step only.
+> **Approval + parallelism:** one browser answers one approval at a time; parallel publishes wait their turn at the approval step only. A queued approval gives up after 150 s, so keep `ADHD_RELEASE_PUBLISH_PARALLEL` at twelve or below.
 
 > **Related, but not a publish step — `lint` is now self-healing for dependency-range drift**
 > (BUILD-TOOLING-VERSION-SYNC-DEPS-001). Every project's `lint` target `dependsOn: ["sync-deps"]`
@@ -501,7 +503,7 @@ is the only source of truth for what is published.
 ### `pnpm release:dry` is a preview, not a safety check
 
 `pnpm release:dry` is `run-release.mjs --dry-run`: the same code path as `pnpm release` (pending set, test gate, build,
-version waves, `check-release-ranges`, publish waves) with `ADHD_NX_VERSION_DRY_RUN=1` set before anything
+version waves, `check-release-ranges`, publish) with `ADHD_NX_VERSION_DRY_RUN=1` set before anything
 spawns, `version` and `publish` run with `--dryRun`, and no `sync-global` or clean-room smoke. It
 mints `RELEASE_RUN_TOKEN` and writes the release manifest exactly like `pnpm release`. It is still only a PREVIEW of
 version/publish, so it is not proof a release works end-to-end. Use `pnpm release` for the real thing.
@@ -539,7 +541,7 @@ SAME scoped pipeline as `pnpm release` — never a bare `nx affected -t version`
 2. runs `node tools/nx-plugins/build/executors/smoke-test/run-release.mjs --publish-only --configuration=production`.
    That one script mints the run token, takes the scope from the pending set (`release:pending`), WRITES
    `.adhd/tmp/release-manifest.json` (the manifest the `publish` executor's backstop requires,
-   `tools/nx-plugins/build/lib/release-manifest.js`), then runs `version` and `publish` in dependency waves. The lane,
+   `tools/nx-plugins/build/lib/release-manifest.js`), then runs `version` and `publish` dependency-first. The lane,
    test and build gates already ran in the steps above, so `--publish-only` skips them, and it exits with the publish
    result without `sync-global` or the clean-room smoke.
 
