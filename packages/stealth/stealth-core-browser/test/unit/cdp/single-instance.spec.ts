@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -87,7 +88,12 @@ beforeEach(() => {
     const pid = 7000 + spawned.length;
     run(port, pid);
     // Chrome takes the profile singleton as it starts.
-    rmSync(join(profileDir, 'SingletonLock'), { force: true });
+    // rmSync(force) follows a dangling link and leaves it in place.
+    try {
+      unlinkSync(join(profileDir, 'SingletonLock'));
+    } catch {
+      // no lock yet
+    }
     symlinkSync(`host.local-${pid}`, join(profileDir, 'SingletonLock'));
     return { pid, unref: () => undefined, once: () => undefined };
   };
