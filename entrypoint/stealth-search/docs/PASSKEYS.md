@@ -78,7 +78,7 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 | `--port`, `--user-data-dir` | the defaults every operation uses  | Which Chrome and profile.                                                                           |
 | `--store-dir`               | `~/.adhd/stealth-browser/webauthn` | Where the encrypted passkeys live.                                                                  |
 | `--key-file`                | `store.key` in the store directory | The encryption key, created when missing.                                                           |
-| `--browser-disposal`        | `close`                            | `close` closes a Chrome this call started when no other web page is open; `keep` leaves it running. |
+| `--browser-disposal`        | `keep`                             | `keep` leaves Chrome running for the next call; `close` closes one this call started when no other web page is open. |
 
 `--store-dir` and `--key-file` apply to `importPasskeys` too.
 

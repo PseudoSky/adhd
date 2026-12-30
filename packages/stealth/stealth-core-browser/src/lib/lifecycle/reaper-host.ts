@@ -369,7 +369,11 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
     onClientDisconnect(connectionId: string, reason: DisconnectReason): void {
       drop(connectionId, `disconnect (${reason})`)
     },
-    tick: async () => (keptAlive ? { action: 'keep', reaped: false } : evaluate(deps.shutdownGraceMs)),
+    tick: async () => {
+      if (!keptAlive) return evaluate(deps.shutdownGraceMs)
+      // Still probed: a Chrome the user quit must let the reaper retire.
+      return { action: (await probe()) ? 'keep' : 'none', reaped: false }
+    },
     status,
     chromeReachable: () => chromeUp,
     clients: views,

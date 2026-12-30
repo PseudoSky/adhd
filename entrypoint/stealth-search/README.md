@@ -40,7 +40,7 @@ stealth-search listProviders --pretty
 stealth-search describeProvider --provider github
 ```
 
-Manage the Chrome it drives. The default endpoint is `127.0.0.1:9222`; the examples use `9333` to stay clear of a Chrome you already run.
+Manage the Chrome it drives. The default endpoint is `127.0.0.1:9222`, or the port the profile's Chrome is already running on; the examples use `9333` to stay clear of a Chrome you already run.
 
 ```sh
 stealth-search chromeStatus --cdp-port 9333
@@ -60,7 +60,7 @@ Register the server with an MCP client. Host flags such as `--transport`, `--idl
 ```json
 {
   "mcpServers": {
-    "stealth-search": { "command": "stealth-search-mcp", "args": ["--transport", "stdio", "--idle-shutdown", "120000"] }
+    "stealth-search": { "command": "stealth-search-mcp", "args": ["--transport", "stdio"] }
   }
 }
 ```
@@ -109,7 +109,7 @@ key sits beside the data unless you move it with `--key-file`, and neither prote
 - **Bounded results.** Engine providers cap the serialized list with `maxResultBytes` (default 8192). Whole results are dropped from the tail, and `omitted` counts them.
 - **Typed errors.** Thirteen codes, each with a fixed CLI exit status and an MCP `isError` result. See [docs/ERRORS.md](docs/ERRORS.md).
 - **Tripwire protection.** After a hostile response a provider is locked. A locked provider answers `hitl` and opens no window. `tripwireStatus` lists the locks and `clearTripwire` releases one.
-- **Polite to your session.** `checkChromeActivity` reports open pages and the last history visit before you disturb a human session. `shutdownChrome` closes Chrome only when it is idle. `--idle-shutdown` closes the Chrome the host launched after 120 000 ms by default.
+- **Polite to your session.** `checkChromeActivity` reports open pages and the last history visit before you disturb a human session. `shutdownChrome` closes Chrome only when it is idle. Every run shares one Chrome on one profile and leaves it running; `--idle-shutdown <ms>` closes the Chrome the host launched once it has been idle that long.
 - **Safe defaults.** The Chrome host is restricted to loopback. A fetch resolves the host once and refuses internal addresses with `FETCH_URL_REFUSED`. A non-loopback `--listen-host` needs `--allow-remote-listen`. State files are written owner-only (0600).
 - **Cookie values stay out.** `getPageContext` returns cookie names and counts, never values.
 - **Traced.** Every operation writes `adhd.<op>.start|finish|error` records on both hosts. See [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).

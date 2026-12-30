@@ -15,7 +15,7 @@ macOS is the supported platform: the Chrome-CDP profile default and the process 
 | Chrome profile (`launchChrome`) | `~/Library/Application Support/Google/Chrome-CDP` (the `Chrome-CDP` profile under the Google application-data directory) | `--user-data-dir <path>` |
 | State directory of a launched Chrome (reaper socket, owner record, launch-breaker state) | `<os.tmpdir()>/stealth-browser-<uid>-<port>`, created mode 0700 | none (derived from the port) |
 
-The port default `9222` is the value the Chrome operations use when no port is given. The `launchChrome` operation takes its own `--port` and `--user-data-dir` inputs (`launchChrome --port 9333`); the host flags `--cdp-port` and `--user-data-dir` set the port and the profile when the call gives none. `launchChrome` takes only a port and a profile directory: no binary path and no extra Chrome arguments.
+One profile is served by one Chrome process. With no port given, the Chrome operations use the port the profile's Chrome is already running on; when none is running they use `9222`, or the next free port if something else holds it. A port given while the profile's Chrome runs on another port is refused (`LAUNCH_FAILED`, reason `profile-in-use`). The `launchChrome` operation takes its own `--port` and `--user-data-dir` inputs (`launchChrome --port 9333`); the host flags `--cdp-port` and `--user-data-dir` set the port and the profile when the call gives none. `launchChrome` takes only a port and a profile directory: no binary path and no extra Chrome arguments.
 
 An unsafe or uncreatable state directory does not throw: the Chrome manager runs in degraded mode.
 
@@ -48,8 +48,8 @@ Runtime state files are written owner-only (0600).
 
 | Setting | Default | Flag |
 | --- | --- | --- |
-| Idle shutdown of the Chrome this host launched | `120000` ms | `--idle-shutdown <ms>` |
-| Never close Chrome on idle | off | `--keep-alive` |
+| Idle shutdown of the Chrome this host launched | off | `--idle-shutdown <ms>` |
+| Never close Chrome on idle | on | `--keep-alive` (also overrides `--idle-shutdown`) |
 | Soft-shut Chrome down before the first operation | off | `--restart-browser` |
 | Let a recent Chrome history visit keep Chrome alive | off | `--check-history` |
 

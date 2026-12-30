@@ -48,7 +48,7 @@ vi.mock('../../../src/lib/cdp/targets.js', () => ({
 }));
 vi.mock('../../../src/lib/cdp/session.js', () => ({
   CdpSession: class {
-    async connect() {}
+    connect = vi.fn(async () => undefined);
     async send(method: string) {
       if (method === 'Browser.close') {
         chrome.closes++;
@@ -56,7 +56,7 @@ vi.mock('../../../src/lib/cdp/session.js', () => ({
       }
       return {};
     }
-    close() {}
+    close = vi.fn();
   },
 }));
 vi.mock('../../../src/lib/webauthn/ceremony.js', () => ({

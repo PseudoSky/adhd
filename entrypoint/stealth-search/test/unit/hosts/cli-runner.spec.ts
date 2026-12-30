@@ -377,7 +377,7 @@ describe('CLI runner: lifecycle wiring [search-hosts.13] [search-hosts.15]', () 
       expect(h.hooks[0]?.options['stdinEof']).toBeUndefined()
       expect(h.hooks[0]?.options['forceExitMs']).toBe(5000)
       expect(h.hooks[0]?.target).toBeDefined()
-      expect(h.managers).toEqual([expect.objectContaining({ idleTimeoutMs: 120000, keepAlive: false, checkHistory: false, entryPath: '/fake/core/index.js' })])
+      expect(h.managers).toEqual([expect.objectContaining({ idleTimeoutMs: 120000, keepAlive: true, checkHistory: false, entryPath: '/fake/core/index.js' })])
       expect(h.telemetry).toEqual([{ role: 'cli', logDir: '/logs' }])
       expect(h.configured).toHaveLength(1)
       const cfg = (h.configured[0] as { config: Record<string, unknown>; interaction: unknown }).config

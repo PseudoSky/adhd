@@ -143,8 +143,8 @@ export const HOST_FLAGS: readonly FlagSpec[] = [
   { name: 'listen-port', arg: '<n>', key: 'listenPort', help: 'Port the sse and streaming-http transports bind (MCP host)', shown: String(DEFAULT_LISTEN_PORT), parse: port },
   { name: 'listen-host', arg: '<addr>', key: 'listenHost', help: 'Address the sse and streaming-http transports bind (MCP host); a non-loopback address needs --allow-remote-listen', shown: DEFAULT_LISTEN_HOST, parse: nonEmpty },
   { name: 'allow-remote-listen', key: 'allowRemoteListen', help: 'Allow a non-loopback --listen-host although sse and streaming-http have no authentication (MCP host)' },
-  { name: 'idle-shutdown', arg: '<ms>', key: 'idleShutdownMs', help: 'Close the Chrome this host launched after this many idle milliseconds', shown: String(DEFAULT_IDLE_SHUTDOWN_MS), parse: milliseconds },
-  { name: 'keep-alive', key: 'keepAlive', help: 'Never close Chrome on idle' },
+  { name: 'idle-shutdown', arg: '<ms>', key: 'idleShutdownMs', help: 'Close the Chrome this host launched after this many idle milliseconds (without this flag it is left running)', shown: 'off', parse: milliseconds },
+  { name: 'keep-alive', key: 'keepAlive', help: 'Never close Chrome on idle (the default; overrides --idle-shutdown)' },
   { name: 'restart-browser', key: 'restartBrowser', help: 'Soft-shut Chrome down before the first operation (shutdownChrome)' },
   { name: 'check-history', key: 'checkHistory', help: 'Let a recent Chrome history visit keep Chrome alive' },
   { name: 'monitor', key: 'monitor', help: 'Print the resource usage of the operation on stderr (CLI)' },
@@ -179,7 +179,7 @@ export function defaultHostSettings(): HostSettings {
     allowCdpHosts: [],
     transport: DEFAULT_TRANSPORT,
     idleShutdownMs: DEFAULT_IDLE_SHUTDOWN_MS,
-    keepAlive: false,
+    keepAlive: true,
     restartBrowser: false,
     monitor: false,
     pretty: false,
@@ -270,6 +270,8 @@ export function parseHostFlags(argv: readonly string[], _host: HostKind, options
     ;(settings as unknown as Record<string, unknown>)[spec.key] = v
     given.add(spec.key)
   }
+  // One Chrome serves every run: closing it on idle is opt-in, and asking for an idle window is asking for that.
+  if (given.has('idleShutdownMs') && !given.has('keepAlive')) settings.keepAlive = false
   const tokens = [...program.args]
   const valueFlags = options.valueFlags ?? new Set<string>()
   // A help token is a help request unless it is the VALUE of an operation flag (`search --query -h`) or follows a `--`.

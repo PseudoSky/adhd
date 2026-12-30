@@ -1,6 +1,6 @@
 /**
  * Launch failsafes of src/lib/cdp/browser.ts (`launchChrome`,
- * `ensureChromeRunning`): idempotent launch, the O_EXCL per-port launch lock
+ * `ensureChromeRunning`): idempotent launch, the O_EXCL per-profile launch lock
  * over a shared in-memory filesystem, the 10 s CDP bound, detached spawn; and
  * the ChromeManager auto-start on top of it (first use launches, default host,
  * self-heal, fast path, hide windows, isReady).
@@ -192,7 +192,7 @@ describe('8468f7b1 [chrome-lifecycle.1] ensureChromeRunning and the O_EXCL launc
     expect(sim.fs.existsSync(LOCK)).toBe(false)
   })
 
-  it('uses one lock per port', async () => {
+  it('uses one lock per profile', async () => {
     // [fs-035]
     sim.startMs = 300
     const a = mod.ensureChromeRunning(opts)

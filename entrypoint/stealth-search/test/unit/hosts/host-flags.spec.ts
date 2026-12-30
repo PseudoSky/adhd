@@ -103,7 +103,9 @@ describe('host flags: every flag of the table [search-hosts.16]', () => {
       expect(sample).toBeDefined()
       const argv = sample?.raw === undefined ? [`--${flag.name}`] : [`--${flag.name}`, sample.raw]
       const out = parse(...argv)
-      const expected: HostSettings = { ...defaultHostSettings(), [flag.key]: sample?.value }
+      // An idle window is a request to close on idle, so --idle-shutdown also turns keep-alive off.
+      const implied = flag.key === 'idleShutdownMs' ? { keepAlive: false } : {}
+      const expected: HostSettings = { ...defaultHostSettings(), ...implied, [flag.key]: sample?.value }
       expect(out.settings).toEqual(expected)
       expect([...out.given]).toEqual([flag.key])
       expect(out.operation).toBeUndefined()
@@ -147,8 +149,14 @@ describe('host flags: defaults [search-hosts.6]', () => {
     expect([s.cooldownCaptchaMs, s.cooldownRateMs, s.cooldownBannedMs]).toEqual([30000, 20000, 60000])
     expect(s.maxConcurrent).toBe(2)
     expect(s.maxSiblings).toBe(4)
-    expect([s.keepAlive, s.restartBrowser, s.checkHistory, s.monitor, s.pretty, s.verbose]).toEqual([false, false, false, false, false, false])
+    expect([s.keepAlive, s.restartBrowser, s.checkHistory, s.monitor, s.pretty, s.verbose]).toEqual([true, false, false, false, false, false])
     expect(parse().given.size).toBe(0)
+  })
+
+  it('Chrome stays running between runs unless --idle-shutdown asks for it to be closed', () => {
+    expect(parse().settings.keepAlive).toBe(true)
+    expect(parse('--idle-shutdown', '45000').settings).toMatchObject({ keepAlive: false, idleShutdownMs: 45000 })
+    expect(parse('--idle-shutdown', '45000', '--keep-alive').settings.keepAlive).toBe(true)
   })
 
   it('checkHistory is off for the search host unless --check-history is passed (a recent history visit must not keep a search Chrome alive)', () => {
@@ -164,7 +172,7 @@ describe('host flags: defaults [search-hosts.6]', () => {
     expect(line('listen-port')).toContain('(default 3100)')
     expect(line('listen-host')).toContain('(default 127.0.0.1)')
     expect(line('transport')).toContain('(default stdio)')
-    expect(line('idle-shutdown')).toContain('(default 120000)')
+    expect(line('idle-shutdown')).toContain('(default off)')
     expect(line('tripwire-ttl-ms')).toContain('(default 7200000)')
     expect(line('cooldown-captcha-ms')).toContain('(default 30000)')
     expect(line('cooldown-rate-ms')).toContain('(default 20000)')

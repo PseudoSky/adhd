@@ -287,7 +287,7 @@ describe('8468f7b1 AC2 [tests-unit-core.1] ensureChromeRunning', () => {
     expect(m.spawn).not.toHaveBeenCalled()
   })
 
-  it('takes the exclusive per-port lock, launches, then releases the lock', async () => {
+  it('takes the exclusive per-profile lock, launches, then releases the lock', async () => {
     const { ensureChromeRunning } = await loadFresh()
     m.spawn.mockReturnValue(fakeChild(555))
     // initial check, re-check under lock, launchChrome check: all down; then up while polling

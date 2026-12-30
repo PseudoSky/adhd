@@ -4,7 +4,7 @@
  *
  * Eight agents start at the same moment on one machine: eight ChromeManagers
  * over ONE shared in-memory filesystem race the real `ensureChromeRunning`
- * (O_EXCL per-port launch lock, 10 s CDP bound, 15 s stale-lock reclaim).
+ * (O_EXCL per-profile launch lock, 10 s CDP bound, 15 s stale-lock reclaim).
  * Exactly one Chrome is spawned; the default host is 127.0.0.1:9222; a Chrome
  * whose CDP never answers within 10 s fails as CHROME_UNREACHABLE_AFTER_LAUNCH;
  * a loser waits (bounded) for the winner; a lock older than 15 s is reclaimed.
