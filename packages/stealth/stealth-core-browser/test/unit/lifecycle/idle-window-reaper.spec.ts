@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { createReaperHost } from '../../../src/lib/lifecycle/reaper-host.js';
 
-function host() {
+function host(historyRecent = false) {
   let now = 1_000_000;
   const kills: number[] = [];
   const reaper = createReaperHost({
@@ -17,7 +17,7 @@ function host() {
     now: () => now,
     probeChrome: async () => true,
     countHttpPages: async () => 0,
-    historyRecent: () => false,
+    historyRecent: () => historyRecent,
     closeAllPageTargets: async () => undefined,
     killProcessGroup: async (pid) => void kills.push(pid),
     killChrome: async () => undefined,
@@ -76,6 +76,15 @@ describe('the idle window outlives the process that used Chrome', () => {
     await h.run('a', { idleTimeoutMs: 5_000 });
     await expect(h.reapedAfter(29_000)).resolves.toBe(false);
     await expect(h.reapedAfter(2_000)).resolves.toBe(true);
+  });
+
+  it('keeps the history setting of a run after it has exited', async () => {
+    const off = host(true);
+    await off.run('a', { checkHistory: false });
+    await expect(off.reapedAfter(121_000)).resolves.toBe(true);
+    const on = host(true);
+    await on.run('a', { checkHistory: true });
+    await expect(on.reapedAfter(121_000)).resolves.toBe(false);
   });
 
   it("keeps a host's idle timer from closing a Chrome another run just used", async () => {

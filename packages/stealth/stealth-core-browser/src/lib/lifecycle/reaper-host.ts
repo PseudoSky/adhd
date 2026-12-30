@@ -174,6 +174,8 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
   let lastPinAt: number | null = deps.now()
   /** The newest client that said either way: true stops the ticker from closing Chrome; an explicit request still may. */
   let keptAlive = false
+  /** The history setting of the newest client that stated one; it still applies once every client has left. */
+  let statedCheckHistory = checkHistoryDefault
   /** How long the idle windows of departed clients still run: a CLI run exits long before its idle timeout does. */
   let idleUntil = 0
   let chromeUp = false
@@ -289,8 +291,8 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         chromeUp: up,
         httpPageCount: await httpPages(),
         // The history database is only read when the tier is enabled.
-        historyRecent: historyTierEnabled(clients, checkHistoryDefault) ? history() : false,
-        checkHistoryDefault,
+        historyRecent: historyTierEnabled(clients, statedCheckHistory) ? history() : false,
+        checkHistoryDefault: statedCheckHistory,
         scope,
         ownerValid: valid,
         lastPinAt,
@@ -337,6 +339,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         if (!hello) return fail(id, RPC_INVALID_PARAMS, 'hello expects { pid: number | null, checkHistory?: boolean }')
         const prev = registry.get(ctx.connectionId)
         if (hello.keepAlive !== undefined) keptAlive = hello.keepAlive
+        if (hello.checkHistory !== undefined) statedCheckHistory = hello.checkHistory
         registry.set(ctx.connectionId, {
           pid: hello.pid,
           checkHistory: hello.checkHistory ?? checkHistoryDefault,
