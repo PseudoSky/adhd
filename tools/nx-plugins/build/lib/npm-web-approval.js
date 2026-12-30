@@ -4,7 +4,17 @@
  * passkey through `stealth-search auth`. Without that CLI there is nothing to answer with, and callers run npm as usual.
  */
 const { spawn, spawnSync } = require('node:child_process');
-const { cpSync, existsSync, renameSync, rmSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const {
+  cpSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} = require('node:fs');
 const { join } = require('node:path');
 
 const SHIM = join(__dirname, 'npm-force-tty.cjs');
@@ -19,6 +29,26 @@ const PROJECT = 'entrypoint/stealth-search';
 const SNAPSHOT = `${PROJECT}/tmp/approval-cli`;
 
 const inCi = (env) => Boolean(env.CI) && env.CI !== 'false';
+
+// Written into the snapshot: which build of the project it was compiled from.
+const STAMP = '.built-from';
+
+function hashOf(dir) {
+  const hash = createHash('sha256');
+  for (const name of readdirSync(dir, { recursive: true }).sort()) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) hash.update(name).update(readFileSync(path));
+  }
+  return hash.digest('hex');
+}
+
+/** True when the built project differs from the one the snapshot was compiled from. No build to compare: false. */
+function isStale(workspaceRoot) {
+  const dist = join(workspaceRoot, PROJECT, 'dist');
+  const stamp = join(workspaceRoot, SNAPSHOT, STAMP);
+  if (!existsSync(join(dist, 'api.d.ts'))) return false;
+  return !existsSync(stamp) || readFileSync(stamp, 'utf8') !== hashOf(dist);
+}
 
 /**
  * Compile the CLI into the snapshot. The project and its dependencies must already be built: the CLI reads the
@@ -53,6 +83,7 @@ function buildApprovalCli(workspaceRoot, env = process.env) {
       '--noEmitOnError',
     ]) && run([`${PROJECT}/scripts/bake-operations.mjs`, next]);
   if (built) {
+    writeFileSync(join(next, STAMP), hashOf(dist));
     rmSync(final, { recursive: true, force: true });
     try {
       renameSync(next, final);
@@ -64,7 +95,7 @@ function buildApprovalCli(workspaceRoot, env = process.env) {
   return existsSync(join(final, 'bin/cli.js'));
 }
 
-/** The CLI that answers approval links, building it if absent; null when there is none. Local releases only. */
+/** The CLI that answers approval links, built if absent or stale; null when there is none. Local releases only. */
 function approvalCli(workspaceRoot, env = process.env) {
   if (inCi(env)) return null;
   if (env.ADHD_NPM_APPROVE_CLI)
@@ -72,7 +103,10 @@ function approvalCli(workspaceRoot, env = process.env) {
       ? env.ADHD_NPM_APPROVE_CLI
       : null;
   const cli = join(workspaceRoot, SNAPSHOT, 'bin/cli.js');
-  return existsSync(cli) || buildApprovalCli(workspaceRoot, env) ? cli : null;
+  // A rebuild that fails leaves the old snapshot, which still answers.
+  if (!existsSync(cli) || isStale(workspaceRoot))
+    buildApprovalCli(workspaceRoot, env);
+  return existsSync(cli) ? cli : null;
 }
 
 function answer(cli, url, env) {

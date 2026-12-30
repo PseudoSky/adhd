@@ -11,7 +11,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,4 +100,40 @@ test('no CLI, or a CI run, means no approval', () => {
     approvalCli('/x', { ADHD_NPM_APPROVE_CLI: here, CI: 'true' }),
     null,
   );
+});
+
+test('a CLI snapshot older than the built project is rebuilt; with no build, it is kept', () => {
+  const root = mkdtempSync(join(tmpdir(), 'npm-approval-snapshot-'));
+  try {
+    const put = (path, text) => {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    const project = 'entrypoint/stealth-search';
+    // Stands in for tsc: the compiled CLI carries whatever the built project holds now, and counts the compiles.
+    put(
+      'node_modules/typescript/bin/tsc',
+      `const fs = require('node:fs');
+       const out = process.argv[process.argv.indexOf('--outDir') + 1];
+       fs.mkdirSync(out + '/bin', { recursive: true });
+       fs.copyFileSync('${project}/dist/api.d.ts', out + '/bin/cli.js');
+       fs.appendFileSync('compiles', '.');`,
+    );
+    put(`${project}/scripts/bake-operations.mjs`, '');
+    put(`${project}/dist/api.d.ts`, 'first');
+    const read = () => readFileSync(approvalCli(root, {}), 'utf8');
+
+    assert.equal(read(), 'first');
+    assert.equal(read(), 'first');
+    assert.equal(readFileSync(join(root, 'compiles'), 'utf8'), '.');
+
+    put(`${project}/dist/api.d.ts`, 'second');
+    assert.equal(read(), 'second');
+
+    // A release empties dist while it builds: the snapshot is what answers then.
+    rmSync(join(root, project, 'dist'), { recursive: true });
+    assert.equal(read(), 'second');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
