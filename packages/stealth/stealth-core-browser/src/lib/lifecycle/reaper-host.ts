@@ -9,7 +9,7 @@
  *
  * Presence is one held connection per client: the registry is an in-memory
  * `Map<connectionId, client>` (no presence file, no lease, no heartbeat).
- * A client registers with `hello{pid, checkHistory}` (registration is NOT
+ * A client registers with `hello{pid, checkHistory, keepAlive}` (registration is NOT
  * activity), stamps `lastActivityAt` only through the `activity` notification
  * (host clock), and leaves through `release` or by disconnecting — a client
  * killed with `kill -9` disconnects when the kernel closes its socket, so it
@@ -151,14 +151,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
-/** `hello` params: `{ pid: positive integer | null, checkHistory?: boolean }`; anything else is malformed. */
-function parseHello(params: unknown): { pid: number | null; checkHistory: boolean | undefined } | null {
+/** `hello` params: `{ pid: positive integer | null, checkHistory?: boolean, keepAlive?: boolean }`; anything else is malformed. */
+function parseHello(params: unknown): { pid: number | null; checkHistory: boolean | undefined; keepAlive: boolean | undefined } | null {
   if (!isRecord(params)) return null
-  const { pid, checkHistory } = params
+  const { pid, checkHistory, keepAlive } = params
   const pidOk = pid === null || (typeof pid === 'number' && Number.isInteger(pid) && pid > 0)
   const chOk = checkHistory === undefined || typeof checkHistory === 'boolean'
-  if (!pidOk || !chOk) return null
-  return { pid: pid as number | null, checkHistory: checkHistory as boolean | undefined }
+  const kaOk = keepAlive === undefined || typeof keepAlive === 'boolean'
+  if (!pidOk || !chOk || !kaOk) return null
+  return { pid: pid as number | null, checkHistory: checkHistory as boolean | undefined, keepAlive: keepAlive as boolean | undefined }
 }
 
 export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
@@ -168,6 +169,8 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
   const siblingThreshold = deps.siblingThreshold ?? 4
   const registry = new Map<string, ClientEntry>()
   let lastPinAt: number | null = deps.now()
+  /** The newest client that said either way: true stops the ticker from closing Chrome; an explicit request still may. */
+  let keptAlive = false
   let chromeUp = false
   /** The evaluation in flight and the question it answers (grace window + excluded caller). */
   let reaping: { key: string; promise: Promise<ReapOutcome> } | null = null
@@ -325,6 +328,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
         const hello = parseHello(req.params)
         if (!hello) return fail(id, RPC_INVALID_PARAMS, 'hello expects { pid: number | null, checkHistory?: boolean }')
         const prev = registry.get(ctx.connectionId)
+        if (hello.keepAlive !== undefined) keptAlive = hello.keepAlive
         registry.set(ctx.connectionId, {
           pid: hello.pid,
           checkHistory: hello.checkHistory ?? checkHistoryDefault,
@@ -365,7 +369,7 @@ export function createReaperHost(deps: ReaperHostDeps): ReaperHost {
     onClientDisconnect(connectionId: string, reason: DisconnectReason): void {
       drop(connectionId, `disconnect (${reason})`)
     },
-    tick: () => evaluate(deps.shutdownGraceMs),
+    tick: async () => (keptAlive ? { action: 'keep', reaped: false } : evaluate(deps.shutdownGraceMs)),
     status,
     chromeReachable: () => chromeUp,
     clients: views,

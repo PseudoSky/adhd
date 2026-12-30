@@ -8,7 +8,7 @@
  * both implement it.
  *
  * Link rules (SPEC-single-pass-lifecycle.md 3.4): one held connection per
- * client; `hello{pid, checkHistory}` on connect (registration, not activity);
+ * client; `hello{pid, checkHistory, keepAlive}` on connect (registration, not activity);
  * `activity()` is fire-and-forget and the ONLY activity sender is the
  * manager's `bump()`; re-ensure happens only on `ready()`, on a `bump()` /
  * `withBrowser` settle while the link is down and Chrome is reachable, and on
@@ -77,6 +77,8 @@ export interface ProxyReaperLinkConfig {
   stateDir: string
   pid: number
   checkHistory: boolean
+  /** true: this client's Chrome is not to be closed for being idle. */
+  keepAlive?: boolean
   idleTimeoutMs: number
   shutdownGraceMs: number
   orphanWindowMs: number
@@ -244,7 +246,7 @@ export function createProxyReaperLink(cfg: ProxyReaperLinkConfig): ReaperLink {
     })
     current = conn
     // Queued by the dial and delivered as the first frame once the connection is up.
-    const hello = await conn.send({ jsonrpc: '2.0', id: `hello-${++seq}`, method: 'hello', params: { pid: cfg.pid, checkHistory: cfg.checkHistory } })
+    const hello = await conn.send({ jsonrpc: '2.0', id: `hello-${++seq}`, method: 'hello', params: { pid: cfg.pid, checkHistory: cfg.checkHistory, ...(cfg.keepAlive === undefined ? {} : { keepAlive: cfg.keepAlive }) } })
     if (hello.error) {
       drop(conn)
       lastError = lifecycleErrors.reaperUnavailable(

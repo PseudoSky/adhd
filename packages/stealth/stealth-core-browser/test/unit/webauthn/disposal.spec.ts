@@ -11,13 +11,16 @@ import {
 } from '../../../src/lib/webauthn/authenticate.js';
 
 describe('shouldCloseBrowser', () => {
-  it('closes only a Chrome this call started with no other web page open, unless asked to keep it', () => {
+  it('closes only on request, and only a Chrome this call started with no other web page open', () => {
     expect(
       shouldCloseBrowser({
         launched: true,
         disposal: undefined,
         otherPages: 0,
       }),
+    ).toBe(false);
+    expect(
+      shouldCloseBrowser({ launched: true, disposal: 'close', otherPages: 0 }),
     ).toBe(true);
     expect(
       shouldCloseBrowser({ launched: false, disposal: 'close', otherPages: 0 }),

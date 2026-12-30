@@ -94,9 +94,18 @@ export function isManagedAt(host: string, port: number): boolean {
   return managersAt(host, port).some((m) => m.isReady)
 }
 
-/** The soft shutdown of every live manager of the Chrome at `host:port` (a no-op when there is none). */
+/**
+ * The soft shutdown of the Chrome at `host:port`: every live manager of it, or, in a process that holds none (a CLI run
+ * closing what an earlier one left running), a new one that asks the reaper. Only a loopback Chrome is this machine's to close.
+ */
 export async function shutdownIdleAt(host: string, port: number): Promise<void> {
-  await Promise.all(managersAt(host, port).map((m) => m.shutdownIfIdle()))
+  const live = managersAt(host, port)
+  if (live.length > 0) {
+    await Promise.all(live.map((m) => m.shutdownIfIdle()))
+    return
+  }
+  if (host !== '127.0.0.1' && host !== 'localhost') return
+  await managerFor(host, port).closeIfIdle()
 }
 
 /** Run `fn` on every live manager; every one runs, and the first failure is rethrown afterwards. */

@@ -224,7 +224,7 @@ export async function shutdownChrome(input?: ChromeEndpointInput): Promise<Shutd
   const { host, port, cdpHost } = await resolveVerbEndpoint(input)
   let ok = true
   try {
-    await shutdownIdleAt(host, port)
+    if (await isChromeReachable(cdpHost)) await shutdownIdleAt(host, port)
   } catch {
     // A soft shutdown never throws; `ok: false` records that it failed and `running` tells what is left.
     ok = false

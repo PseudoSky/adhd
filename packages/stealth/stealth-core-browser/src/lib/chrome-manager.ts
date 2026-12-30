@@ -194,6 +194,7 @@ export class ChromeManager {
         stateDir: dir,
         pid: process.pid,
         checkHistory: this.checkHistory,
+        keepAlive: this.keepAlive,
         idleTimeoutMs: this.idleTimeoutMs,
         shutdownGraceMs: this.shutdownGraceMs,
         orphanWindowMs: this.orphanWindowMs,
@@ -373,6 +374,16 @@ export class ChromeManager {
     await this.softReap()
   }
 
+  /**
+   * An explicit request to close this Chrome if idle, from a process that may not have used it yet: it joins the reaper
+   * (which holds the record of who launched Chrome and sees the other clients) and then asks it.
+   */
+  async closeIfIdle(): Promise<void> {
+    this.wire()
+    await this.ensureLink()
+    await this.softReap()
+  }
+
   /** Leave the reaper registry (the process may live on; its next `ready()` re-registers). Never throws. */
   async release(): Promise<void> {
     if (!this.link) return
@@ -391,6 +402,11 @@ export class ChromeManager {
     } finally {
       this.bump()
     }
+  }
+
+  /** True when this process started the Chrome it manages (rather than attaching to a running one). */
+  get ownsChrome(): boolean {
+    return this.owned
   }
 
   get isReady(): boolean {

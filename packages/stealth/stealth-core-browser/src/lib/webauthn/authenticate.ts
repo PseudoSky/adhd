@@ -1,14 +1,15 @@
 /**
  * @adhd/stealth-core-browser: src/lib/webauthn/authenticate.ts
  *
- * The whole flow on a real Chrome: the same port and profile as every other verb, so the sites signed in there stay signed in;
- * one ceremony at a time per port across processes; one foreground tab. A Chrome this call started is closed cleanly
- * afterwards (so cookies are written) unless another web page is open in it. A Chrome that was already running is left alone.
+ * The whole flow on a real Chrome: the same managed instance, port and profile as every other verb, so the sites signed in
+ * there stay signed in; one ceremony at a time per port across processes; one foreground tab. The Chrome is left running for
+ * the next call. With `browserDisposal: 'close'`, one this call started is closed cleanly (so cookies are written) unless
+ * another web page is open in it. A Chrome that was already running is never closed.
  */
 import { join } from 'node:path';
 import {
   DEFAULT_CDP_PORT,
-  ensureChromeRunning,
+  selectLaunchPort,
   systemProcessProbe,
 } from '../cdp/browser.js';
 import { CdpSession } from '../cdp/session.js';
@@ -20,6 +21,7 @@ import {
   listPageTargetsOnly,
 } from '../cdp/targets.js';
 import { countActiveWebPages } from '../lifecycle/page-tier.js';
+import { managerFor } from '../managers.js';
 import { assertCeremonyUrl, runCeremony } from './ceremony.js';
 import { withFileLock } from './lock.js';
 import { openPasskeyStore } from './store.js';
@@ -53,7 +55,7 @@ async function onBrowser(
   }
 }
 
-/** Only a Chrome this call started, that nothing else has a web page open in, is closed. */
+/** Closed only on request, and only a Chrome this call started that nothing else has a web page open in. */
 export function shouldCloseBrowser(state: {
   launched: boolean;
   disposal: 'close' | 'keep' | undefined;
@@ -61,7 +63,7 @@ export function shouldCloseBrowser(state: {
 }): boolean {
   return (
     state.launched &&
-    state.disposal !== 'keep' &&
+    state.disposal === 'close' &&
     (state.otherPages === 0 || state.otherPages === 'unreachable')
   );
 }
@@ -120,14 +122,16 @@ export async function authenticate(
     timeoutMs + 30_000,
     async () => {
       // Unset port and profile mean the library defaults, the ones search and launchChrome use.
-      const { port: used, pid } = await ensureChromeRunning({
+      const { port: used, reachable } = await selectLaunchPort({
         ...(options.port === undefined ? {} : { port: options.port }),
         ...(options.userDataDir === undefined
           ? {}
           : { profileDir: options.userDataDir }),
-        quiet: true,
       });
       const cdpHost = `127.0.0.1:${used}`;
+      const manager = managerFor('127.0.0.1', used, options.userDataDir);
+      await manager.ready();
+      const launched = !reachable && manager.ownsChrome;
       let ownTarget: string | undefined;
       try {
         // Foreground within its own window: a background tab has no focus. The window itself stays minimized.
@@ -168,7 +172,7 @@ export async function authenticate(
         );
         if (
           shouldCloseBrowser({
-            launched: pid !== null,
+            launched,
             disposal: options.browserDisposal,
             otherPages,
           })
