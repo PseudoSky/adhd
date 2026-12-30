@@ -372,16 +372,16 @@
     "publishedFromRef": "1fb319ac51df3a145e8ff58ca51820424f04bd96"
   },
   "@adhd/stealth-core-browser": {
-    "version": "0.1.2",
-    "normalizedHash": "sha256:ff586992b7ebb332d84e1b2db193ed8f4d6c275bd2fa310db2209ba783670367",
-    "publishedIntegrity": "sha512-GW2bgE+1ZnIAbk4679UangwSGe1K/EufXjqfNFTyofxGnUB+k5kKjz/ZhbwQagPIHXJawCrLAX3amEYO30J4Og==",
-    "publishedFromRef": "ce9046da8f459740b009e0e374d602443f9390ae"
+    "version": "0.1.3",
+    "normalizedHash": "sha256:4e4b3191b901c70269b086ad06505f51518e871fabaea09377770dcec0aada72",
+    "publishedIntegrity": "sha512-vm2T7cYg+hsPmY9ITR9vDYpUVZmwq1Vv2UwUKv/GAaQBoQguDxn6e4DhoESCSpOmYrButO+OpzCRuzssphRMKA==",
+    "publishedFromRef": "5b25b7d9676270c2d330e8273db448a8e7a12fa7"
   },
   "@adhd/stealth-search": {
-    "version": "0.1.1",
-    "normalizedHash": "sha256:e9295c8f3a4923e282c5279aa4f04aee302d0452624f58293b0691dd58769512",
-    "publishedIntegrity": "sha512-oTy7q6/0f3ARE391k16LoSWjIievu5zBftofdbhvKrj/1cJ2qchnhtG+FQ5ZUh56gQozk3BSb/1oLmmoWqVG2g==",
-    "publishedFromRef": "ce9046da8f459740b009e0e374d602443f9390ae"
+    "version": "0.1.2",
+    "normalizedHash": "sha256:ecdf4034c7b0f5604f0a6cd7680fbe1492441f00196d98f78a15e2dec2634818",
+    "publishedIntegrity": "sha512-Z7IkyKA1Lup732AlLL+dlGHW6Qw+kqRX0sp9VxQbm2b97dHEMBQt+hsX0y8Qt+vZe5MuzannYClO2N2SUjMCSA==",
+    "publishedFromRef": "5b25b7d9676270c2d330e8273db448a8e7a12fa7"
   },
   "@adhd/ui-react-base-hooks": {
     "version": "2.3.6",

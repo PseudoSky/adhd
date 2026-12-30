@@ -880,7 +880,7 @@ importers:
         specifier: ^0.4.4
         version: 0.4.4
       '@adhd/stealth-core-browser':
-        specifier: ^0.1.2
+        specifier: ^0.1.3
         version: link:../../packages/stealth/stealth-core-browser
       '@modelcontextprotocol/sdk':
         specifier: ^1.29.0
