@@ -1166,11 +1166,12 @@ const commands = (record) => Object.keys(record.subprocess.byCommand);
 const npmPublish = (record) =>
   commands(record).filter((c) => c.startsWith('npm publish '));
 
-test('metrics: an approved publish records npm, the auth CLI, its lock wait and ceremony, and the verify', async (t) => {
+test('metrics: an approved publish records npm, approval lock wait and ceremony, and the verify', async (t) => {
   const record = await publishRecord(t, { ms: 5000, lockWaitMs: 3000 });
   assert.equal(npmPublish(record).length, 1);
-  assert.equal(record.subprocess.byCommand['stealth-search auth'].ms, 5000);
   assert.ok(commands(record).includes('registry verify'));
+  assert.equal(record.subprocess.count, commands(record).length);
+  assert.equal(record.phases.approval, undefined);
   assert.equal(record.phases['approval: lock wait'], 3000);
   assert.equal(record.phases['approval: ceremony'], 2000);
   assert.doesNotMatch(JSON.stringify(record), /https?:/);
@@ -1178,7 +1179,7 @@ test('metrics: an approved publish records npm, the auth CLI, its lock wait and 
 
 test('metrics: a CLI that reports no lock wait gets no invented split', async (t) => {
   const record = await publishRecord(t, { ms: 5000 });
-  assert.equal(record.subprocess.byCommand['stealth-search auth'].ms, 5000);
+  assert.equal(record.phases.approval, 5000);
   assert.equal(record.phases['approval: ceremony'], undefined);
 });
 
@@ -1186,7 +1187,7 @@ test('metrics: a publish without approval still records npm and the verify', asy
   const record = await publishRecord(t, undefined);
   assert.equal(npmPublish(record).length, 1);
   assert.ok(commands(record).includes('registry verify'));
-  assert.ok(!commands(record).includes('stealth-search auth'));
+  assert.equal(record.phases.approval, undefined);
 });
 
 test('metrics: addPhase adds a measured duration without moving the checkpoint', () => {

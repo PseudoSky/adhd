@@ -93,8 +93,9 @@ npm's approval page offers a checkbox that stops it asking again for a few minut
 minutes"). The task ticks it before approving, so the other publishes of a release go through without a ceremony each,
 and prints `publish: approval cooldown checkbox: <outcome>`. A page without the box is approved as usual.
 
-Each publish record in `metrics.json` times `npm publish`, `stealth-search auth` (part of npm's time, as npm waits for
-it) and `registry verify`; the phases `approval: lock wait` and `approval: ceremony` split the approval.
+Each publish record in `metrics.json` times `npm publish` and `registry verify`. npm waits for the approval, so the
+phases `approval: lock wait` and `approval: ceremony` say how much of npm's time that was (`approval` if the CLI does not
+report its wait).
 
 This is **local only**. With `CI` set it is off, and CI is not set up for it.
 

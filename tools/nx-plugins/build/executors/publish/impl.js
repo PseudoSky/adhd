@@ -419,18 +419,15 @@ async function settleExistingVersion({
 }
 
 /**
- * The approval CLI runs while npm waits for it, so its time is part of npm's, not additional to it. The phases split
- * it into waiting for another approval to finish and the ceremony itself, when the CLI says how long it waited.
+ * The approval CLI runs while npm waits for it, so its time is inside npm's: it is recorded as phases, not as another
+ * subprocess. When the CLI says how long it waited for another approval to finish, that is split from the ceremony.
  */
 function recordApproval(rec, approval) {
   if (!approval) return;
-  rec.subprocess('stealth-search auth', approval.ms);
-  if (approval.lockWaitMs === undefined) return;
-  rec.addPhase('approval: lock wait', approval.lockWaitMs);
-  rec.addPhase(
-    'approval: ceremony',
-    Math.max(0, approval.ms - approval.lockWaitMs),
-  );
+  const { ms, lockWaitMs } = approval;
+  if (lockWaitMs === undefined) return rec.addPhase('approval', ms);
+  rec.addPhase('approval: lock wait', lockWaitMs);
+  rec.addPhase('approval: ceremony', Math.max(0, ms - lockWaitMs));
 }
 
 async function run(options, context) {

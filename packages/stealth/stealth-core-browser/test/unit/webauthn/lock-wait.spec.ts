@@ -2,7 +2,8 @@
  * guards: a call that queued behind another authentication cannot tell that wait from its own ceremony
  * tier: S (the lock and the store are real files in a scratch directory; the browser is mocked)
  * cites: backlog a44cc739
- * teeth: red: npx vitest run test/unit/webauthn/lock-wait.spec.ts -> 1 failed with the wait measured inside the lock
+ * teeth: red: lock.ts passing `fn(0)` instead of the measured wait; npx vitest run test/unit/webauthn/lock-wait.spec.ts
+ *   -> 1 failed, 1 passed
  */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
