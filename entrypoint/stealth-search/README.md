@@ -2,7 +2,7 @@
 
 > Search and read the web through your own Chrome, as a CLI or MCP server, with typed errors and a tripwire.
 
-Twelve providers, eleven operations, two bins: `stealth-search` and `stealth-search-mcp`. Ask for hits from DuckDuckGo, GitHub, npm, arXiv and more, or read any URL as markdown. The work runs in a real Chrome profile that you own, on your machine.
+Twelve providers, eleven operations (plus two command-line passkey commands), two bins: `stealth-search` and `stealth-search-mcp`. Ask for hits from DuckDuckGo, GitHub, npm, arXiv and more, or read any URL as markdown. The work runs in a real Chrome profile that you own, on your machine.
 
 Install with `pnpm add @adhd/stealth-search`. Node.js 22.5 or newer. macOS is the supported platform.
 
@@ -71,6 +71,36 @@ Every MCP tool takes its input wrapped in `data`. A `tools/call` for a DuckDuckG
 
 `{"method":"tools/call","params":{"name":"stealth_search","arguments":{"data":{"provider":"duckduckgo","query":"headless chrome detection","qualifier":"site:developer.chrome.com"}}}}`
 
+## Passkeys (WebAuthn)
+
+`auth` opens any https (or localhost) page that asks for a passkey and answers it with a virtual authenticator. It uses
+the same Chrome profile and port as search and `launchChrome`. Both commands are command line only; the MCP
+server does not offer them.
+
+The full capture, import, troubleshooting and security guide is [docs/PASSKEYS.md](docs/PASSKEYS.md).
+
+- **Register once:** `stealth-search auth <url> --visibility foreground`. Sign in, add a security key, finish every step the site asks for, then close the window.
+  Stay in the tab that opens: a new tab or popup has no virtual key. The store is checked before the window opens, the
+  key is saved as soon as it is created, and `registered` is reported only once it is on disk. Then check that the site
+  lists it: the tool cannot see whether the site kept it.
+- **Use it:** `stealth-search auth <url>`. Add `--click <selector>` if the page needs a button press first.
+- **Import:** `stealth-search importPasskeys <file>` reads an unencrypted CDP credential list, Bitwarden JSON export or
+  FIDO CXF document. Delete the export afterwards.
+
+The outcome is `registered`, `signed`, `needs_action` or `closed`. `needs_action` returns after the deadline
+(`--timeout-ms`) with the page's visible fields, buttons and text, so you can see what to click or fill. Field values are
+never returned, and that page text is untrusted content. `signed` means the browser answered; it does not prove the site
+accepted the answer.
+
+While `auth` runs, the tab sees only the virtual authenticator: a hardware key or Touch ID does not work in that window.
+If signing in needs one of those, sign in first with
+`stealth-search launchChrome`.
+
+**Security.** The sites you sign in to for `auth` are signed in for every other operation too, so a page read with
+`search` or `fetch` in the browser can be read as you. Whoever can run `auth` as you can approve requests for every site you registered, including a request
+someone else started and sent you as a link. Passkeys are stored encrypted in `~/.adhd/stealth-browser/webauthn`, but the
+key sits beside the data unless you move it with `--key-file`, and neither protects against programs running as you.
+
 ## Features
 
 - **Search or read.** `search` queries a provider. The `fetch` provider renders a URL as markdown, windowed by `offset` and `maxContentSize`, and reads PDFs too (capped at 32 MiB and 30 s).
@@ -90,30 +120,30 @@ Provider status: the `google` result parsers are provisional. They are verified 
 
 One set of eleven operations, three ways in.
 
-| Operation | CLI | MCP tool |
-| --- | --- | --- |
-| Search a provider or fetch a URL as markdown | `search` | `stealth_search` |
-| List the providers | `listProviders` | `stealth_listProviders` |
-| Describe one provider | `describeProvider` | `stealth_describeProvider` |
-| List providers locked by the tripwire | `tripwireStatus` | `stealth_tripwireStatus` |
-| Release a locked provider | `clearTripwire` | `stealth_clearTripwire` |
-| Report whether Chrome answers on the endpoint | `chromeStatus` | `stealth_chromeStatus` |
-| Start the managed Chrome | `launchChrome` | `stealth_launchChrome` |
-| Shut it down when idle | `shutdownChrome` | `stealth_shutdownChrome` |
-| List open tabs | `listPageTargets` | `stealth_listPageTargets` |
-| Check whether Chrome is in use | `checkChromeActivity` | `stealth_checkChromeActivity` |
-| Describe one open page | `getPageContext` | `stealth_getPageContext` |
+| Operation                                     | CLI                   | MCP tool                      |
+| --------------------------------------------- | --------------------- | ----------------------------- |
+| Search a provider or fetch a URL as markdown  | `search`              | `stealth_search`              |
+| List the providers                            | `listProviders`       | `stealth_listProviders`       |
+| Describe one provider                         | `describeProvider`    | `stealth_describeProvider`    |
+| List providers locked by the tripwire         | `tripwireStatus`      | `stealth_tripwireStatus`      |
+| Release a locked provider                     | `clearTripwire`       | `stealth_clearTripwire`       |
+| Report whether Chrome answers on the endpoint | `chromeStatus`        | `stealth_chromeStatus`        |
+| Start the managed Chrome                      | `launchChrome`        | `stealth_launchChrome`        |
+| Shut it down when idle                        | `shutdownChrome`      | `stealth_shutdownChrome`      |
+| List open tabs                                | `listPageTargets`     | `stealth_listPageTargets`     |
+| Check whether Chrome is in use                | `checkChromeActivity` | `stealth_checkChromeActivity` |
+| Describe one open page                        | `getPageContext`      | `stealth_getPageContext`      |
 
 The bare form without an operation name (`stealth-search duckduckgo "query"`) is not accepted.
 
 **Host flags** apply to every operation and go on either bin. The ones you will reach for:
 
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--cdp-port <n>` | `9222` | Chrome remote-debugging port |
-| `--transport <name>` | `stdio` | MCP transport: `stdio`, `sse` or `streaming-http` |
-| `--listen-port <n>` | `3100` | Port the `sse` and `streaming-http` transports bind |
-| `--data-dir <path>` | `~/.adhd/reverse/data` | Tripwire, cooldown and audit state |
+| Flag                 | Default                | Meaning                                             |
+| -------------------- | ---------------------- | --------------------------------------------------- |
+| `--cdp-port <n>`     | `9222`                 | Chrome remote-debugging port                        |
+| `--transport <name>` | `stdio`                | MCP transport: `stdio`, `sse` or `streaming-http`   |
+| `--listen-port <n>`  | `3100`                 | Port the `sse` and `streaming-http` transports bind |
+| `--data-dir <path>`  | `~/.adhd/reverse/data` | Tripwire, cooldown and audit state                  |
 
 Two safe defaults have explicit opt-ins:
 
@@ -124,17 +154,17 @@ Two safe defaults have explicit opt-ins:
 
 **`search` inputs.** All but `provider` and `query` are optional.
 
-| Input | Values and default |
-| --- | --- |
-| `provider` | A provider id from `listProviders`, or `fetch`. |
-| `query` | The query; for `fetch`, the URL. |
-| `qualifier` | Search syntax prepended to the query (`site:example.com`, `repo:owner/name`); ignored by `fetch`. |
-| `strategy` | `auto` (default), `network`, `dom` or `fetch`. |
-| `content` | `none` (default) or `full`. |
-| `offset`, `maxContentSize` | Window start (default 0) and size in bytes (default 20000; 0 = unbounded). |
-| `timeoutMs`, `maxAttempts` | One deadline for the call (default 30000); attempts on a transient failure (at most 3). |
-| `visibility` | `offscreen` (default) or `foreground`, to solve a challenge by hand. |
-| `fingerprint` | Optional browser TLS/HTTP2 fingerprint profile (`chrome`, `chrome_149`, `firefox_151`, `safari_18`, ...). Omitted = native Node TLS and Chrome's own identity. The result carries a `fingerprint` report (`profile`, and `browser`: `profile-aligned` or `chrome-native`). |
+| Input                      | Values and default                                                                                                                                                                                                                                                         |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                 | A provider id from `listProviders`, or `fetch`.                                                                                                                                                                                                                            |
+| `query`                    | The query; for `fetch`, the URL.                                                                                                                                                                                                                                           |
+| `qualifier`                | Search syntax prepended to the query (`site:example.com`, `repo:owner/name`); ignored by `fetch`.                                                                                                                                                                          |
+| `strategy`                 | `auto` (default), `network`, `dom` or `fetch`.                                                                                                                                                                                                                             |
+| `content`                  | `none` (default) or `full`.                                                                                                                                                                                                                                                |
+| `offset`, `maxContentSize` | Window start (default 0) and size in bytes (default 20000; 0 = unbounded).                                                                                                                                                                                                 |
+| `timeoutMs`, `maxAttempts` | One deadline for the call (default 30000); attempts on a transient failure (at most 3).                                                                                                                                                                                    |
+| `visibility`               | `offscreen` (default) or `foreground`, to solve a challenge by hand.                                                                                                                                                                                                       |
+| `fingerprint`              | Optional browser TLS/HTTP2 fingerprint profile (`chrome`, `chrome_149`, `firefox_151`, `safari_18`, ...). Omitted = native Node TLS and Chrome's own identity. The result carries a `fingerprint` report (`profile`, and `browser`: `profile-aligned` or `chrome-native`). |
 
 **Result size.** A search over an engine provider (`duckduckgo`, `google`, `github`, ...) bounds the serialized result list with `maxResultBytes` (default 8192, a positive integer). Whole results are dropped from the tail, never cut, and `omitted` counts the dropped ones. The field is absent when nothing was dropped, so a result with `omitted` set is a truncated list. The `fetch` provider does not use `maxResultBytes` or `omitted`: its document is windowed by `content`, `offset` and `maxContentSize`, and `nextOffset` says where to continue.
 
@@ -151,7 +181,7 @@ const out = await api.search({
   qualifier: 'site:developer.chrome.com',
   strategy: 'auto',
   timeoutMs: 30_000,
-})
+});
 ```
 
 Page through a document.
@@ -163,7 +193,7 @@ const out = await api.search({
   content: 'full',
   offset,
   maxContentSize: 20_000,
-})
+});
 ```
 
 Printed by `examples/search-web.ts` when the provider answers with two hits:

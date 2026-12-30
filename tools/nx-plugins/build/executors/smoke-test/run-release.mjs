@@ -142,6 +142,7 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { planRelease } = require('../../lib/release-plan.js');
+const { buildApprovalCli } = require('../../lib/npm-web-approval.js');
 
 // `--dry-run`: the same flow, with version/publish in their dry-run modes and no sync-global / smoke. One code path
 // for `pnpm release` and `pnpm release:dry`, so the dry run cannot drift from the real one.
@@ -152,7 +153,9 @@ if (DRY_RUN) process.env.ADHD_NX_VERSION_DRY_RUN = '1';
 // without sync-global or the clean-room smoke.
 const PUBLISH_ONLY = process.argv.includes('--publish-only');
 // `--configuration=<name>` is forwarded to every publish wave (CI passes `production`).
-const CONFIGURATION = (process.argv.find((a) => a.startsWith('--configuration=')) || '').trim();
+const CONFIGURATION = (
+  process.argv.find((a) => a.startsWith('--configuration=')) || ''
+).trim();
 
 const findRoot = (d) => {
   while (d !== dirname(d)) {
@@ -164,10 +167,18 @@ const findRoot = (d) => {
 const workspaceRoot = findRoot(dirname(fileURLToPath(import.meta.url)));
 
 function run(label, command, args) {
-  console.error(`\nrun-release: [${label}] running: ${command} ${args.join(' ')}`);
-  const result = spawnSync(command, args, { stdio: 'inherit', cwd: workspaceRoot, shell: false });
+  console.error(
+    `\nrun-release: [${label}] running: ${command} ${args.join(' ')}`,
+  );
+  const result = spawnSync(command, args, {
+    stdio: 'inherit',
+    cwd: workspaceRoot,
+    shell: false,
+  });
   if (result.error) {
-    console.error(`run-release: [${label}] failed to spawn ${command}: ${result.error.message}`);
+    console.error(
+      `run-release: [${label}] failed to spawn ${command}: ${result.error.message}`,
+    );
     return 1;
   }
   return result.status ?? 1;
@@ -181,7 +192,12 @@ function run(label, command, args) {
 function runWaves(label, target, waves, extra = []) {
   for (let i = 0; i < waves.length; i += 1) {
     const exit = run(`${label} wave ${i + 1}/${waves.length}`, 'pnpm', [
-      'nx', 'run-many', '-t', target, `--projects=${waves[i].join(',')}`, ...extra,
+      'nx',
+      'run-many',
+      '-t',
+      target,
+      `--projects=${waves[i].join(',')}`,
+      ...extra,
     ]);
     if (exit !== 0) return exit;
   }
@@ -218,7 +234,7 @@ function main() {
   } catch (err) {
     console.error(
       `\nrun-release: FAILED to compute the release scope — refusing to fall back to an ` +
-        `unscoped publish across the entire workspace. Fix the underlying error and retry.\n${err.stack || err.message}`
+        `unscoped publish across the entire workspace. Fix the underlying error and retry.\n${err.stack || err.message}`,
     );
     process.exit(1);
     return;
@@ -227,13 +243,15 @@ function main() {
   const { projectNames, waves, projects } = plan;
   console.error(
     `\nrun-release: pending set (release:pending): ${projectNames.length} publishable project(s) in ${waves.length} wave(s)` +
-      (projectNames.length ? `:\n${projects.map((p) => `  ${p.nxName}\t${p.reasons.join(',')}`).join('\n')}` : '.')
+      (projectNames.length
+        ? `:\n${projects.map((p) => `  ${p.nxName}\t${p.reasons.join(',')}`).join('\n')}`
+        : '.'),
   );
 
   if (projectNames.length === 0) {
     console.error(
       '\nrun-release: every publishable project matches published-state.json and has no changes since its ' +
-        'publishedFromRef — nothing to release. Exiting 0 without running version/GATE 1/publish/smoke.'
+        'publishedFromRef — nothing to release. Exiting 0 without running version/GATE 1/publish/smoke.',
     );
     process.exit(0);
     return;
@@ -249,13 +267,16 @@ function main() {
     // hard pre-flight gate: if the wiring is broken, nothing downstream (build,
     // version, GATE 1, publish) is allowed to run.
     const laneExit = run('GATE 0: check-lane-reachability', 'node', [
-      join(workspaceRoot, 'tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs'),
+      join(
+        workspaceRoot,
+        'tools/nx-plugins/test/executors/wiring/check-lane-reachability.mjs',
+      ),
     ]);
     if (laneExit !== 0) {
       console.error(
         '\nrun-release: GATE 0 (lane-reachability) FAILED — the gate wiring is broken ' +
           '(e.g. a project has a tsconfig.spec.json that no target compiles). Refusing to ' +
-          'build/version/publish around a broken gate. Fix the wiring and retry.'
+          'build/version/publish around a broken gate. Fix the wiring and retry.',
       );
       process.exit(laneExit);
       return;
@@ -267,35 +288,68 @@ function main() {
     // can never leave source package.json files mutated. `test` depends on lint, typecheck-spec and ^build, so the
     // gates every publish used to re-run per project run exactly once here; `publish` keeps its own `test` dependency
     // and finds it cached.
-    const testExit = run('test gate (once over the pending set)', 'pnpm', ['nx', 'run-many', '-t', 'test', projectsArg]);
+    const testExit = run('test gate (once over the pending set)', 'pnpm', [
+      'nx',
+      'run-many',
+      '-t',
+      'test',
+      projectsArg,
+    ]);
     if (testExit !== 0) {
-      console.error('\nrun-release: test gate FAILED — nothing was built, versioned or published.');
+      console.error(
+        '\nrun-release: test gate FAILED — nothing was built, versioned or published.',
+      );
       process.exit(testExit);
       return;
     }
 
     // Build phase, scoped to the pending set (DEBT-BUILD-COMPOSITE-TSC-PARALLEL-001: never rely on build firing
     // on-demand inside the publish task graph).
-    const buildExit = run('build (structural build-first guarantee)', 'pnpm', ['nx', 'run-many', '-t', 'build', projectsArg]);
+    const buildExit = run('build (structural build-first guarantee)', 'pnpm', [
+      'nx',
+      'run-many',
+      '-t',
+      'build',
+      projectsArg,
+    ]);
     if (buildExit !== 0) {
       console.error(
         '\nrun-release: build phase FAILED — refusing to run version/publish against ' +
-          'an unbuilt or partially-built cache. Release skipped entirely.'
+          'an unbuilt or partially-built cache. Release skipped entirely.',
       );
       process.exit(buildExit);
       return;
     }
 
+    // Local releases approve each publish with a passkey (see PUBLISHING.md). Refresh that CLI from current source; in
+    // CI and dry runs this does nothing. A failure leaves npm to run as before and report why it could not publish.
+    if (
+      !DRY_RUN &&
+      !process.env.CI &&
+      run('approval CLI libraries', 'pnpm', [
+        'nx',
+        'run',
+        'stealth-search:build',
+      ]) === 0
+    ) {
+      if (!buildApprovalCli(workspaceRoot))
+        console.error('run-release: the passkey approval CLI did not build');
+    }
   }
 
   // Version phase, in dependency waves over the pending set, BEFORE GATE 1 (DEBT-RELEASE-GATE1-STALE-DISK-VERSION-001:
   // GATE 1 must read every POST-bump disk version, so ALL versions settle before it and before any publish).
   // `version` only needs its dependencies' versions settled on disk, not published, so waves order versioning alone.
-  const versionExit = runWaves('version (explicit prior phase, GATE 1 timing fix)', 'version', waves, DRY_RUN ? ['--dryRun'] : []);
+  const versionExit = runWaves(
+    'version (explicit prior phase, GATE 1 timing fix)',
+    'version',
+    waves,
+    DRY_RUN ? ['--dryRun'] : [],
+  );
   if (versionExit !== 0) {
     console.error(
       '\nrun-release: explicit version phase FAILED — GATE 1 would read unreliable on-disk versions. ' +
-        'Publish skipped entirely.'
+        'Publish skipped entirely.',
     );
     process.exit(versionExit);
     return;
@@ -304,13 +358,16 @@ function main() {
   // GATE 1 — hard pre-gate, now running AFTER the version phase (§6.2 fix).
   // An unresolvable internal range must never even attempt a publish; this
   // is the one step that legitimately short-circuits.
-  const rangesExit = run(
-    'GATE 1: check-release-ranges',
-    'node',
-    [join(workspaceRoot, 'tools/nx-plugins/build/executors/range-check/check-release-ranges.mjs')]
-  );
+  const rangesExit = run('GATE 1: check-release-ranges', 'node', [
+    join(
+      workspaceRoot,
+      'tools/nx-plugins/build/executors/range-check/check-release-ranges.mjs',
+    ),
+  ]);
   if (rangesExit !== 0) {
-    console.error('\nrun-release: GATE 1 (check-release-ranges) FAILED — publish skipped entirely.');
+    console.error(
+      '\nrun-release: GATE 1 (check-release-ranges) FAILED — publish skipped entirely.',
+    );
     process.exit(rangesExit);
     return;
   }
@@ -319,17 +376,29 @@ function main() {
   // code captured, never thrown. GATE 2 below must run regardless of what
   // happens here (BUG-003).
   // Publish waves: a dependency is on the registry before any dependent publishes. A failed wave stops the rest.
-  const publishExit = runWaves('publish', 'publish', waves, [...(DRY_RUN ? ['--dryRun'] : []), ...(CONFIGURATION ? [CONFIGURATION] : [])]);
+  // A local publish asks the operator's passkey to approve it, one browser at a time. Publishing a wave one package
+  // at a time keeps a large wave from timing out while it queues for that browser. CI and dry runs ask for nothing.
+  const oneApprovalAtATime =
+    !DRY_RUN && !process.env.CI ? ['--parallel=1'] : [];
+  const publishExit = runWaves('publish', 'publish', waves, [
+    ...oneApprovalAtATime,
+    ...(DRY_RUN ? ['--dryRun'] : []),
+    ...(CONFIGURATION ? [CONFIGURATION] : []),
+  ]);
   const publishOk = publishExit === 0;
 
   if (PUBLISH_ONLY) {
-    console.error(`\nrun-release: publish-only run ${publishOk ? 'complete' : 'FAILED'} — sync-global and clean-room-smoke were skipped.`);
+    console.error(
+      `\nrun-release: publish-only run ${publishOk ? 'complete' : 'FAILED'} — sync-global and clean-room-smoke were skipped.`,
+    );
     process.exit(publishExit);
     return;
   }
 
   if (DRY_RUN) {
-    console.error(`\nrun-release: dry run ${publishOk ? 'complete' : 'FAILED'} — nothing was published; sync-global and clean-room-smoke were skipped.`);
+    console.error(
+      `\nrun-release: dry run ${publishOk ? 'complete' : 'FAILED'} — nothing was published; sync-global and clean-room-smoke were skipped.`,
+    );
     process.exit(publishExit);
     return;
   }
@@ -349,27 +418,35 @@ function main() {
   // success." Retry manually with `pnpm release:sync-global` (or run the
   // exact `pnpm add -g <name>@<version>` command sync-global's own ERROR
   // line prints).
-  const syncExit = run('sync-global (global CLI shims -> published artifacts)', 'node', [
-    join(workspaceRoot, 'tools/nx-plugins/build/executors/sync-global/sync-global.mjs'),
-    `--projects=${projectNames.join(',')}`,
-  ]);
+  const syncExit = run(
+    'sync-global (global CLI shims -> published artifacts)',
+    'node',
+    [
+      join(
+        workspaceRoot,
+        'tools/nx-plugins/build/executors/sync-global/sync-global.mjs',
+      ),
+      `--projects=${projectNames.join(',')}`,
+    ],
+  );
   const syncOk = syncExit === 0;
   if (!syncOk) {
     console.error(
       'run-release: sync-global could NOT verify the operator global CLI is current (BUG-027) — this WILL fail ' +
         'the release verdict below. Retry with `pnpm release:sync-global`, or run the exact `pnpm add -g ' +
-        '<name>@<version>` command printed in the sync-global ERROR line(s) above.'
+        '<name>@<version>` command printed in the sync-global ERROR line(s) above.',
     );
   }
 
   // GATE 2 — ALWAYS runs, even after a partial/failed publish. Deliberately
   // NOT scoped to the computed project list (audit §6.3 — a separate, later
   // fix; out of scope here).
-  const smokeExit = run(
-    'GATE 2: clean-room-smoke',
-    'node',
-    [join(workspaceRoot, 'tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs')]
-  );
+  const smokeExit = run('GATE 2: clean-room-smoke', 'node', [
+    join(
+      workspaceRoot,
+      'tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs',
+    ),
+  ]);
   const smokeOk = smokeExit === 0;
 
   // Final phase — the release RECEIPT: every task this run executed, grouped
@@ -383,36 +460,53 @@ function main() {
   // corrupt/unreadable metrics log must not fail an otherwise-good release,
   // and the report exits 1 ONLY in that case — surfaced as a warning, never
   // swallowed.
-  const reportExit = run('receipt: release task report (metrics.json)', 'node', [
-    join(workspaceRoot, 'tools/nx-plugins/build/executors/smoke-test/task-report.mjs'),
-  ]);
+  const reportExit = run(
+    'receipt: release task report (metrics.json)',
+    'node',
+    [
+      join(
+        workspaceRoot,
+        'tools/nx-plugins/build/executors/smoke-test/task-report.mjs',
+      ),
+    ],
+  );
   if (reportExit !== 0) {
     console.error(
       `run-release: task report could not be produced (metrics.json unreadable/corrupt, exit ${reportExit}) — ` +
-        'release verdict unaffected.'
+        'release verdict unaffected.',
     );
   }
 
-  console.error('\nrun-release: ==================== COMPOUND RESULT ====================');
-  console.error(`run-release: publish: ${publishOk ? 'OK' : `FAILED (exit ${publishExit})`}`);
-  console.error(`run-release: sync-global (operator CLI currency, BUG-027): ${syncOk ? 'OK — verified current' : `FAILED (exit ${syncExit})`}`);
-  console.error(`run-release: clean-room-smoke: ${smokeOk ? 'OK' : `FAILED (exit ${smokeExit})`}`);
+  console.error(
+    '\nrun-release: ==================== COMPOUND RESULT ====================',
+  );
+  console.error(
+    `run-release: publish: ${publishOk ? 'OK' : `FAILED (exit ${publishExit})`}`,
+  );
+  console.error(
+    `run-release: sync-global (operator CLI currency, BUG-027): ${syncOk ? 'OK — verified current' : `FAILED (exit ${syncExit})`}`,
+  );
+  console.error(
+    `run-release: clean-room-smoke: ${smokeOk ? 'OK' : `FAILED (exit ${smokeExit})`}`,
+  );
 
   if (publishOk && smokeOk && syncOk) {
-    console.error('run-release: RESULT (a) — full publish + smoke pass + operator global CLI verified current. Release complete.');
+    console.error(
+      'run-release: RESULT (a) — full publish + smoke pass + operator global CLI verified current. Release complete.',
+    );
     process.exit(0);
   } else if (!publishOk && smokeOk) {
     console.error(
       'run-release: RESULT (b) — publish FAILED (partial or total) but everything that DID land ' +
         'installs cleanly. This is still a FAILED release: investigate/retry the failed package(s) ' +
         '(see the publish output above for which). Do not re-run the full release blind — target the ' +
-        'failures directly.'
+        'failures directly.',
     );
     process.exit(1);
   } else if (!smokeOk) {
     console.error(
       `run-release: RESULT (c) — clean-room-smoke FAILED${publishOk ? ' (publish itself succeeded)' : ' (publish also failed)'}. ` +
-        'See the smoke output above for which entrypoint(s) failed to install/start cleanly.'
+        'See the smoke output above for which entrypoint(s) failed to install/start cleanly.',
     );
     process.exit(1);
   } else if (!syncOk) {
@@ -420,7 +514,7 @@ function main() {
       'run-release: RESULT (d) — publish and clean-room-smoke both succeeded, but the operator global CLI ' +
         'could NOT be verified current (BUG-027). The registry is fine; YOUR terminal is not — do not report ' +
         'this release as done until you rerun `pnpm release:sync-global` (or the printed `pnpm add -g` command) ' +
-        'and it reports success.'
+        'and it reports success.',
     );
     process.exit(1);
   }

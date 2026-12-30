@@ -35,7 +35,7 @@ function makeProjectDir(name: string): string {
 
 function buildCtx(
   store: GraphBacklogStore,
-  env: ReturnType<typeof buildBacklogEnv>
+  env: ReturnType<typeof buildBacklogEnv>,
 ): BacklogCtx {
   return { store, env };
 }
@@ -115,11 +115,11 @@ describe('scope isolation — real Environment instances, real temp filesystem r
 
     const { projectUid: projectUidA } = await seedProject(
       ctxA.store,
-      'proj-isolate-g-a'
+      'proj-isolate-g-a',
     );
     const { projectUid: projectUidB } = await seedProject(
       ctxB.store,
-      'proj-isolate-g-b'
+      'proj-isolate-g-b',
     );
 
     const createdA = await create(ctxA, {
@@ -136,11 +136,11 @@ describe('scope isolation — real Environment instances, real temp filesystem r
     });
     if (!createdA.ok)
       throw new Error(
-        `expected create A to succeed: ${createdA.error.message}`
+        `expected create A to succeed: ${createdA.error.message}`,
       );
     if (!createdB.ok)
       throw new Error(
-        `expected create B to succeed: ${createdB.error.message}`
+        `expected create B to succeed: ${createdB.error.message}`,
       );
     const uidA = createdA.data.uid;
     const uidB = createdB.data.uid;
@@ -196,8 +196,12 @@ describe('scope isolation — real Environment instances, real temp filesystem r
   it('buildBacklogEnv namespace precedence: explicit param wins over an ambient leaked ADHD_ROOT/ADHD_BACKLOG_SCOPE, landing under backlog/test/… not backlog/production/…', () => {
     const prevRoot = process.env['ADHD_ROOT'];
     const prevScope = process.env['ADHD_BACKLOG_SCOPE'];
+    // A direct `db.path` redirect wins over every namespace, so an inherited one
+    // would make this test report the caller's store instead of the namespace's.
+    const prevDbPath = process.env['ADHD_BACKLOG_DATABASE_PATH'];
     let strayRoot: string | undefined;
     try {
+      delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
       // Simulate exactly the kind of leaked ambient state this task's own
       // brief describes: a stray ADHD_ROOT + scope var already set in the
       // process's own env, NOT passed as an explicit function parameter.
@@ -231,6 +235,9 @@ describe('scope isolation — real Environment instances, real temp filesystem r
       else process.env['ADHD_ROOT'] = prevRoot;
       if (prevScope === undefined) delete process.env['ADHD_BACKLOG_SCOPE'];
       else process.env['ADHD_BACKLOG_SCOPE'] = prevScope;
+      if (prevDbPath === undefined)
+        delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
+      else process.env['ADHD_BACKLOG_DATABASE_PATH'] = prevDbPath;
       if (strayRoot) rmSync(strayRoot, { recursive: true, force: true });
     }
   });
@@ -303,7 +310,8 @@ describe('scope isolation — real Environment instances, real temp filesystem r
     });
 
     afterEach(() => {
-      if (prevDbPath === undefined) delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
+      if (prevDbPath === undefined)
+        delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
       else process.env['ADHD_BACKLOG_DATABASE_PATH'] = prevDbPath;
       rmSync(work, { recursive: true, force: true });
     });
@@ -326,7 +334,9 @@ describe('scope isolation — real Environment instances, real temp filesystem r
 
     it('accepts an override inside the namespace data directory', () => {
       const adhdRoot = join(work, 'sandbox-root-ok');
-      const dataDir = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' }).paths['data'] as string;
+      const dataDir = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' }).paths[
+        'data'
+      ] as string;
       const inside = join(dataDir, 'nested', 'backlog-v2.db');
       process.env['ADHD_BACKLOG_DATABASE_PATH'] = inside;
       const env = buildBacklogEnv({ adhdRoot, namespace: 'sandbox' });
@@ -342,7 +352,11 @@ describe('scope isolation — real Environment instances, real temp filesystem r
 
     it('never fires for the production namespace, even with an override set (production is the redirect the gate already governs)', () => {
       const adhdRoot = join(work, 'prod-root');
-      process.env['ADHD_BACKLOG_DATABASE_PATH'] = join(work, 'scratch', 'backlog-v2.db');
+      process.env['ADHD_BACKLOG_DATABASE_PATH'] = join(
+        work,
+        'scratch',
+        'backlog-v2.db',
+      );
       const env = buildBacklogEnv({ adhdRoot, namespace: 'production' });
       expect(nonProductionDbOverrideEscape(env)).toBeUndefined();
     });
@@ -387,7 +401,9 @@ describe('scope isolation — real Environment instances, real temp filesystem r
       expect(pathFromA.startsWith(cwdB)).toBe(false);
       expect(pathFromA.startsWith(adhdRoot)).toBe(true);
       expect(
-        pathFromA.endsWith(join('apigen', 'ir-cache', 'backlog-client.ir.json'))
+        pathFromA.endsWith(
+          join('apigen', 'ir-cache', 'backlog-client.ir.json'),
+        ),
       ).toBe(true);
 
       rmSync(cwdA, { recursive: true, force: true });
@@ -414,7 +430,7 @@ describe('scope isolation — real Environment instances, real temp filesystem r
     it('APIGEN_IR_CACHE_FILE still wins outright over the resolved default (test-isolation escape hatch preserved)', () => {
       const override = join(
         osTmpDir('backlog-ir-cache-override'),
-        'custom.ir.json'
+        'custom.ir.json',
       );
       process.env['APIGEN_IR_CACHE_FILE'] = override;
       expect(resolveIrCacheFile({ adhdRoot: globalHomeDir })).toBe(override);
@@ -461,21 +477,21 @@ describe('scope isolation — real Environment instances, real temp filesystem r
     });
 
     it('signal 1 — namespace: a non-production namespace is NOT production', () => {
-      expect(isLiveProductionStore({ ...PRODUCTION, namespace: 'sandbox' })).toBe(
-        false
-      );
+      expect(
+        isLiveProductionStore({ ...PRODUCTION, namespace: 'sandbox' }),
+      ).toBe(false);
       expect(isLiveProductionStore({ ...PRODUCTION, namespace: 'test' })).toBe(
-        false
+        false,
       );
       // An omitted namespace defaults to production (first-declared namespace).
       expect(
-        isLiveProductionStore({ ...PRODUCTION, namespace: undefined })
+        isLiveProductionStore({ ...PRODUCTION, namespace: undefined }),
       ).toBe(true);
     });
 
     it('signal 2 — an explicit adhdRoot override is NOT production', () => {
       expect(
-        isLiveProductionStore({ ...PRODUCTION, adhdRoot: '/tmp/whatever' })
+        isLiveProductionStore({ ...PRODUCTION, adhdRoot: '/tmp/whatever' }),
       ).toBe(false);
     });
 
@@ -490,19 +506,19 @@ describe('scope isolation — real Environment instances, real temp filesystem r
         isLiveProductionStore({
           ...PRODUCTION,
           dbPathOverride: '/tmp/redirect.db',
-        })
+        }),
       ).toBe(false);
     });
 
     it('signal 5 — a non-global scope is NOT production', () => {
       expect(isLiveProductionStore({ ...PRODUCTION, scope: 'project' })).toBe(
-        false
+        false,
       );
       // Scope resolved from an ambient ADHD_BACKLOG_SCOPE is honoured too.
       process.env['ADHD_BACKLOG_SCOPE'] = 'project';
-      expect(
-        isLiveProductionStore({ ...PRODUCTION, scope: undefined })
-      ).toBe(false);
+      expect(isLiveProductionStore({ ...PRODUCTION, scope: undefined })).toBe(
+        false,
+      );
     });
   });
 });

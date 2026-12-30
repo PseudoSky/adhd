@@ -81,7 +81,64 @@ Consequences for releasing:
 ## Prerequisites
 
 - `npm login` — confirm with `npm whoami`
-- npm account must have 2FA enabled; use an **automation token** for CI (bypasses OTP), or have your authenticator app ready for local publishes
+- npm account must have 2FA enabled. Local publishes are approved with a **passkey** (below); CI publishes with its `NPM_TOKEN`
+
+### Passkey approval (local publishes)
+
+npm asks for every publish to be approved on the web. Locally, the `publish` task hands npm's approval link to
+`stealth-search auth`, which answers it with a passkey captured once on this machine. No terminal, typing or one-time
+code is needed. How passkeys, capture and `auth` work: [the stealth-search passkey guide](entrypoint/stealth-search/docs/PASSKEYS.md).
+
+This is **local only**. With `CI` set it is off, and CI is not set up for it.
+
+#### One-time capture for npm
+
+1. Build the CLI: `npx nx run stealth-search:build-bin`.
+2. Capture the passkey:
+
+   ```bash
+   node entrypoint/stealth-search/dist/bin/cli.js auth https://www.npmjs.com/login --visibility foreground --timeout-ms 900000
+   ```
+
+3. In the window: sign in to npm, open your account's two-factor authentication settings, add a **security key**, finish
+   every step, then close the window. The command reports `registered` with `npmjs.com` in `rpIds`.
+4. Check that npm lists the new key.
+
+The browser profile must stay signed in to npm. If it is signed out, `auth` reports `needs_action` with a password
+field: repeat step 2 and sign in.
+
+#### Check it works
+
+Run `npm login --auth-type=web`, copy the URL it prints, and in a second terminal:
+
+```bash
+node entrypoint/stealth-search/dist/bin/cli.js auth '<that URL>' \
+  --click '#main > div:nth-of-type(2) > section:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)'
+npm whoami
+```
+
+#### Release locally
+
+```bash
+npm whoami            # an npm session is still required; the passkey only approves each publish
+pnpm release:pending  # what will be released
+pnpm release:dry      # asks for no approval
+pnpm release          # approves each publish with the passkey
+pnpm release:commit   # commit the version bumps and published-state.json, then push
+```
+
+A local release publishes one package at a time within each wave, because one browser answers one approval at a time.
+`pnpm release` keeps its own copy of the CLI in `entrypoint/stealth-search/tmp/approval-cli` (the project's `build`
+empties `dist`) and refreshes it on every run. A single package: `npx nx run <project>:publish`.
+
+#### When an approval fails
+
+The publish task stops npm and prints the outcome, a hint and the page's buttons with their selectors.
+
+| Variable                 | Use                                                                   |
+| ------------------------ | --------------------------------------------------------------------- |
+| `ADHD_NPM_APPROVE_CLICK` | CSS selector of npm's security-key button, if npm redesigns the page. |
+| `ADHD_NPM_APPROVE_CLI`   | A different built CLI.                                                |
 
 ---
 
@@ -94,7 +151,6 @@ pnpm release:pending             # the projects that need a release, from git + 
 pnpm release:dry                 # the same flow as `pnpm release` with version/publish in dry-run mode (writes/publishes nothing)
 pnpm release                     # build + version changed packages + publish everything not on npm
 npx nx run-many -t version --bump=minor    # bump changed packages minor instead of patch
-npx nx run-many -t publish --otp=123456    # supply an npm one-time password (2FA)
 npx nx run-many -t publish --projects=agent-mcp,apigen-cli   # a subset
 npx nx run apigen-cli:publish              # a single package
 
@@ -125,7 +181,6 @@ npx nx run apigen-cli:reconcile            # backfill/refresh just one package's
   - **Runtime-dependency `version` ordering — topological dependent-range sync (BUILD-TOOLING-VERSION-SYNC-DEPS-001):** the release script (`run-release.mjs`) runs `version` in dependency waves over the pending set, ordered by each package's `dependencies`/`peerDependencies`/`optionalDependencies` (never `devDependencies`, which consumers do not install), so a package's internal `@adhd/*` runtime dependencies' `version` tasks run FIRST, so by the time a package's own `version` task runs, every dependency it declares has already settled its version. After deciding its own bump (or not), `version`'s final step (`reconcileInternalRangesFromDisk`) reconciles the package's declared internal `@adhd/*` ranges in `dependencies`/`peerDependencies`/`optionalDependencies` to that now-settled state by reading each dependency's `package.json` off disk (`@adhd/*` names are mapped to Nx projects through each project's `package.json#name`, so `@adhd/environment` resolves to `environment-core-node`). It writes **only that package's own** `package.json`. **`devDependencies` ranges are not rewritten by `version`:** no `version` task is ordered before this one for a dev edge, so the on-disk version it would read may not be settled, consumers never install dev dependencies (the published manifest strips them), and no gate checks them (lint's dependency-checks does not flag a stale dev range). To refresh dev-edge ranges run `npx nx run <project>:sync-deps` (or `npx nx affected -t sync-deps`) after a version phase; skipping it is safe. This never forces a cascade bump: `compare-published.js`'s `normalizeManifest` already strips internal `@adhd/*` ranges before diffing, so a range-only edit is invisible to the next run's change-detector — a caret range absorbs a dependency's bump at install time, and `dist-manifest` (above) already resolves published ranges independent of source-side sync order. This eliminates the manual `sync-deps` pass previously needed after a batch of bumps to keep dependents' declared ranges from drifting.
 - **`publish`** (`dependsOn: [test, version, dist-manifest, verify-dist-load, publish-hygiene, release-reset-check]`: this project's own tasks only) runs this project's own tests, refuses to publish while an internal `@adhd/*` range is ahead of what `published-state.json` records as published (`internal-deps-published.js`; dependency order is enforced by the release waves plus this guard), rebuilds anything `version` bumped (a version change invalidates its build cache), re-stamps its `dist/package.json` (internal `@adhd/*` ranges resolved to concrete versions from a live snapshot), and `npm publish`es the `dist` **iff** `name@version` isn't already on the registry. Already-published = no-op skip (no "cannot publish over", no republish).
 
-
 **Ordering across projects is not in the task graph.** `plugin.js` gives `version` and `publish` no edge to any dependency's tasks (an edge pulls every unchanged dependency's `test`/`version`/`publish`/dist tasks into each release: `backlog:publish` was 210 tasks, now 50). Two things hold the guarantee instead:
 
 1. `run-release.mjs` runs `version` and then `publish` in topological waves over the pending set only; all version waves settle before `check-release-ranges`, and a failed publish wave stops the later waves.
@@ -135,10 +190,10 @@ Never run a bare `nx run-many -t version|publish` for a release: it has no depen
 
 **Measured cost (2026-10-27, warm Nx cache, machine load average 30–60, dry run):**
 
-| Case | Old task edges | New flow |
-| --- | --- | --- |
-| `backlog:publish` graph | 210 tasks, 204 run, 17.8 s wall, 56.6 s CPU, exit non-zero (dependency publishes refused in dry run) | 50 tasks, 5.0 s wall, 10.3 s CPU, exit 0 |
-| every publishable project pending (69 of 69) | 762 tasks in one `nx` invocation: 129 s wall, 331 s CPU | 7 version waves + 7 publish waves + test gate + build (about 17 `nx` invocations): 231 s wall, 828 s CPU |
+| Case                                         | Old task edges                                                                                       | New flow                                                                                                 |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `backlog:publish` graph                      | 210 tasks, 204 run, 17.8 s wall, 56.6 s CPU, exit non-zero (dependency publishes refused in dry run) | 50 tasks, 5.0 s wall, 10.3 s CPU, exit 0                                                                 |
+| every publishable project pending (69 of 69) | 762 tasks in one `nx` invocation: 129 s wall, 331 s CPU                                              | 7 version waves + 7 publish waves + test gate + build (about 17 `nx` invocations): 231 s wall, 828 s CPU |
 
 The new flow wins when a few projects are pending and loses when everything is, because each wave pays Nx startup and
 input hashing again. A cold cache (`nx reset`) made the old graph take 518 s wall and 2,354 s CPU, so cold and warm numbers must
@@ -148,7 +203,7 @@ Exit code is the gate: `0` = everything versioned/published or skipped; non-zero
 
 **Versioning model:** automatic, registry-driven. A package bumps only when its own built artifact differs from what's published (external-dep/metadata/code changes count; a dependency's version moving does **not** — caret ranges absorb that at install time). Brand-new packages publish at their current version. To force a level, `--bump=minor|major`; to version one package, `nx run <project>:version`.
 
-> **OTP + parallelism:** `nx run-many` publishes in parallel. If your npm 2FA rejects a reused OTP across parallel publishes, serialize with `--parallel=1` (or use an npm **automation token**, which needs no OTP).
+> **Approval + parallelism:** one browser answers one approval at a time, so a local `pnpm release` publishes a wave one package at a time.
 
 > **Related, but not a publish step — `lint` is now self-healing for dependency-range drift**
 > (BUILD-TOOLING-VERSION-SYNC-DEPS-001). Every project's `lint` target `dependsOn: ["sync-deps"]`
@@ -340,7 +395,7 @@ npx nx build <name> && npx nx test <name>
 # files:["dist","CHANGELOG.md"] + npm's always-included README — so publish the
 # project dir itself, NOT a repo-root dist path:
 npm publish <projectRoot> --access public   # e.g. packages/agent/agent-base-types
-# If prompted for OTP: add --otp=<code>
+# npm asks for approval on the web; see "Passkey approval" above
 ```
 
 </details>
@@ -359,22 +414,21 @@ each, compares the working tree against the commit **that package** was last pub
 (`publishedFromRef` in `published-state.json`; one `git diff` per distinct ref, ~1–2 s total, independent of
 the nx cache or daemon). A project is pending when any of these holds:
 
-| Reason | Meaning |
-| --- | --- |
-| `never-published` | no `published-state.json` entry |
-| `version-drift` | on-disk version differs from the recorded published version |
-| `source-changed` | a shipped file under the project changed since its ref: source, `package.json` (other than `version` and `@adhd/*` range values; adding or removing an internal dependency counts), `project.json`, the project's `README.md` and any `package.json` `assets` entry, untracked files |
-| `global-input-changed` | a workspace build input changed: `tsconfig.base.json`, the shared vite plugins, the manifest generator, the asset copier, `tools/nx-plugins/build/plugin.js` |
-| `dependency-changed` | it depends (`package.json` `@adhd/*`, transitively) on a pending project |
-| `ref-unresolvable` | the recorded ref is gone and the commit that wrote it into `published-state.json` could not be found either |
+| Reason                 | Meaning                                                                                                                                                                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `never-published`      | no `published-state.json` entry                                                                                                                                                                                                                                                      |
+| `version-drift`        | on-disk version differs from the recorded published version                                                                                                                                                                                                                          |
+| `source-changed`       | a shipped file under the project changed since its ref: source, `package.json` (other than `version` and `@adhd/*` range values; adding or removing an internal dependency counts), `project.json`, the project's `README.md` and any `package.json` `assets` entry, untracked files |
+| `global-input-changed` | a workspace build input changed: `tsconfig.base.json`, the shared vite plugins, the manifest generator, the asset copier, `tools/nx-plugins/build/plugin.js`                                                                                                                         |
+| `dependency-changed`   | it depends (`package.json` `@adhd/*`, transitively) on a pending project                                                                                                                                                                                                             |
+| `ref-unresolvable`     | the recorded ref is gone and the commit that wrote it into `published-state.json` could not be found either                                                                                                                                                                          |
 
 Ignored: `dist`, `node_modules`, `test/`, spec and test files, test-only config (`tsconfig.spec.json`,
 `vitest*.config.*`, `eslint.config.*`), other markdown, and `CHANGELOG.md` (the release itself writes it).
 A ref that no longer resolves falls back to the commit that recorded it.
 
 **It is a superset, not the exact list.** Measured against the real `version` dry-run over 67 projects
-(2026-10-27): all 24 projects `version` would bump were in the pending set (0 missed), and the pending set held
-67. The extra projects are over-reporting from stale baselines: a package verified unchanged by `version` keeps
+(2026-10-27): all 24 projects `version` would bump were in the pending set (0 missed), and the pending set held 67. The extra projects are over-reporting from stale baselines: a package verified unchanged by `version` keeps
 its old `publishedFromRef`, so any later workspace-level change flags it again. Over-reporting costs a build and a
 no-op `version`, never a wrong publish. Under-reporting would silently withhold a package, which is why Stage 2
 stays authoritative and why a change to what counts as "shipped" must be re-validated against it.
@@ -495,8 +549,8 @@ the registry first (identical to what npm holds -> successful no-op; built conte
 differs or never published -> publish; same version but different content with no
 bump -> fails loudly telling you to run `nx run <p>:version`). The release manifest
 is now only an advisory scope note on a real publish; scoping a release (cost) and ordering it is
-`run-release.mjs`'s job via `planRelease`. OTP: `NPM_CONFIG_OTP=<code> npx nx run <p>:publish`
-(or `--otp=<code>`) is passed to npm through the environment, never logged. That required shape is asserted by
+`run-release.mjs`'s job via `planRelease`. A local publish is approved with a passkey
+([Passkey approval](#passkey-approval-local-publishes)); no one-time code is accepted. That required shape is asserted by
 `tools/nx-plugins/build/ci-publish-wiring.spec.mjs`.
 
 `tools/nx-plugins/build/executors/publish/release-publish.mjs` is RETIRED — its own
@@ -573,11 +627,11 @@ see `BUG-BACKLOG-MCP-CLI-SPLIT-BRAIN-001`. When verifying a fix, state which bin
 | Error                                                                                                                              | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `You cannot publish over the previously published versions`                                                                        | `version`'s bump decision should have caught this — `isPublished(name, version)` in `publish/impl.js` also independently no-op-skips anything already on the registry, so this means the two disagree. Check `npm view @adhd/<name> versions` against the source `package.json` version; if they already match, `publish` should have skipped it silently (`already on npm — skipping`) rather than erroring — investigate why it tried to publish at all.                                                                                                                                                                                                                                                                                                      |
-| `EOTP`                                                                                                                             | Need OTP from authenticator app (`nx run <project>:publish --otp=<code>`), or switch to an npm **automation token** (bypasses OTP).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `EOTP`                                                                                                                             | npm wants the publish approved and nothing answered. Locally, capture the passkey and build the CLI ([Passkey approval](#passkey-approval-local-publishes)); CI uses an npm **automation token**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `E401 Unauthorized`                                                                                                                | Run `npm login` first (`npm whoami` to confirm).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `version: no built dist at .../dist — this target dependsOn build.`                                                                | `version` (and `dist-manifest`, `assets`) all `dependsOn: ["build"]` — if you invoke one directly without the graph resolving its dependencies (rare; `nx run <project>:version` normally pulls `build` in automatically), run `npx nx build <project>` first and check for a real build error.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `assets: no dist for <project> (build first)`                                                                                      | Same as above — `assets` also `dependsOn: ["build"]`; the target ran before a dist existed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `version` reports a spurious "changed" (`removed: README.md` / `removed: CHANGELOG.md`) on a package that has no real code changes | `version`'s `dependsOn` is missing `assets` for that target (should be `["build","assets", ...<runtime-dep version tasks>]` — see `tools/nx-plugins/build/plugin.js`). Without `assets` in the chain, a bare `build` doesn't include docs that the already-published tarball has, and `compare-published.js` reads that as a real diff. This is a graph-wiring bug, not a real package change — check `plugin.js`'s `dependsOn` arrays before trusting the bump.                                                                                                                                                                                                                                                                                                                     |
+| `version` reports a spurious "changed" (`removed: README.md` / `removed: CHANGELOG.md`) on a package that has no real code changes | `version`'s `dependsOn` is missing `assets` for that target (should be `["build","assets", ...<runtime-dep version tasks>]` — see `tools/nx-plugins/build/plugin.js`). Without `assets` in the chain, a bare `build` doesn't include docs that the already-published tarball has, and `compare-published.js` reads that as a real diff. This is a graph-wiring bug, not a real package change — check `plugin.js`'s `dependsOn` arrays before trusting the bump.                                                                                                                                                                                                                                                                                                |
 | `publish: npm publish failed` with the built package missing README/CHANGELOG                                                      | `dist-manifest` (and transitively `publish-hygiene`/`publish`) must `dependsOn` include `assets`, not just `build` — `@adhd/nx-build:publish` runs `npm publish {projectRoot}/dist` directly, so anything not physically copied into `dist/` (that's `assets`' job) never ships, regardless of what the source-root `package.json` `"files"` says.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `pnpm release` bumped a package you didn't expect                                                                                  | The bump is driven entirely by comparing the built `dist/`'s `normalizedHash` against the cached PUBLISHED hash in `published-state.json` (equivalent to the legacy per-file tarball diff — see `compare-published.spec.mjs`'s equivalence suite) — not by git commits or conventional-commit messages. Any real change to the built output (code, external deps, non-`@adhd/*` metadata) triggers a bump; only internal `@adhd/*` dependency RANGE changes are deliberately excluded (`normalizeManifest`). Unlike the retired tarball-diff flow, a cache-hit decision doesn't print a per-file `reasons` list — run `nx run <project>:reconcile` to refresh that package's entry and inspect `published-state.json`'s stored hash if you need to dig further. |
 | `version` says "not in published-state.json — backfilling from npm" for a package you expected to already be cached                | Normal on the FIRST run after `published-state.json` is introduced, or for a brand-new package — `version` self-heals with a single-package backfill (network, one package only) and caches the result. If you see this repeatedly for the SAME already-published package, `published-state.json` isn't being committed/persisted between runs — commit it.                                                                                                                                                                                                                                                                                                                                                                                                     |

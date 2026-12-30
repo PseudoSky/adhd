@@ -1,0 +1,96 @@
+/**
+ * guards: a publish that needs npm's web approval fails for lack of a terminal, is never answered, or hangs after a
+ *   failed approval
+ * tier: S (real child processes; npm and the auth CLI are fake scripts)
+ * cites: backlog a44cc739
+ * teeth: red: node --test tools/nx-plugins/build/lib/npm-web-approval.spec.mjs -> 1 or 2 failed each, with the terminal shim not preloaded, the link not answered, npm left polling after a failed
+ *   approval, or CI not excluded
+ *
+ * Run: node --test tools/nx-plugins/build/lib/npm-web-approval.spec.mjs
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const { approvalCli, runNpmWithApproval } = createRequire(import.meta.url)(
+  './npm-web-approval.js',
+);
+
+// Like npm: no link without a terminal; with one, print it and wait until it is approved.
+const FAKE_NPM = `#!/usr/bin/env node
+const { existsSync } = require('node:fs');
+if (!process.stdin.isTTY || !process.stdout.isTTY) { console.error('npm error code EOTP'); process.exit(1); }
+console.log('Authenticate your account at:\\nhttps://registry.example/approve/1');
+setInterval(() => { if (existsSync(process.env.APPROVED)) process.exit(0); }, 20);
+setTimeout(() => process.exit(3), 8000);
+`;
+
+async function publishWith(outcome) {
+  const dir = mkdtempSync(join(tmpdir(), 'npm-approval-'));
+  try {
+    writeFileSync(join(dir, 'npm'), FAKE_NPM);
+    chmodSync(join(dir, 'npm'), 0o755);
+    writeFileSync(
+      join(dir, 'cli.js'),
+      `
+      const fs = require('node:fs');
+      fs.writeFileSync(process.env.SEEN, JSON.stringify(process.argv.slice(2)));
+      if ('${outcome}' === 'signed') fs.writeFileSync(process.env.APPROVED, '');
+      console.log(JSON.stringify({ outcome: '${outcome}', hint: 'fake hint', finalUrl: 'x' }));
+    `,
+    );
+    const env = {
+      ...process.env,
+      PATH: dir + delimiter + process.env.PATH,
+      APPROVED: join(dir, 'ok'),
+      SEEN: join(dir, 'seen'),
+    };
+    const res = await runNpmWithApproval(['publish'], {
+      cli: approvalCli(dir, { ADHD_NPM_APPROVE_CLI: join(dir, 'cli.js') }),
+      env,
+    });
+    const { readFileSync } = await import('node:fs');
+    return { res, args: JSON.parse(readFileSync(env.SEEN, 'utf8')) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test(
+  'the link npm prints is answered and npm finishes',
+  { timeout: 20000 },
+  async () => {
+    const { res, args } = await publishWith('signed');
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(args.slice(0, 2), [
+      'auth',
+      'https://registry.example/approve/1',
+    ]);
+  },
+);
+
+test(
+  'a failed approval stops npm and says why',
+  { timeout: 20000 },
+  async () => {
+    const { res } = await publishWith('needs_action');
+    assert.notEqual(res.status, 0);
+    // 3 is the fake giving up on its own: npm must have been stopped, not left polling.
+    assert.notEqual(res.status, 3);
+    assert.match(res.stderr, /approval failed: needs_action: fake hint/);
+  },
+);
+
+test('no CLI, or a CI run, means no approval', () => {
+  assert.equal(approvalCli('/nonexistent', {}), null);
+  const here = fileURLToPath(import.meta.url);
+  assert.equal(approvalCli('/x', { ADHD_NPM_APPROVE_CLI: here }), here);
+  assert.equal(
+    approvalCli('/x', { ADHD_NPM_APPROVE_CLI: here, CI: 'true' }),
+    null,
+  );
+});

@@ -210,10 +210,10 @@
     "publishedFromRef": "a1a6ba024c5526b930f97c5420e920639d14e110"
   },
   "@adhd/apigen-plugin-logger": {
-    "version": "0.2.4",
-    "normalizedHash": "sha256:b6d35a7d4398a7010fdfb51a61b801e35d126ce1573f7efc8d4a8357e8dac2a8",
-    "publishedIntegrity": "sha512-6iP5K2m1coQLO5YeMn7hhNLktkMuFq1xsboz3aBCQ2Qyh8VLtqBu5EK3W7hPFmMtDTsnSKK3rYXlhM9FUw9+Xg==",
-    "publishedFromRef": "52dccd5ab6f16de3c17d7ffb46afd3d128fc9811"
+    "version": "0.2.5",
+    "normalizedHash": "sha256:673fc2111be64cf2ea9e10b2042cf3291c476aa541ac53358edd65298fb68a56",
+    "publishedIntegrity": "sha512-PaiXGxHluA1d+DMDOIvHrLJuy7ZMllg736xPCeYFtFvVLfodzH4ILp1XM3yN+CFd/OOc4Brte86ihZED2cJlzg==",
+    "publishedFromRef": "7d33a603e3e353c7d9d47bfce0a1d7f71b50931d"
   },
   "@adhd/apigen-plugin-mcp": {
     "version": "0.3.8",

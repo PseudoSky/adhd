@@ -79,19 +79,15 @@
  * is still audit-logged; a FORCE flag with no reason is still refused (explicit
  * misuse), with the one-line fix printed.
  *
- * OTP / AUTH: `--otp=<code>`, else `NPM_CONFIG_OTP` / `npm_config_otp`, is handed
- * to npm via the ENVIRONMENT (`npm_config_otp`) — never argv, so it is not in
- * `ps` or the metrics label, and it is never logged. An EOTP / 401 / 403-2FA
- * failure fails fast (nx stops the graph) with `describeAuthFailure`'s
- * actionable message. An interactive prompt is not relied on: nx runs tasks
- * without a usable TTY for npm's prompt.
+ * AUTH / 2FA: there is no one-time-password option. When stealth-search is built, npm's web approval link is
+ * answered with a stored passkey (`lib/npm-web-approval.js`). Without it (CI), npm runs with its token, and an
+ * EOTP / 401 / 403-2FA failure fails fast with `describeAuthFailure`'s message.
  *
  * Versioning model: the source package.json `version` IS the release
  * version — bump it (via `version`) to cut a new release.
  *
  * Options (forwarded from `nx run-many -t publish --<opt>=<val>`):
  *   --dryRun         pack + report, publish nothing (cache is NOT written)
- *   --otp=<code>     npm one-time password (2FA); or NPM_CONFIG_OTP in the environment
  *   --tag=<dist-tag> publish under a dist-tag (default: latest)
  *   --access=<a>     npm access (default: public)
  */
@@ -103,13 +99,27 @@ const { join, relative } = require('node:path');
 const semver = require('semver');
 const { normalizedHash } = require('../version/compare-published');
 const { writeDistManifest } = require('../manifest/generate-manifest');
-const { packLocalDir, tarballIntegrity, publishedVersions } = require('../../lib/npm-registry');
-const { readState, updatePublishedState } = require('../../lib/published-state');
+const {
+  packLocalDir,
+  tarballIntegrity,
+  publishedVersions,
+} = require('../../lib/npm-registry');
+const {
+  readState,
+  updatePublishedState,
+} = require('../../lib/published-state');
 const { checkPublishAllowed } = require('../../lib/release-manifest');
 const { verifyVersionRetrievable } = require('../../lib/publish-verify');
-const { unpublishedInternalDeps, formatUnpublished } = require('../../lib/internal-deps-published');
+const {
+  unpublishedInternalDeps,
+  formatUnpublished,
+} = require('../../lib/internal-deps-published');
 const { reconcilePackage } = require('../reconcile/reconcile-core');
 const { withMetrics } = require('../../../lib/metrics');
+const {
+  approvalCli,
+  runNpmWithApproval,
+} = require('../../lib/npm-web-approval');
 
 function sh(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: 'utf8', ...opts });
@@ -118,8 +128,14 @@ function sh(cmd, args, opts = {}) {
 /** true iff <name>@<version> is already on the registry (live network check — used only as a cache-miss fallback path, never on the happy path). */
 function isPublishedLive(name, version, rec) {
   const res = rec
-    ? rec.time('npm view <name>@<version> version', () => sh('npm', ['view', `${name}@${version}`, 'version'], { stdio: ['ignore', 'pipe', 'ignore'] }))
-    : sh('npm', ['view', `${name}@${version}`, 'version'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    ? rec.time('npm view <name>@<version> version', () =>
+        sh('npm', ['view', `${name}@${version}`, 'version'], {
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      )
+    : sh('npm', ['view', `${name}@${version}`, 'version'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
   if (rec) rec.network('npm view <name>@<version> version');
   return res.status === 0 && String(res.stdout).trim() === version;
 }
@@ -130,7 +146,9 @@ function isPublishedLive(name, version, rec) {
  * (below) is authoritative regardless of *why* it was stale.
  */
 function isAlreadyPublishedError(npmStderrOrStdout) {
-  return /cannot publish over( the)? previously published version/i.test(String(npmStderrOrStdout || ''));
+  return /cannot publish over( the)? previously published version/i.test(
+    String(npmStderrOrStdout || ''),
+  );
 }
 
 /**
@@ -167,7 +185,10 @@ function outcome(status, pkg) {
  */
 function currentGitRef(root) {
   try {
-    const res = sh('git', ['rev-parse', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
+    const res = sh('git', ['rev-parse', 'HEAD'], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     if (res.status !== 0) return null;
     const sha = String(res.stdout || '').trim();
     return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
@@ -211,10 +232,18 @@ function currentGitRef(root) {
  * @param {string} workDir scratch dir for the local pack
  */
 async function writeThroughCache(root, name, version, distDir, workDir, rec) {
-  const tgz = rec ? rec.time('npm pack <distDir> (offline, local)', () => packLocalDir(distDir, workDir)) : packLocalDir(distDir, workDir);
+  const tgz = rec
+    ? rec.time('npm pack <distDir> (offline, local)', () =>
+        packLocalDir(distDir, workDir),
+      )
+    : packLocalDir(distDir, workDir);
   const publishedIntegrity = tgz ? tarballIntegrity(tgz) : null;
   const publishedFromRef = currentGitRef(root);
-  const entry = { version, normalizedHash: normalizedHash(distDir), publishedIntegrity };
+  const entry = {
+    version,
+    normalizedHash: normalizedHash(distDir),
+    publishedIntegrity,
+  };
   // Only record the ref when we actually have one — never write `null`, so an
   // undeterminable ref is indistinguishable from an old entry predating this
   // field, and both degrade down the same path in changed-set.js.
@@ -232,12 +261,17 @@ async function writeThroughCache(root, name, version, distDir, workDir, rec) {
     // permanently poisoned: every later run's zero-network decision trusts
     // whatever this file says, so a regressed entry silently and durably
     // corrupts the cache for every future invocation.
-    if (existing && semver.valid(existing.version) && semver.valid(version) && semver.lt(version, existing.version)) {
+    if (
+      existing &&
+      semver.valid(existing.version) &&
+      semver.valid(version) &&
+      semver.lt(version, existing.version)
+    ) {
       console.error(
         `publish: REFUSING to regress published-state cache for ${name}: existing cached version ` +
-        `${existing.version} is newer than the version just published (${version}) — leaving the cache ` +
-        `entry at ${existing.version} untouched. This indicates a version regression slipped past the ` +
-        `'version' task's own semver guard; investigate before re-running.`
+          `${existing.version} is newer than the version just published (${version}) — leaving the cache ` +
+          `entry at ${existing.version} untouched. This indicates a version regression slipped past the ` +
+          `'version' task's own semver guard; investigate before re-running.`,
       );
       written = existing;
       return state; // no-op: leave the existing (newer) entry exactly as-is
@@ -251,12 +285,11 @@ async function writeThroughCache(root, name, version, distDir, workDir, rec) {
 
 /**
  * Actionable guidance when `npm publish` fails for an AUTH reason, or null when
- * the failure is not auth-related. Never includes (and never receives) the OTP
- * or any token value — it only inspects npm's stderr for the failure class.
+ * the failure is not auth-related. Never includes (and never receives) any
+ * token value — it only inspects npm's stderr for the failure class.
  *
- * npm demands an OTP in three observed shapes: `EOTP` / "one-time password",
- * a 401 with `www-authenticate: OTP`, and the 403 "Two-factor authentication or
- * granular access token with bypass 2fa enabled is required to publish".
+ * npm asks for 2FA in three observed shapes: `EOTP`, a 401 with `www-authenticate: OTP`, and the 403
+ * "Two-factor authentication or granular access token with bypass 2fa enabled is required to publish".
  *
  * @param {string} stderr npm's stderr
  * @param {string} projectName nx project name (used to print the exact re-run line)
@@ -264,15 +297,22 @@ async function writeThroughCache(root, name, version, distDir, workDir, rec) {
  */
 function describeAuthFailure(stderr, projectName) {
   const text = String(stderr || '');
-  if (/EOTP|one-time password|two-factor authentication|bypass 2fa|\botp\b/i.test(text)) {
+  if (
+    /EOTP|one-time password|two-factor authentication|bypass 2fa|\botp\b/i.test(
+      text,
+    )
+  ) {
     return (
-      `npm requires a one-time password (2FA) to publish. Fix: re-run with the OTP in the environment — ` +
-      `NPM_CONFIG_OTP=<code> npx nx run ${projectName}:publish (or --otp=<code>; the value is handed to npm via ` +
-      `the environment and is never logged). An OTP is single-use and ~30s lived: for several packages use ` +
-      `--parallel=1, or publish with an npm automation / granular token that bypasses 2FA (NODE_AUTH_TOKEN or ~/.npmrc).`
+      `npm needs this publish approved (2FA). The approval is answered with a stored passkey when stealth-search is ` +
+      `built: npx nx run stealth-search:build-bin, register a passkey with \`stealth-search auth\`, then re-run ` +
+      `npx nx run ${projectName}:publish. See PUBLISHING.md.`
     );
   }
-  if (/ENEEDAUTH|E401|need auth|must be logged in|not logged in|authentication required/i.test(text)) {
+  if (
+    /ENEEDAUTH|E401|need auth|must be logged in|not logged in|authentication required/i.test(
+      text,
+    )
+  ) {
     return (
       `npm is not authenticated. Fix: run \`npm login\` (or export NODE_AUTH_TOKEN / add an auth token to ~/.npmrc), ` +
       `then re-run npx nx run ${projectName}:publish.`
@@ -292,22 +332,26 @@ function describeAuthFailure(stderr, projectName) {
  * @returns {{proceed: boolean}} proceed=false only for `force-reason-missing`
  */
 function scopeAdvisory(context) {
-  const check = checkPublishAllowed({ workspaceRoot: context.root, projectName: context.projectName });
+  const check = checkPublishAllowed({
+    workspaceRoot: context.root,
+    projectName: context.projectName,
+  });
   if (check.allowed) {
-    if (check.forced) console.error(`publish: ${context.projectName} — ${check.reason}`);
+    if (check.forced)
+      console.error(`publish: ${context.projectName} — ${check.reason}`);
     return { proceed: true };
   }
   if (check.kind === 'force-reason-missing') {
     console.error(
       `publish: REFUSED for ${context.projectName} — ${check.reason} ` +
         `(fix: set RELEASE_FORCE_REASON="<why>", or unset RELEASE_FORCE_FULL_PUBLISH — the override is not needed for a ` +
-        `raw \`nx run ${context.projectName}:publish\`).`
+        `raw \`nx run ${context.projectName}:publish\`).`,
     );
     return { proceed: false };
   }
   console.error(
     `publish: NOTE ${context.projectName} — no fresh release manifest lists it (${check.kind}); proceeding because its ` +
-      `built content differs from the registry (or it was never published), i.e. it is in the changed-set by definition.`
+      `built content differs from the registry (or it was never published), i.e. it is in the changed-set by definition.`,
   );
   return { proceed: true };
 }
@@ -319,46 +363,73 @@ function scopeAdvisory(context) {
  * other bytes — that would poison published-state.json); unverifiable -> fail
  * (re-run; nothing is cached).
  */
-async function settleExistingVersion({ context, name, version, distDir, workDir, options, rec }) {
+async function settleExistingVersion({
+  context,
+  name,
+  version,
+  distDir,
+  workDir,
+  options,
+  rec,
+}) {
   let result;
   try {
     result = rec.time('reconcilePackage (registry content vs local dist)', () =>
-      reconcilePackage({ name, version, distDir, workDir })
+      reconcilePackage({ name, version, distDir, workDir }),
     );
   } catch (err) {
-    result = { status: 'error', error: err && err.message ? err.message : String(err) };
+    result = {
+      status: 'error',
+      error: err && err.message ? err.message : String(err),
+    };
   }
   if (result.status === 'fast' || result.status === 'slow') {
     const localHash = normalizedHash(distDir);
     if (result.entry.normalizedHash === localHash) {
-      console.error(`publish: ${name}@${version} already on npm with IDENTICAL content — nothing to do, reconciling cache.`);
-      if (!options.dryRun) await writeThroughCache(context.root, name, version, distDir, workDir, rec);
-      return { success: true, outcome: outcome('skipped-already-published', { name, version }) };
+      console.error(
+        `publish: ${name}@${version} already on npm with IDENTICAL content — nothing to do, reconciling cache.`,
+      );
+      if (!options.dryRun)
+        await writeThroughCache(
+          context.root,
+          name,
+          version,
+          distDir,
+          workDir,
+          rec,
+        );
+      return {
+        success: true,
+        outcome: outcome('skipped-already-published', { name, version }),
+      };
     }
     console.error(
       `publish: ${name}@${version} is already on npm but with DIFFERENT content than the build here — refusing to ` +
         `overwrite (published versions are immutable) and not touching published-state.json. Fix: ` +
-        `npx nx run ${context.projectName}:version (bumps past ${version}), then re-run publish.`
+        `npx nx run ${context.projectName}:version (bumps past ${version}), then re-run publish.`,
     );
     return { success: false, outcome: outcome('failed', { name, version }) };
   }
   console.error(
     `publish: npm reports ${name}@${version} exists but its content could not be fetched for comparison ` +
       `(${result.error || result.status}; registry read lag is possible). Nothing was cached. Fix: re-run ` +
-      `npx nx run ${context.projectName}:publish in a minute.`
+      `npx nx run ${context.projectName}:publish in a minute.`,
   );
   return { success: false, outcome: outcome('failed', { name, version }) };
 }
 
 async function run(options, context) {
   return withMetrics('publish', context, async (rec) => {
-    const projectRoot = context.projectsConfigurations.projects[context.projectName].root;
+    const projectRoot =
+      context.projectsConfigurations.projects[context.projectName].root;
     const pkgRoot = join(context.root, projectRoot);
     const distDir = join(pkgRoot, 'dist');
     const distPkgPath = join(distDir, 'package.json');
 
     if (!existsSync(distPkgPath)) {
-      console.error(`publish: no ${relative(context.root, distPkgPath)} — build + dist-manifest must run first (this target dependsOn them).`);
+      console.error(
+        `publish: no ${relative(context.root, distPkgPath)} — build + dist-manifest must run first (this target dependsOn them).`,
+      );
       return { success: false, outcome: outcome('failed') };
     }
 
@@ -370,7 +441,9 @@ async function run(options, context) {
     rec.phase('writeDistManifest');
     const { name, version } = manifest;
     if (!name || !version) {
-      console.error(`publish: ${relative(context.root, distPkgPath)} has no name/version.`);
+      console.error(
+        `publish: ${relative(context.root, distPkgPath)} has no name/version.`,
+      );
       return { success: false, outcome: outcome('failed') };
     }
 
@@ -387,8 +460,13 @@ async function run(options, context) {
       // A legacy entry with no hash cannot be compared; keep the historical
       // (version-equality) no-op for it rather than guess.
       if (!cached.normalizedHash || cached.normalizedHash === localHash) {
-        console.error(`publish: ${name}@${version} already on npm with identical content (published-state cache hit, zero network) — nothing to do.`);
-        return { success: true, outcome: outcome('skipped-already-published', { name, version }) };
+        console.error(
+          `publish: ${name}@${version} already on npm with identical content (published-state cache hit, zero network) — nothing to do.`,
+        );
+        return {
+          success: true,
+          outcome: outcome('skipped-already-published', { name, version }),
+        };
       }
       // Same version, different build, no bump: never silently skipped. `version`
       // owns source + changelog writes, so publish names the one-line fix.
@@ -402,14 +480,17 @@ async function run(options, context) {
         console.error(
           `publish: ${name}@${version} is already on npm but the built content DIFFERS from it; ` +
             `dry run: a version bump would be required before a real publish ` +
-            `(npx nx run ${context.projectName}:version). Nothing published.`
+            `(npx nx run ${context.projectName}:version). Nothing published.`,
         );
-        return { success: true, outcome: outcome('dry-run', { name, version }) };
+        return {
+          success: true,
+          outcome: outcome('dry-run', { name, version }),
+        };
       }
       console.error(
         `publish: ${name}@${version} is already on npm but the built content DIFFERS from it and the version was not ` +
           `bumped (is \`version\` being skipped, e.g. ADHD_NX_VERSION_DRY_RUN=1 or --excludeTaskDependencies?). ` +
-          `Fix: npx nx run ${context.projectName}:version, then re-run publish.`
+          `Fix: npx nx run ${context.projectName}:version, then re-run publish.`,
       );
       return { success: false, outcome: outcome('failed', { name, version }) };
     }
@@ -425,10 +506,17 @@ async function run(options, context) {
     // (BUG-RELEASE-ATOMICITY-DEP-RANGE-AHEAD-OF-TARGET-PUBLISH-001), so the guarantee holds whatever order or
     // scope a caller used. A dry run publishes nothing, so a dependency's state cannot have advanced: skip it there.
     if (!options.dryRun) {
-      const missing = unpublishedInternalDeps(manifest, readState(context.root), { registryVersions: publishedVersions });
+      const missing = unpublishedInternalDeps(
+        manifest,
+        readState(context.root),
+        { registryVersions: publishedVersions },
+      );
       if (missing.length) {
         console.error(formatUnpublished(name, version, missing));
-        return { success: false, outcome: outcome('failed', { name, version }) };
+        return {
+          success: false,
+          outcome: outcome('failed', { name, version }),
+        };
       }
     }
 
@@ -440,30 +528,50 @@ async function run(options, context) {
     const args = ['publish', distDir, '--access', access];
     if (options.tag) args.push('--tag', String(options.tag));
     if (options.dryRun) args.push('--dry-run');
-    // OTP goes to npm through the ENVIRONMENT (`npm_config_otp`), never argv:
-    // argv is visible in `ps` and is echoed into the metrics label below.
-    // Precedence: --otp task option, then NPM_CONFIG_OTP, then npm_config_otp.
-    const otp = options.otp || process.env.NPM_CONFIG_OTP || process.env.npm_config_otp;
-    const npmEnv = { ...process.env };
-    if (otp) npmEnv.npm_config_otp = String(otp);
+    // Built CLI that answers npm's web approval link with a stored passkey; null leaves npm run as before.
+    const cli = options.dryRun ? null : approvalCli(context.root);
 
-    console.error(`publish: ${name}@${version}${options.dryRun ? ' [dry-run]' : ''} from ${relative(context.root, distDir)}`);
+    console.error(
+      `publish: ${name}@${version}${options.dryRun ? ' [dry-run]' : ''} from ${relative(context.root, distDir)}`,
+    );
     // stdout stays inherited (a human watching a real publish sees npm's own
     // progress live); stderr is piped so a failure can be inspected here to
     // distinguish "genuinely failed" from "version already exists" and from
     // auth failures — and is echoed to our own stderr afterward either way.
-    const res = rec.time(`npm ${args.join(' ')}`, () => sh('npm', args, { stdio: ['inherit', 'inherit', 'pipe'], env: npmEnv }));
+    const res = cli
+      ? await runNpmWithApproval(args, { cli })
+      : rec.time(`npm ${args.join(' ')}`, () =>
+          sh('npm', args, { stdio: ['inherit', 'inherit', 'pipe'] }),
+        );
     rec.network('npm publish');
     if (res.stderr) process.stderr.write(res.stderr);
-    const workDir = join(context.root, 'tmp', 'nx-build-publish', context.projectName);
+    const workDir = join(
+      context.root,
+      'tmp',
+      'nx-build-publish',
+      context.projectName,
+    );
 
     if (res.status !== 0) {
-      if (isAlreadyPublishedError(res.stderr) || isPublishedLive(name, version, rec)) {
-        return settleExistingVersion({ context, name, version, distDir, workDir, options, rec });
+      if (
+        isAlreadyPublishedError(res.stderr) ||
+        isPublishedLive(name, version, rec)
+      ) {
+        return settleExistingVersion({
+          context,
+          name,
+          version,
+          distDir,
+          workDir,
+          options,
+          rec,
+        });
       }
       const authHelp = describeAuthFailure(res.stderr, context.projectName);
       if (authHelp) console.error(`publish: ${name}@${version} — ${authHelp}`);
-      console.error(`publish: npm publish failed (exit ${res.status}) for ${name}@${version} — nothing published for this package.`);
+      console.error(
+        `publish: npm publish failed (exit ${res.status}) for ${name}@${version} — nothing published for this package.`,
+      );
       return { success: false, outcome: outcome('failed', { name, version }) };
     }
 
@@ -478,22 +586,42 @@ async function run(options, context) {
       if (!verification.retrievable) {
         console.error(
           `publish: ${name}@${version} — npm reported success but the version is NOT retrievable from the registry ` +
-          `after ${verification.attempts} attempt(s) (last status: ${verification.lastStatus}). npm's ` +
-          `"being processed" (HTTP 202) can lag by many minutes; refusing to write published-state.json so this ` +
-          `version is retried on the next run rather than being silently withheld and cached as done.`
+            `after ${verification.attempts} attempt(s) (last status: ${verification.lastStatus}). npm's ` +
+            `"being processed" (HTTP 202) can lag by many minutes; refusing to write published-state.json so this ` +
+            `version is retried on the next run rather than being silently withheld and cached as done.`,
         );
-        return { success: false, outcome: outcome('failed', { name, version }) };
+        return {
+          success: false,
+          outcome: outcome('failed', { name, version }),
+        };
       }
-      await writeThroughCache(context.root, name, version, distDir, workDir, rec);
-      console.error(`publish: ${name}@${version} -> published-state.json updated (write-through; version verified over ${verification.attempts} attempt(s)).`);
+      await writeThroughCache(
+        context.root,
+        name,
+        version,
+        distDir,
+        workDir,
+        rec,
+      );
+      console.error(
+        `publish: ${name}@${version} -> published-state.json updated (write-through; version verified over ${verification.attempts} attempt(s)).`,
+      );
     }
     return {
       success: true,
-      outcome: outcome(options.dryRun ? 'dry-run' : 'published', { name, version }),
+      outcome: outcome(options.dryRun ? 'dry-run' : 'published', {
+        name,
+        version,
+      }),
     };
   });
 }
 
 module.exports = run;
 module.exports.default = run;
-module.exports.__internals = { isPublishedLive, isAlreadyPublishedError, writeThroughCache, describeAuthFailure };
+module.exports.__internals = {
+  isPublishedLive,
+  isAlreadyPublishedError,
+  writeThroughCache,
+  describeAuthFailure,
+};
