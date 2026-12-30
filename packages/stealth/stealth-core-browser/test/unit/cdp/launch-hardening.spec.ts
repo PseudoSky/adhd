@@ -10,6 +10,7 @@
  * cites: 8468f7b1 [audit-fixes.1] [audit-fixes.2] [audit-fixes.3]
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { launchLockFor } from '../../helpers/launch-lock.js'
 
 const m = vi.hoisted(() => ({
   execSync: vi.fn(),
@@ -47,7 +48,7 @@ async function loadFresh(): Promise<BrowserModule> {
 
 const CHROME = '/fake/bin/chrome'
 const PROFILE = '/fake/profile'
-const lockOf = (port: number): string => `/fake/tmp/stealth-chrome-launch-${port}.lock`
+const lockOf = (): string => launchLockFor('/fake/tmp', PROFILE)
 
 /** The 'exit' listener each fake child registered, by pid: calling it simulates that child exiting. */
 const exits = new Map<number, () => void>()
@@ -174,7 +175,7 @@ describe('8468f7b1 [audit-fixes.2] P15 stale launch lock reclaim is atomic and n
     await vi.advanceTimersByTimeAsync(1000)
     await expect(p).resolves.toMatchObject({ pid: 77, port: 9555 })
     expect(m.renameSync).toHaveBeenCalledTimes(1)
-    expect(m.renameSync.mock.calls[0]?.[0]).toBe(lockOf(9555))
+    expect(m.renameSync.mock.calls[0]?.[0]).toBe(lockOf())
     expect(String(m.renameSync.mock.calls[0]?.[1])).toContain('.stale-')
     expect(m.closeSync).toHaveBeenCalledWith(12)
   })

@@ -22,7 +22,7 @@
 import { StealthCoreBrowserError } from './errors.js'
 import { resolveEndpoint as resolveChromeEndpoint } from './lib/endpoint.js'
 import { lifecycleError } from './lib/lifecycle/errors.js'
-import { PORT_SCAN_LIMIT, selectLaunchPort } from './lib/cdp/browser.js'
+import { findProfileChrome, PORT_SCAN_LIMIT, selectLaunchPort } from './lib/cdp/browser.js'
 import { getChromeInfo, isChromeReachable, listPageTargetsOnly } from './lib/cdp/targets.js'
 import { isManagedAt, managerFor, noteManagerActivity, shutdownIdleAt } from './lib/managers.js'
 import { checkChromeActivity as readChromeActivity } from './lib/queries/activity.js'
@@ -136,13 +136,17 @@ function resolveEndpoint(input: ChromeEndpointInput = {}): { host: string; port:
 }
 
 /**
- * The endpoint a verb addresses. A pinned port is used as given. With no port, the first port of the launch scan that
- * answers DevTools is used, because an unpinned launch may have taken a port other than the default. With nothing
+ * The endpoint a verb addresses. A pinned port is used as given. With no port, the port of the dedicated profile's
+ * running Chrome is used; failing that, the first port of the launch scan that answers DevTools, because an unpinned launch may have taken a port other than the default. With nothing
  * answering, the default port is used, so a verb on a stopped Chrome reports against the port it always has.
  */
 async function resolveVerbEndpoint(input?: ChromeEndpointInput): Promise<{ host: string; port: number; cdpHost: string }> {
   if (input?.port !== undefined) return resolveEndpoint(input)
   const fallback = resolveEndpoint(input ?? {})
+  if (fallback.host === '127.0.0.1' || fallback.host === 'localhost') {
+    const own = await findProfileChrome()
+    if (own !== null) return resolveEndpoint({ host: fallback.host, port: own })
+  }
   for (let i = 0; i < PORT_SCAN_LIMIT; i++) {
     const candidate = resolveEndpoint({ host: fallback.host, port: fallback.port + i })
     if (await isChromeReachable(candidate.cdpHost)) return candidate

@@ -17,6 +17,7 @@
  * cites: 8468f7b1 [chrome-lifecycle.1]
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { launchLockFor } from '../../helpers/launch-lock.js'
 import { MemFs } from '../../helpers/mem-fs.js'
 
 const sim = vi.hoisted(() => ({
@@ -71,7 +72,8 @@ import { resetSp, resetWorld } from '../../helpers/lifecycle/manager-world.js'
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PORT = 9333
-const lockOf = (port: number) => `/tmp/stealth-chrome-launch-${port}.lock`
+const lockOf = () =>
+  launchLockFor('/tmp', '/home/u/Library/Application Support/Google/Chrome-CDP')
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -126,7 +128,7 @@ describe('8468f7b1 [chrome-lifecycle.1] eight managers race one launch', () => {
     // Exactly one of them launched (and owns) this Chrome.
     const owned = await Promise.all(managers.map(async (m) => (await m.status()).owned))
     expect(owned.filter(Boolean)).toHaveLength(1)
-    expect(sim.fs.existsSync(lockOf(PORT))).toBe(false)
+    expect(sim.fs.existsSync(lockOf())).toBe(false)
   })
 
   it('the default host is 127.0.0.1:9222 (every probe is the simulated Chrome, never the real port)', async () => {
@@ -148,11 +150,11 @@ describe('8468f7b1 [chrome-lifecycle.1] eight managers race one launch', () => {
     expect(isLifecycleError(err, 'CHROME_UNREACHABLE_AFTER_LAUNCH')).toBe(true)
     expect((err as { detail?: { port?: number } }).detail?.port).toBe(PORT)
     expect(m.isReady).toBe(false)
-    expect(sim.fs.existsSync(lockOf(PORT))).toBe(false)
+    expect(sim.fs.existsSync(lockOf())).toBe(false)
   })
 
   it("a loser waits, bounded, for the winner's Chrome", async () => {
-    const held = sim.fs.openSync(lockOf(PORT), 'wx') // the winner holds the lock mid-launch
+    const held = sim.fs.openSync(lockOf(), 'wx') // the winner holds the lock mid-launch
     const loser = agent(1)
     const p = loser.ready()
     await vi.advanceTimersByTimeAsync(1_000)
@@ -167,7 +169,7 @@ describe('8468f7b1 [chrome-lifecycle.1] eight managers race one launch', () => {
   })
 
   it('a launch lock older than 15 s is reclaimed', async () => {
-    sim.fs.openSync(lockOf(PORT), 'wx') // the holder died mid-launch
+    sim.fs.openSync(lockOf(), 'wx') // the holder died mid-launch
     const m = agent(2)
     const p = m.ready()
     await vi.advanceTimersByTimeAsync(14_900)

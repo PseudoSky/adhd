@@ -12,6 +12,7 @@
  */
 
 import { execSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import * as nodeFs from 'node:fs'
 import { existsSync, mkdirSync, openSync, closeSync, unlinkSync, statSync, renameSync } from 'node:fs'
 import { platform, tmpdir } from 'node:os'
@@ -170,6 +171,44 @@ function identifyListener(port: number, profileDir: string, probe: ProcessProbe)
   return { own: false, why: `no listener on port ${port} could be tied to --user-data-dir=${profileDir}` }
 }
 
+// ─── The profile's running Chrome (one instance per profile) ─────────────────
+
+/** The pid holding the profile's Chrome singleton (macOS and Linux: `SingletonLock` links to `<host>-<pid>`), or null. */
+function singletonPid(profileDir: string): number | null {
+  try {
+    const match = /-(\d+)$/.exec(String(nodeFs.readlinkSync(join(profileDir, 'SingletonLock'))))
+    return match ? Number(match[1]) : null
+  } catch {
+    return null
+  }
+}
+
+/** The CDP port of the Chrome holding the profile's singleton, or null when there is none or it does not answer. */
+async function singletonPort(profileDir: string, probe: ProcessProbe): Promise<number | null> {
+  const pid = singletonPid(profileDir)
+  const command = pid === null ? null : probe.commandLine(pid)
+  if (command === null || !commandLineCarriesProfile(command, profileDir)) return null
+  const flag = /\s--remote-debugging-port=(\d+)(?=\s|$)/.exec(command)
+  if (!flag) return null
+  return (await isChromeReachable(`127.0.0.1:${flag[1]}`)) ? Number(flag[1]) : null
+}
+
+/**
+ * The CDP port on which this profile's Chrome answers right now, or null. Chrome runs one process per profile: a second
+ * launch hands its window to the first and exits, so a running one is always attached to, on whatever port it has.
+ * The singleton owner is read first (any port), then the launch scan range (a platform without `SingletonLock`).
+ */
+export async function findProfileChrome(opts: { profileDir?: string; probe?: ProcessProbe } = {}): Promise<number | null> {
+  const profileDir = resolvedProfileDir(opts)
+  const probe = opts.probe ?? systemProcessProbe
+  const owner = await singletonPort(profileDir, probe)
+  if (owner !== null) return owner
+  for (let port = DEFAULT_CDP_PORT; port < DEFAULT_CDP_PORT + PORT_SCAN_LIMIT; port++) {
+    if ((await isChromeReachable(`127.0.0.1:${port}`)) && identifyListener(port, profileDir, probe).own) return port
+  }
+  return null
+}
+
 /** The typed refusal to attach to somebody else's Chrome (no new lifecycle code: LAUNCH_FAILED with reason `foreign-profile`). */
 function foreignProfileError(port: number, profileDir: string, why: string): LifecycleError {
   return lifecycleError(
@@ -243,6 +282,9 @@ function portHeldError(port: number, holder: PortHolder, scanned: number): Steal
 /**
  * The port a launch may use, decided before anything is spawned.
  *
+ * The port this profile's Chrome already answers on wins when the caller did not pin one. A pinned port that is free
+ * while the profile runs on another is refused (`profile-in-use`): the launch would only hand over to that Chrome.
+ *
  * A port that answers DevTools is returned with `reachable: true`: the caller's identity check decides attach or
  * refuse (`foreign-profile`). A port that is not reachable and held by a listener that is not this tool's Chrome is
  * refused with PORT_HELD_BY_OTHER_PROCESS when the caller pinned it; when the caller did not pin a port, the next
@@ -254,12 +296,26 @@ export async function selectLaunchPort(opts: { port?: number; profileDir?: strin
   const profileDir = resolvedProfileDir({ ...(opts.profileDir === undefined ? {} : { profileDir: opts.profileDir }) })
   const probe = opts.probe ?? systemProcessProbe
   const scanned = pinned ? 1 : PORT_SCAN_LIMIT
+  if (!pinned) {
+    const own = await findProfileChrome({ profileDir, probe })
+    if (own !== null) return { port: own, reachable: true }
+  }
   let firstHeld: { port: number; holder: PortHolder } | null = null
   for (let i = 0; i < scanned; i++) {
     const port = base + i
     if (await isChromeReachable(`127.0.0.1:${port}`)) return { port, reachable: true }
     const holder = portHolder(port, profileDir, probe) ?? (await unnamedListener(port, probe))
-    if (holder === null) return { port, reachable: false }
+    if (holder === null) {
+      const elsewhere = pinned ? await singletonPort(profileDir, probe) : null
+      if (elsewhere !== null && elsewhere !== port) {
+        throw lifecycleError(
+          'LAUNCH_FAILED',
+          `The profile ${profileDir} already has a Chrome on port ${elsewhere}; Chrome was not launched on port ${port}. Use port ${elsewhere}, or close that Chrome.`,
+          { detail: { port, path: profileDir, reason: 'profile-in-use', runningPort: elsewhere } },
+        )
+      }
+      return { port, reachable: false }
+    }
     if (pinned) throw portHeldError(port, holder, 1)
     firstHeld ??= { port, holder }
   }
@@ -391,9 +447,10 @@ export async function launchChrome(opts: LaunchChromeOptions = {}): Promise<{
   })
 }
 
-/** Per-port exclusive launch lock — see ensureChromeRunning. */
-function launchLockPath(port: number): string {
-  return join(tmpdir(), `stealth-chrome-launch-${port}.lock`)
+/** Per-profile exclusive launch lock — see ensureChromeRunning. */
+export function launchLockPath(profileDir: string): string {
+  const id = createHash('sha256').update(trimSlash(profileDir)).digest('hex').slice(0, 16)
+  return join(tmpdir(), `stealth-chrome-launch-${id}.lock`)
 }
 /** A launch lock older than this is stale (its holder died mid-launch). */
 const LAUNCH_LOCK_STALE_MS = 15_000
@@ -410,78 +467,79 @@ export async function ensureChromeRunning(opts: LaunchChromeOptions = {}): Promi
 }> {
   const resolvedProfile = opts.profileDir ?? defaultProfileDir()
   // The port is chosen before the lock: a port held by a non-DevTools listener is never launched onto.
-  const selected = await selectLaunchPort({
-    ...(opts.port === undefined ? {} : { port: opts.port }),
-    profileDir: resolvedProfile,
-    ...(opts.probe === undefined ? {} : { probe: opts.probe }),
-  })
-  const port = selected.port
-  const cdpHost = `127.0.0.1:${port}`
-
-  if (selected.reachable) {
+  const select = (): Promise<{ port: number; reachable: boolean }> =>
+    selectLaunchPort({
+      ...(opts.port === undefined ? {} : { port: opts.port }),
+      profileDir: resolvedProfile,
+      ...(opts.probe === undefined ? {} : { probe: opts.probe }),
+    })
+  const attach = (port: number): { pid: null; port: number; profileDir: string } => {
     assertOwnChrome(port, resolvedProfile, opts)
     return { pid: null, port, profileDir: resolvedProfile }
   }
+  const selected = await select()
+  if (selected.reachable) return attach(selected.port)
 
   // Serialise the check-then-spawn window across processes. Without this, two
   // consumers starting at once both pass the reachability check and both spawn
-  // Chrome on the same port — duplicate Chrome trees. An exclusive (O_EXCL)
-  // lock file per port means only one launcher proceeds; the loser waits,
-  // bounded, for the winner's Chrome to appear, and reclaims a stale lock.
-  const fd = await acquireLaunchLock(port, async () => {
-    if (!(await isChromeReachable(cdpHost))) return false
-    assertOwnChrome(port, resolvedProfile, opts)
-    return true
+  // Chrome on the same profile. An exclusive (O_EXCL) lock file per profile
+  // means only one launcher proceeds; the loser waits, bounded, for the
+  // winner's Chrome to appear, and reclaims a stale lock.
+  const lock = launchLockPath(resolvedProfile)
+  const fd = await acquireLaunchLock(lock, selected.port, async () => {
+    if (await isChromeReachable(`127.0.0.1:${selected.port}`)) return selected.port
+    // A pinned caller takes no other port: it waits for the lock and is then told where the profile runs.
+    if (opts.port !== undefined) return null
+    return findProfileChrome({ profileDir: resolvedProfile, ...(opts.probe === undefined ? {} : { probe: opts.probe }) })
   })
-  if (fd === 'reachable') return { pid: null, port, profileDir: resolvedProfile }
+  if (typeof fd !== 'number') return attach(fd.runningPort)
 
   try {
-    // Re-check while holding the lock — the winner may have just started it.
-    if (await isChromeReachable(cdpHost)) {
-      assertOwnChrome(port, resolvedProfile, opts)
-      return { pid: null, port, profileDir: resolvedProfile }
-    }
-    if (!opts.quiet) console.error(`[cdp] Chrome not found on port ${port} — launching...`)
-    return await launchChrome({ ...opts, port })
+    // Choose again while holding the lock — the winner may have just started it.
+    const current = await select()
+    if (current.reachable) return attach(current.port)
+    if (!opts.quiet) console.error(`[cdp] Chrome not found on port ${current.port} — launching...`)
+    return await launchChrome({ ...opts, port: current.port })
   } finally {
     try { closeSync(fd) } catch { /* ignore */ }
-    try { unlinkSync(launchLockPath(port)) } catch { /* ignore */ }
+    try { unlinkSync(lock) } catch { /* ignore */ }
   }
 }
 
 /** How long a loser waits for the winner's Chrome before giving up with LAUNCH_LOCK_TIMEOUT. */
 const LAUNCH_LOCK_WAIT_MS = 30_000
 
-function tryOpenLock(port: number): number | null {
-  try { return openSync(launchLockPath(port), 'wx') } catch { return null }
+function tryOpenLock(lock: string): number | null {
+  try { return openSync(lock, 'wx') } catch { return null }
 }
 
 /**
- * Take the per-port launch lock. A loser polls `chromeUp` (true means the winner's Chrome appeared: returns
- * `'reachable'`). A lock whose mtime is older than LAUNCH_LOCK_STALE_MS is reclaimed atomically: it is renamed
+ * Take the per-profile launch lock. A loser polls `chromeUp` (a port means the winner's Chrome appeared: returns it as
+ * `runningPort`). A lock whose mtime is older than LAUNCH_LOCK_STALE_MS is reclaimed atomically: it is renamed
  * away (only one reclaimer's rename succeeds) and the exclusive open is retried, so two losers can never both
  * hold the lock. After LAUNCH_LOCK_WAIT_MS without the lock or a Chrome, LAUNCH_LOCK_TIMEOUT is raised: a launch
  * never proceeds without the lock.
  */
-async function acquireLaunchLock(port: number, chromeUp: () => Promise<boolean>): Promise<number | 'reachable'> {
-  const first = tryOpenLock(port)
+async function acquireLaunchLock(lock: string, port: number, chromeUp: () => Promise<number | null>): Promise<number | { runningPort: number }> {
+  const first = tryOpenLock(lock)
   if (first !== null) return first
   const deadline = Date.now() + LAUNCH_LOCK_WAIT_MS
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 250))
-    if (await chromeUp()) return 'reachable'
+    const runningPort = await chromeUp()
+    if (runningPort !== null) return { runningPort }
     let ageMs: number | null = null
-    try { ageMs = Date.now() - statSync(launchLockPath(port)).mtimeMs } catch { /* lock vanished */ }
+    try { ageMs = Date.now() - statSync(lock).mtimeMs } catch { /* lock vanished */ }
     if (ageMs !== null && ageMs > LAUNCH_LOCK_STALE_MS) {
-      const graveyard = `${launchLockPath(port)}.stale-${process.pid}-${Date.now()}`
-      try { renameSync(launchLockPath(port), graveyard) } catch { /* another reclaimer won the rename */ }
+      const graveyard = `${lock}.stale-${process.pid}-${Date.now()}`
+      try { renameSync(lock, graveyard) } catch { /* another reclaimer won the rename */ }
       try { unlinkSync(graveyard) } catch { /* ignore */ }
     }
-    const fd = tryOpenLock(port)
+    const fd = tryOpenLock(lock)
     if (fd !== null) return fd
   }
   throw lifecycleError('LAUNCH_LOCK_TIMEOUT', `The launch lock for port ${port} was not released within ${LAUNCH_LOCK_WAIT_MS / 1000}s`, {
-    detail: { port, lock: launchLockPath(port) },
+    detail: { port, lock },
   })
 }
 
