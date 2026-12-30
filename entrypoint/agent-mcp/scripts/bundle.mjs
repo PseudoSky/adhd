@@ -15,7 +15,7 @@
 import { build } from 'esbuild';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { cpSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,7 +91,9 @@ const inlineRelativePackageJson = {
         const target = resolve(dirname(args.path), rel);
         if (!existsSync(target)) return match;
         changed = true;
-        return `(${readFileSync(target, 'utf8').trim()})`;
+        // `sox` is repo metadata (external consumers, invariants) no runtime reads; it can carry local paths.
+        const { sox: _sox, ...manifest } = JSON.parse(readFileSync(target, 'utf8'));
+        return `(${JSON.stringify(manifest)})`;
       });
       if (!changed) return undefined;
       return { contents, loader: args.path.endsWith('.ts') ? 'ts' : 'js' };
@@ -116,6 +118,13 @@ await build({
   plugins: [perRunnerUrl, inlineRelativePackageJson],
   logLevel: 'warning',
 });
+
+// The bundle is published: a local home path in it is a leak.
+for (const name of Object.keys(ENTRIES)) {
+  if (readFileSync(join(outDir, `${name}.js`), 'utf8').includes(homedir())) {
+    throw new Error(`verify: ${name}.js contains the local home directory path`);
+  }
+}
 
 for (const [label, drizzleDir] of owners) {
   cpSync(drizzleDir, join(outDir, 'drizzle', label), { recursive: true });

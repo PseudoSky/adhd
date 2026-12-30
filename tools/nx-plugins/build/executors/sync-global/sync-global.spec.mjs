@@ -58,7 +58,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { computeExitCode, detectStaleShims, discoverPackageBins, isSourceLink, resolveInstallCommand, resolvePnpmGlobalDir, syncGlobalShims, verifyShim } from './sync-global.mjs';
+import { computeExitCode, detectStaleShims, discoverPackageBins, isSourceLink, resolveInstallCommand, resolvePnpmBinary, resolvePnpmGlobalDir, syncGlobalShims, verifyShim } from './sync-global.mjs';
 
 // The REAL primitives (not sync-global's copies) — used to build the fixture's
 // published-state entry the way publish's write-through would, and to build the
@@ -1480,4 +1480,16 @@ test('discoverPackageBins: a timestamped BACKUP file (.bak-<ts>) is not claimed 
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }
+});
+
+test('resolvePnpmBinary picks the PATH pnpm whose major linked the global tree, not the first one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sync-global-pnpm-'));
+  for (const d of ['v8', 'v10', 'mods']) mkdirSync(join(root, d));
+  writeFileSync(join(root, 'v8', 'pnpm'), '');
+  writeFileSync(join(root, 'v10', 'pnpm'), '');
+  writeFileSync(join(root, 'mods', '.modules.yaml'), 'packageManager: pnpm@10.11.1\n');
+  const env = { PATH: [join(root, 'v8'), join(root, 'v10')].join(':') };
+  const versionOf = (bin) => (bin.includes('v10') ? '10.11.1' : '8.15.9');
+  assert.equal(resolvePnpmBinary(join(root, 'mods'), env, versionOf), join(root, 'v10', 'pnpm'));
+  assert.equal(resolvePnpmBinary(join(root, 'absent'), env, versionOf), 'pnpm');
 });

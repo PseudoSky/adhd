@@ -212,7 +212,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Global install-root discovery (pnpm / npm-prefix / every NVM node version)
@@ -773,15 +773,41 @@ async function defaultNpmView(name, version) {
  * @param {{ manager: 'pnpm'|'npm', name: string, version: string, root: object, env?: Record<string,string|undefined> }} args
  * @returns {{ cmd: string, argv: string[], env: Record<string,string|undefined> }}
  */
-export function resolveInstallCommand({ manager, name, version, root, env = process.env }) {
+export function resolveInstallCommand({ manager, name, version, root, env = process.env, pnpmVersionOf = readPnpmVersion }) {
   const spec = `${name}@${version}`;
   const mergedEnv = { ...env, ...(root && root.execEnv ? root.execEnv : {}) };
   if (manager === 'pnpm') {
-    return { cmd: 'pnpm', argv: ['add', '-g', spec], env: mergedEnv };
+    return { cmd: resolvePnpmBinary(root && root.modulesDir, mergedEnv, pnpmVersionOf), argv: ['add', '-g', spec], env: mergedEnv };
   }
   const localNpm = root && root.binDir ? join(root.binDir, 'npm') : null;
   const cmd = localNpm && existsSync(localNpm) ? localNpm : 'npm';
   return { cmd, argv: ['i', '-g', spec], env: mergedEnv };
+}
+
+function readPnpmVersion(bin) {
+  const res = spawnSync(bin, ['--version'], { cwd: homedir(), encoding: 'utf8', timeout: 30_000 });
+  return res.status === 0 ? res.stdout.trim() : null;
+}
+
+/**
+ * pnpm refuses (ERR_PNPM_UNEXPECTED_STORE) to modify a global tree linked by a
+ * different major, and the `pnpm` first on PATH during a release is the
+ * workspace's pinned one. Pick the PATH entry whose major matches the
+ * `packageManager` the global tree records; fall back to plain `pnpm`.
+ */
+export function resolvePnpmBinary(modulesDir, env, versionOf = readPnpmVersion) {
+  let major;
+  try {
+    major = /packageManager["']?\s*:\s*["']?pnpm@(\d+)\./.exec(readFileSync(join(modulesDir, '.modules.yaml'), 'utf8'))?.[1];
+  } catch {
+    return 'pnpm';
+  }
+  if (!major) return 'pnpm';
+  for (const dir of String(env.PATH || '').split(delimiter)) {
+    const bin = dir && join(dir, 'pnpm');
+    if (bin && existsSync(bin) && versionOf(bin)?.split('.')[0] === major) return bin;
+  }
+  return 'pnpm';
 }
 
 /**
@@ -805,7 +831,9 @@ export function resolveInstallCommand({ manager, name, version, root, env = proc
  */
 async function defaultInstall({ manager, name, version, root, workspaceRoot }) {
   const { cmd, argv, env } = resolveInstallCommand({ manager, name, version, root });
-  const res = spawnSync(cmd, argv, { cwd: workspaceRoot, env, stdio: 'inherit', timeout: 300_000 });
+  // A global pnpm install must not run under the workspace's `packageManager` pin.
+  const cwd = manager === 'pnpm' ? homedir() : workspaceRoot;
+  const res = spawnSync(cmd, argv, { cwd, env, stdio: 'inherit', timeout: 300_000 });
   if (res.error) throw res.error; // spawn failure (manager missing) = internal
   return { ok: res.status === 0 };
 }
