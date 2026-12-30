@@ -1,3 +1,14 @@
+## 0.1.6 (2026-12-30)
+
+### 🩹 Fixes
+
+- **dispatch-cli:** validate, eligible and status report a non-DAG file instead of a TypeError (5ee17367) ([3b54f48bf](https://github.com/PseudoSky/adhd/commit/3b54f48bf))
+- **dispatch:** serialize dag.json read-modify-write so concurrent writers keep each other's updates (19e60859) ([11398bb17](https://github.com/PseudoSky/adhd/commit/11398bb17))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.5 (2026-10-21)
 
 ### 🩹 Fixes

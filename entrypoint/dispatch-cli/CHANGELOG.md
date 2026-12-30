@@ -1,3 +1,18 @@
+## 0.1.12 (2026-12-30)
+
+### 🚀 Features
+
+- **dispatch-cli:** opt-in --sandbox stores and a printed store banner (3b715df2) ([94741e34d](https://github.com/PseudoSky/adhd/commit/94741e34d))
+
+### 🩹 Fixes
+
+- **dispatch-cli:** runCycleCore and calibrateCore close the agent-mcp runner they build (432c9933) ([d9dabe08a](https://github.com/PseudoSky/adhd/commit/d9dabe08a))
+- **dispatch-cli:** validate, eligible and status report a non-DAG file instead of a TypeError (5ee17367) ([3b54f48bf](https://github.com/PseudoSky/adhd/commit/3b54f48bf))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.11 (2026-10-21)
 
 ### 🩹 Fixes

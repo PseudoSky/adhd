@@ -1,3 +1,13 @@
+## 0.2.5 (2026-12-30)
+
+### 🩹 Fixes
+
+- **release:** graph-aware test-wiring gate, whole-chain release:dry env, decompile-cli fixture path [psm:release-gate-fixes] ([202513303](https://github.com/PseudoSky/adhd/commit/202513303))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.4 (2026-10-03)
 
 ### 🩹 Fixes

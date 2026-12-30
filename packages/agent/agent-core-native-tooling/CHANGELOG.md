@@ -1,3 +1,14 @@
+## 0.0.6 (2026-12-30)
+
+### 🩹 Fixes
+
+- **ci:** preserve pipeline input and verify sandbox isolation ([9c4322485](https://github.com/PseudoSky/adhd/commit/9c4322485))
+- **ci:** align Linux sandbox test prerequisites and assertions ([37a3e4850](https://github.com/PseudoSky/adhd/commit/37a3e4850))
+
+### ❤️ Thank You
+
+- Sky
+
 ## 0.0.5 (2026-10-15)
 
 ### 🚀 Features

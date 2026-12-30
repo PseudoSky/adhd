@@ -1,3 +1,18 @@
+## 0.1.6 (2026-12-30)
+
+### 🚀 Features
+
+- **workspace-codegen-nx:** scaffold CommonJS-only packages per ADR-0003 ([8e73dcb36](https://github.com/PseudoSky/adhd/commit/8e73dcb36))
+
+### 🩹 Fixes
+
+- **workspace-codegen-nx:** add headers to generated tests ([8e5f1c71f](https://github.com/PseudoSky/adhd/commit/8e5f1c71f))
+
+### ❤️ Thank You
+
+- pseudosky
+- Sky
+
 ## 0.1.5 (2026-10-06)
 
 ### 🩹 Fixes

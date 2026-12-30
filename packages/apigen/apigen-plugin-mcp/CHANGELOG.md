@@ -1,3 +1,13 @@
+## 0.3.9 (2026-12-30)
+
+### 🩹 Fixes
+
+- **apigen-plugin-mcp:** SIGTERM exits a stdio server whose client keeps stdin open ([aa34c2469](https://github.com/PseudoSky/adhd/commit/aa34c2469))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.3.8 (2026-12-27)
 
 ### 🩹 Fixes

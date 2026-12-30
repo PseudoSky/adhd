@@ -1,3 +1,7 @@
+## 0.1.7 (2026-12-30)
+
+This was a version bump only for apigen-plugin-ir-cache to align it with other projects, there were no code changes.
+
 ## Unreleased
 
 ### 🩹 Fixes

@@ -1,3 +1,7 @@
+## 2.3.6 (2026-12-30)
+
+This was a version bump only for ui-react-base-hooks to align it with other projects, there were no code changes.
+
 ## 2.3.4 (2026-09-26)
 
 ### 🚀 Features

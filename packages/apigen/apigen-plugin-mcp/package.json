@@ -1,12 +1,12 @@
 {
   "name": "@adhd/apigen-plugin-mcp",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "main": "./dist/index.js",
   "dependencies": {
     "@adhd/apigen-base-errors": "^0.2.3",
     "@adhd/apigen-core-client": "^0.3.7",
     "@adhd/apigen-engine-naming": "^0.2.8",
-    "@adhd/apigen-engine-runtime": "^0.3.7",
+    "@adhd/apigen-engine-runtime": "^0.3.8",
     "@modelcontextprotocol/sdk": "1.29.0"
   },
   "devDependencies": {
