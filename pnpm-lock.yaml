@@ -413,7 +413,7 @@ importers:
         version: link:../../packages/agent/agent-core-env
       '@adhd/agent-core-native-tooling':
         specifier: ^0.0.5
-        version: link:../../packages/agent/agent-core-native-tooling
+        version: 0.0.5(zod@4.4.3)
       '@adhd/agent-core-provider':
         specifier: ^2.2.10
         version: link:../../packages/agent/agent-core-provider
@@ -478,25 +478,25 @@ importers:
         specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-engine-runtime
       '@adhd/apigen-plugin-api-express':
-        specifier: ^0.2.11
+        specifier: ^0.2.12
         version: link:../../packages/apigen/apigen-plugin-api-express
       '@adhd/apigen-plugin-api-fastify':
-        specifier: ^0.2.11
+        specifier: ^0.2.12
         version: link:../../packages/apigen/apigen-plugin-api-fastify
       '@adhd/apigen-plugin-batch':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-plugin-batch
       '@adhd/apigen-plugin-cli-output':
-        specifier: ^0.2.12
+        specifier: ^0.2.13
         version: link:../../packages/apigen/apigen-plugin-cli-output
       '@adhd/apigen-plugin-health':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-plugin-health
       '@adhd/apigen-plugin-ir-cache':
-        specifier: ^0.1.6
+        specifier: ^0.1.7
         version: link:../../packages/apigen/apigen-plugin-ir-cache
       '@adhd/apigen-plugin-java-javalin':
-        specifier: ^0.0.6
+        specifier: ^0.0.7
         version: link:../../packages/apigen/apigen-plugin-java-javalin
       '@adhd/apigen-plugin-jsonschema':
         specifier: ^0.2.3
@@ -505,22 +505,22 @@ importers:
         specifier: ^0.2.5
         version: link:../../packages/apigen/apigen-plugin-logger
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.8
+        specifier: ^0.3.9
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-openapi':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-plugin-openapi
       '@adhd/apigen-plugin-py-flask':
-        specifier: ^0.2.10
+        specifier: ^0.2.11
         version: link:../../packages/apigen/apigen-plugin-py-flask
       '@adhd/apigen-plugin-py-grpc':
-        specifier: ^0.2.9
+        specifier: ^0.2.10
         version: link:../../packages/apigen/apigen-plugin-py-grpc
       '@adhd/apigen-plugin-tracing':
         specifier: ^0.2.0
         version: link:../../packages/apigen/apigen-plugin-tracing
       '@adhd/apigen-plugin-ts-types':
-        specifier: ^0.0.4
+        specifier: ^0.0.5
         version: link:../../packages/apigen/apigen-plugin-ts-types
       '@adhd/apigen-python-env':
         specifier: ^0.2.8
@@ -578,22 +578,22 @@ importers:
         specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-engine-naming
       '@adhd/apigen-plugin-api-fastify':
-        specifier: ^0.2.11
+        specifier: ^0.2.12
         version: link:../../packages/apigen/apigen-plugin-api-fastify
       '@adhd/apigen-plugin-batch':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-plugin-batch
       '@adhd/apigen-plugin-cli-output':
-        specifier: ^0.2.12
+        specifier: ^0.2.13
         version: link:../../packages/apigen/apigen-plugin-cli-output
       '@adhd/apigen-plugin-ir-cache':
-        specifier: ^0.1.6
+        specifier: ^0.1.7
         version: link:../../packages/apigen/apigen-plugin-ir-cache
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.8
+        specifier: ^0.3.9
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-openapi':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../../packages/apigen/apigen-plugin-openapi
       '@adhd/apigen-plugin-tracing':
         specifier: ^0.2.0
@@ -736,25 +736,25 @@ importers:
         specifier: ^2.3.13
         version: link:../../packages/agent/agent-base-types
       '@adhd/agent-core-native-tooling':
-        specifier: ^0.0.5
+        specifier: ^0.0.6
         version: link:../../packages/agent/agent-core-native-tooling
       '@adhd/backlog':
-        specifier: ^1.0.20
+        specifier: ^1.0.22
         version: link:../backlog
       '@adhd/dispatch-base-spec':
-        specifier: ^0.1.7
+        specifier: ^0.1.8
         version: link:../../packages/dispatch/dispatch-base-spec
       '@adhd/dispatch-core-client':
-        specifier: ^0.1.3
+        specifier: ^0.1.4
         version: link:../../packages/dispatch/dispatch-core-client
       '@adhd/dispatch-core-optimizer':
         specifier: ^0.1.7
         version: link:../../packages/dispatch/dispatch-core-optimizer
       '@adhd/dispatch-orchestrator':
-        specifier: ^0.1.8
+        specifier: ^0.1.9
         version: link:../../packages/dispatch/dispatch-orchestrator
       '@adhd/dispatch-serializer-json':
-        specifier: ^0.1.5
+        specifier: ^0.1.6
         version: link:../../packages/dispatch/dispatch-serializer-json
       '@modelcontextprotocol/sdk':
         specifier: 1.29.0
@@ -787,7 +787,7 @@ importers:
         specifier: ^0.3.7
         version: link:../../packages/apigen/apigen-core-client
       '@adhd/apigen-engine-gateway':
-        specifier: ^0.2.5
+        specifier: ^0.2.6
         version: link:../../packages/apigen/apigen-engine-gateway
       '@adhd/apigen-engine-naming':
         specifier: ^0.2.8
@@ -796,19 +796,19 @@ importers:
         specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-engine-runtime
       '@adhd/apigen-plugin-api-fastify':
-        specifier: ^0.2.11
+        specifier: ^0.2.12
         version: link:../../packages/apigen/apigen-plugin-api-fastify
       '@adhd/apigen-plugin-cli-output':
-        specifier: ^0.2.12
+        specifier: ^0.2.13
         version: link:../../packages/apigen/apigen-plugin-cli-output
       '@adhd/apigen-plugin-ir-cache':
-        specifier: ^0.1.6
+        specifier: ^0.1.7
         version: link:../../packages/apigen/apigen-plugin-ir-cache
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.8
+        specifier: ^0.3.9
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-policy':
-        specifier: ^0.0.1
+        specifier: ^0.0.2
         version: link:../../packages/apigen/apigen-plugin-policy
       '@adhd/apigen-plugin-tracing':
         specifier: ^0.2.0
@@ -865,10 +865,10 @@ importers:
         specifier: ^0.3.8
         version: link:../../packages/apigen/apigen-engine-runtime
       '@adhd/apigen-plugin-cli-output':
-        specifier: ^0.2.12
+        specifier: ^0.2.13
         version: link:../../packages/apigen/apigen-plugin-cli-output
       '@adhd/apigen-plugin-mcp':
-        specifier: ^0.3.8
+        specifier: ^0.3.9
         version: link:../../packages/apigen/apigen-plugin-mcp
       '@adhd/apigen-plugin-tracing':
         specifier: ^0.2.0
@@ -1095,7 +1095,7 @@ importers:
         specifier: ^2.3.13
         version: link:../agent-base-types
       '@adhd/agent-core-native-tooling':
-        specifier: ^0.0.5
+        specifier: ^0.0.6
         version: link:../agent-core-native-tooling
       '@adhd/agent-core-provider':
         specifier: ^2.2.10
@@ -1397,10 +1397,10 @@ importers:
         specifier: ^0.1.5
         version: link:../apigen-base-logical
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-naming':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-python-env':
         specifier: ^0.2.8
@@ -1412,10 +1412,10 @@ importers:
         specifier: ^0.2.3
         version: link:../apigen-base-errors
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.5
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
       '@modelcontextprotocol/sdk':
         specifier: 1.29.0
@@ -1479,7 +1479,7 @@ importers:
         specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
       express:
         specifier: ^5.2.1
@@ -1507,7 +1507,7 @@ importers:
         specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
       fastify:
         specifier: ^4.0.0
@@ -1526,10 +1526,10 @@ importers:
         specifier: ^0.2.3
         version: link:../apigen-base-errors
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.5
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
 
   packages/apigen/apigen-plugin-cli-output:
@@ -1544,7 +1544,7 @@ importers:
         specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
     devDependencies:
       '@adhd/apigen-plugin-tracing':
@@ -1557,13 +1557,13 @@ importers:
   packages/apigen/apigen-plugin-health:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
 
   packages/apigen/apigen-plugin-ir-cache:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/environment':
         specifier: ^0.1.8
@@ -1575,16 +1575,16 @@ importers:
         specifier: ^0.1.5
         version: link:../apigen-base-logical
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-naming':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../apigen-engine-naming
 
   packages/apigen/apigen-plugin-jsonschema:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
 
   packages/apigen/apigen-plugin-logger:
@@ -1614,7 +1614,7 @@ importers:
         specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.7
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
       '@modelcontextprotocol/sdk':
         specifier: 1.29.0
@@ -1630,10 +1630,10 @@ importers:
   packages/apigen/apigen-plugin-openapi:
     dependencies:
       '@adhd/apigen-codegen-openapi':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../codegen/openapi
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
 
   packages/apigen/apigen-plugin-policy:
@@ -1642,19 +1642,19 @@ importers:
         specifier: ^0.2.3
         version: link:../apigen-base-errors
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
 
   packages/apigen/apigen-plugin-py-flask:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-naming':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-engine-runtime':
-        specifier: ^0.3.5
+        specifier: ^0.3.8
         version: link:../apigen-engine-runtime
       '@adhd/apigen-python-env':
         specifier: ^0.2.8
@@ -1663,10 +1663,10 @@ importers:
   packages/apigen/apigen-plugin-py-grpc:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-naming':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../apigen-engine-naming
       '@adhd/apigen-python-env':
         specifier: ^0.2.8
@@ -1684,10 +1684,10 @@ importers:
   packages/apigen/apigen-plugin-ts-types:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
       '@adhd/apigen-engine-naming':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../apigen-engine-naming
     devDependencies:
       esbuild:
@@ -1697,16 +1697,16 @@ importers:
   packages/apigen/codegen/openapi:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../../apigen-core-client
       '@adhd/apigen-engine-naming':
-        specifier: ^0.2.7
+        specifier: ^0.2.8
         version: link:../../apigen-engine-naming
 
   packages/apigen/python-env:
     dependencies:
       '@adhd/apigen-core-client':
-        specifier: ^0.3.6
+        specifier: ^0.3.7
         version: link:../apigen-core-client
 
   packages/data/data-base-transforms: {}
@@ -1737,22 +1737,22 @@ importers:
   packages/dispatch/dispatch-core-client:
     dependencies:
       '@adhd/dispatch-base-spec':
-        specifier: ^0.1.7
+        specifier: ^0.1.8
         version: link:../dispatch-base-spec
 
   packages/dispatch/dispatch-core-optimizer:
     dependencies:
       '@adhd/dispatch-base-spec':
-        specifier: ^0.1.7
+        specifier: ^0.1.8
         version: link:../dispatch-base-spec
 
   packages/dispatch/dispatch-orchestrator:
     dependencies:
       '@adhd/dispatch-base-spec':
-        specifier: ^0.1.7
+        specifier: ^0.1.8
         version: link:../dispatch-base-spec
       '@adhd/dispatch-core-client':
-        specifier: ^0.1.3
+        specifier: ^0.1.4
         version: link:../dispatch-core-client
       '@modelcontextprotocol/sdk':
         specifier: 1.29.0
@@ -1783,10 +1783,10 @@ importers:
   packages/dispatch/dispatch-serializer-json:
     dependencies:
       '@adhd/dispatch-base-spec':
-        specifier: ^0.1.7
+        specifier: ^0.1.8
         version: link:../dispatch-base-spec
       '@adhd/dispatch-core-client':
-        specifier: ^0.1.3
+        specifier: ^0.1.4
         version: link:../dispatch-core-client
 
   packages/environment/environment-base-spec: {}
@@ -1907,6 +1907,23 @@ importers:
 
 packages:
 
+  /@adhd/agent-base-types@2.3.13:
+    resolution: {integrity: sha512-7FWaS51iukl/BaLzHz4uNNqJKf+R2psNQu63srGYUUIZo6VAjlzJeLDPtvDXO1rcR/PU6Trt6Nmj6+cj2vh6qQ==}
+    dev: true
+
+  /@adhd/agent-core-native-tooling@0.0.5(zod@4.4.3):
+    resolution: {integrity: sha512-h7VLuw3p82fVEWBWRujAWSjFhaMo3eW6ayDnXTnFQ4Bf3vicy4HLTpW1ssjTCda65ZZT720RmDBderZkDruUpw==}
+    dependencies:
+      '@adhd/agent-base-types': 2.3.13
+      '@anthropic-ai/sandbox-runtime': 0.0.78
+      '@modelcontextprotocol/server-filesystem': 2026.7.10(zod@4.4.3)
+      tslib: 2.8.1
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - supports-color
+      - zod
+    dev: true
+
   /@adhd/agent-plugin-tracing@0.0.4(@adhd/agent-base-types@packages+agent+agent-base-types):
     resolution: {integrity: sha512-q1GWqkAOIv0VV0BpVeNcadYMT04QLwqQTmGueRYwGq1MDJiyplUq68+ipUR8F5+8QqpAWFkfuEPH67l6ZWdJKw==}
     peerDependencies:
@@ -2025,6 +2042,17 @@ packages:
 
   /@adobe/css-tools@4.5.0:
     resolution: {integrity: sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==}
+    dev: true
+
+  /@anthropic-ai/sandbox-runtime@0.0.78:
+    resolution: {integrity: sha512-YAIcybXTp7MZkBjasnkR1E3yxnf7u6kUkyW0vZrtsAZ9tyJGMaugWETmquPZs0YvW0sR0VnZeMfS0gsN/wQiVQ==}
+    engines: {node: '>=20.11.0'}
+    hasBin: true
+    dependencies:
+      '@pondwader/socks5-server': 1.0.10
+      commander: 12.1.0
+      node-forge: 1.4.0
+      zod: 3.25.76
     dev: true
 
   /@anthropic-ai/sandbox-runtime@0.0.83:
@@ -8903,7 +8931,6 @@ packages:
 
   /@pondwader/socks5-server@1.0.10:
     resolution: {integrity: sha512-bQY06wzzR8D2+vVCUoBsr5QS2U6UgPUQRmErNwtsuI6vLcyRKkafjkr3KxbtGFf9aBBIV2mcvlsKD1UYaIV+sg==}
-    dev: false
 
   /@protobufjs/aspromise@1.1.2:
     resolution: {integrity: sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==}
@@ -21978,7 +22005,6 @@ packages:
   /node-forge@1.4.0:
     resolution: {integrity: sha512-LarFH0+6VfriEhqMMcLX2F7SwSXeWwnEAJEsYm5QKWchiVYVvJyV9v7UDvUv+w5HO23ZpQTXDv/GxdDdMyOuoQ==}
     engines: {node: '>= 6.13.0'}
-    dev: false
 
   /node-html-parser@8.0.4:
     resolution: {integrity: sha512-w2YxujN/TqrSIWGVNW/fVgKKfAyQeHMXCvnKZI0owLnfP0tfjdLecUoy9zhOMZGoEFk6eP5qSDyvUarjPl3bwQ==}
@@ -27235,7 +27261,6 @@ packages:
 
   /zod@3.25.76:
     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
-    dev: false
 
   /zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}

@@ -1,3 +1,7 @@
+## 0.0.5 (2026-12-30)
+
+This was a version bump only for apigen-plugin-ts-types to align it with other projects, there were no code changes.
+
 ## 0.0.4 (2026-10-21)
 
 This was a version bump only for apigen-plugin-ts-types to align it with other projects, there were no code changes.

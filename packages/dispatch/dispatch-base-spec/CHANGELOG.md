@@ -1,3 +1,13 @@
+## 0.1.8 (2026-12-30)
+
+### 🩹 Fixes
+
+- **dispatch-cli:** validate, eligible and status report a non-DAG file instead of a TypeError (5ee17367) ([3b54f48bf](https://github.com/PseudoSky/adhd/commit/3b54f48bf))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.7 (2026-10-07)
 
 ### 🚀 Features

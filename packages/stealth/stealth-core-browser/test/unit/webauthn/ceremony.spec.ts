@@ -210,3 +210,169 @@ describe('runCeremony', () => {
       );
   });
 });
+
+/** A page with one checkbox next to the button, whose live `:checked` state the fake keeps apart from the markup. */
+function checkboxFake(opts: {
+  checked?: boolean;
+  present?: boolean;
+  disabled?: boolean;
+  /** Which node a press toggles: the input itself (3x3 box), or only its label. */
+  toggles?: 'input' | 'label' | 'none';
+  boxless?: boolean;
+  labelText?: string;
+  attrs?: Record<string, string>;
+}) {
+  const state = { checked: opts.checked ?? false, presses: [] as string[] };
+  const box = el(11, 'input', {
+    type: 'checkbox',
+    id: 'optin',
+    ...(opts.disabled ? { disabled: '' } : {}),
+    ...opts.attrs,
+  });
+  const label = el(12, 'label', { for: 'optin' }, [
+    text(opts.labelText ?? 'Do not challenge again for 5 minutes'),
+  ]);
+  const page = el(1, 'html', {}, [
+    el(4, 'body', {}, [
+      ...(opts.present === false ? [] : [box, label]),
+      el(7, 'button', { id: 'go' }, [text('Use security key')]),
+    ]),
+  ]);
+  const f = fake();
+  const base = f.session.send;
+  let under = 0;
+  const xOf: Record<number, number> = { 7: 100, 11: 200, 12: 300 };
+  const hits: Record<number, string> = { 200: 'input', 300: 'label' };
+  f.session.send = async <T>(
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<T> => {
+    const selector = params['selector'] as string | undefined;
+    const reply = async (value: unknown): Promise<T> => {
+      await base(method, params);
+      return value as T;
+    };
+    if (method === 'DOM.getDocument')
+      return reply({
+        root: {
+          nodeId: 100,
+          nodeType: 9,
+          localName: '',
+          nodeValue: '',
+          children: [page],
+        },
+      });
+    if (method === 'DOM.querySelector') {
+      if (selector === '!!') throw new Error('invalid selector');
+      if (selector === '#go') return reply({ nodeId: 7 });
+      return reply({
+        nodeId: selector === '#optin' && opts.present !== false ? 11 : 0,
+      });
+    }
+    if (method === 'DOM.querySelectorAll')
+      return reply({ nodeIds: state.checked ? [11] : [] });
+    if (method === 'DOM.getBoxModel') {
+      under = params['nodeId'] as number;
+      if (under === 11 && opts.boxless) throw new Error('no box');
+      const x = xOf[under] ?? 0;
+      return reply({
+        model: {
+          content: [x - 5, 0, x + 5, 0, x + 5, 10, x - 5, 10],
+        },
+      });
+    }
+    if (
+      method === 'Input.dispatchMouseEvent' &&
+      params['type'] === 'mousePressed'
+    ) {
+      const hit = hits[params['x'] as number] ?? 'button';
+      state.presses.push(hit);
+      if (hit === (opts.toggles ?? 'input')) state.checked = !state.checked;
+    }
+    return base<T>(method, params);
+  };
+  return { ...f, state };
+}
+
+describe('runCeremony: ticking a checkbox before the click', () => {
+  const wanted = { click: '#go', check: '#optin', timeoutMs: 40 };
+
+  it('ticks an unchecked box, then clicks the button', async () => {
+    const f = checkboxFake({});
+    const out = await run(f, wanted);
+    expect(f.state.presses).toEqual(['input', 'button']);
+    expect(f.state.checked).toBe(true);
+    expect(out.checkbox).toBe('checked');
+    expect(f.calls).not.toContain('Runtime.evaluate');
+  });
+
+  it('never presses a box that is already checked, though the markup does not say so', async () => {
+    const f = checkboxFake({ checked: true });
+    const out = await run(f, wanted);
+    expect(f.state.presses).toEqual(['button']);
+    expect(f.state.checked).toBe(true);
+    expect(out.checkbox).toBe('already_checked');
+  });
+
+  it('clicks the button as before when there is no such box', async () => {
+    const f = checkboxFake({ present: false });
+    const out = await run(f, { ...wanted, checkLabel: 'do not challenge' });
+    expect(f.state.presses).toEqual(['button']);
+    expect(out.checkbox).toBe('not_found');
+  });
+
+  it('finds the box by its label text when the selector matches nothing', async () => {
+    const f = checkboxFake({});
+    const out = await run(f, {
+      ...wanted,
+      check: '#renamed',
+      checkLabel: 'DO NOT  challenge',
+    });
+    expect(f.state.presses).toEqual(['input', 'button']);
+    expect(out.checkbox).toBe('checked');
+  });
+
+  it('leaves a box whose label says something else', async () => {
+    const f = checkboxFake({ labelText: 'Send me marketing mail' });
+    await run(f, { click: '#go', checkLabel: 'do not challenge' });
+    expect(f.state.presses).toEqual(['button']);
+  });
+
+  it('presses the label of a box that has no box model of its own', async () => {
+    const f = checkboxFake({ boxless: true, toggles: 'label' });
+    const out = await run(f, wanted);
+    expect(f.state.presses).toEqual(['label', 'button']);
+    expect(out.checkbox).toBe('checked');
+  });
+
+  it('still clicks the button when the box cannot be ticked, and says so', async () => {
+    for (const opts of [{ disabled: true }, { toggles: 'none' as const }]) {
+      const f = checkboxFake(opts);
+      const out = await run(f, { ...wanted, timeoutMs: 1500 });
+      expect(f.state.presses[f.state.presses.length - 1]).toBe('button');
+      expect(f.state.checked).toBe(false);
+      expect(out.checkbox).toBe('failed');
+    }
+  });
+
+  it('still clicks the button when the check selector is invalid', async () => {
+    const f = checkboxFake({});
+    const out = await run(f, { ...wanted, check: '!!' });
+    expect(f.state.presses).toEqual(['button']);
+    expect(out.checkbox).toBe('failed');
+  });
+
+  it('ticks the box of a page that asks for the key without a click', async () => {
+    const f = checkboxFake({});
+    await run(f, { check: '#optin', timeoutMs: 40 });
+    expect(f.state.presses).toEqual(['input']);
+  });
+
+  it('asks the page nothing more when no check is wanted', async () => {
+    const f = checkboxFake({});
+    const out = await run(f, { click: '#go', timeoutMs: 40 });
+    expect(f.calls).not.toContain('DOM.querySelectorAll');
+    expect(f.state.presses).toEqual(['button']);
+    expect(out).not.toHaveProperty('checkbox');
+  });
+});

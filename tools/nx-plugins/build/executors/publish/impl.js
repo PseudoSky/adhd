@@ -418,6 +418,18 @@ async function settleExistingVersion({
   return { success: false, outcome: outcome('failed', { name, version }) };
 }
 
+/**
+ * The approval CLI runs while npm waits for it, so its time is inside npm's: it is recorded as phases, not as another
+ * subprocess. When the CLI says how long it waited for another approval to finish, that is split from the ceremony.
+ */
+function recordApproval(rec, approval) {
+  if (!approval) return;
+  const { ms, lockWaitMs } = approval;
+  if (lockWaitMs === undefined) return rec.addPhase('approval', ms);
+  rec.addPhase('approval: lock wait', lockWaitMs);
+  rec.addPhase('approval: ceremony', Math.max(0, ms - lockWaitMs));
+}
+
 async function run(options, context) {
   return withMetrics('publish', context, async (rec) => {
     const projectRoot =
@@ -538,11 +550,13 @@ async function run(options, context) {
     // progress live); stderr is piped so a failure can be inspected here to
     // distinguish "genuinely failed" from "version already exists" and from
     // auth failures — and is echoed to our own stderr afterward either way.
+    const npmLabel = `npm ${args.join(' ')}`;
     const res = cli
-      ? await runNpmWithApproval(args, { cli })
-      : rec.time(`npm ${args.join(' ')}`, () =>
+      ? await rec.timeAsync(npmLabel, () => runNpmWithApproval(args, { cli }))
+      : rec.time(npmLabel, () =>
           sh('npm', args, { stdio: ['inherit', 'inherit', 'pipe'] }),
         );
+    recordApproval(rec, res.approval);
     rec.network('npm publish');
     if (res.stderr) process.stderr.write(res.stderr);
     const workDir = join(
@@ -582,7 +596,9 @@ async function run(options, context) {
       // never-promoted publish would both withhold the package AND poison the
       // cache. See lib/publish-verify.js for the poll and why this is a direct
       // version GET rather than `npm view`.
-      const verification = await verifyVersionRetrievable({ name, version });
+      const verification = await rec.timeAsync('registry verify', () =>
+        verifyVersionRetrievable({ name, version }),
+      );
       if (!verification.retrievable) {
         console.error(
           `publish: ${name}@${version} — npm reported success but the version is NOT retrievable from the registry ` +

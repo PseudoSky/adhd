@@ -1,3 +1,14 @@
+## 0.1.9 (2026-12-30)
+
+### 🩹 Fixes
+
+- **dispatch-orchestrator:** AgentMcpRunner reconnects once after the agent-mcp child dies and never re-sends a call that may have run (1938474d) ([70bf5c213](https://github.com/PseudoSky/adhd/commit/70bf5c213))
+- **dispatch:** serialize dag.json read-modify-write so concurrent writers keep each other's updates (19e60859) ([11398bb17](https://github.com/PseudoSky/adhd/commit/11398bb17))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.1.8 (2026-10-21)
 
 ### 🚀 Features

@@ -1,6 +1,6 @@
 {
   "name": "@adhd/apigen-plugin-policy",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
@@ -9,6 +9,6 @@
   ],
   "dependencies": {
     "@adhd/apigen-base-errors": "^0.2.3",
-    "@adhd/apigen-core-client": "^0.3.6"
+    "@adhd/apigen-core-client": "^0.3.7"
   }
 }

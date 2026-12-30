@@ -1,3 +1,20 @@
+## 0.2.6 (2026-12-30)
+
+### 🚀 Features
+
+- **apigen-engine-gateway:** carry the upstream MCP tool description and outputSchema through Operation.tool to the host listing ([16a2b4fde](https://github.com/PseudoSky/adhd/commit/16a2b4fde))
+- **apigen-engine-gateway:** argv and mcp source extractors register with the core registry; MCP upstream is IR plus a binding (R7b-2) ([be5abc10a](https://github.com/PseudoSky/adhd/commit/be5abc10a))
+- **apigen-engine-gateway:** MCP upstream and argv host adapters, binding routing, IR passthrough (R7b-1) ([524a13753](https://github.com/PseudoSky/adhd/commit/524a13753))
+
+### 🩹 Fixes
+
+- **apigen:** validate subprocess worker results, create plugin layers once per mcp run, report caller cancellation as such, carry upstream descriptions in passthrough listings, prefix generate source errors ([0dbe407a6](https://github.com/PseudoSky/adhd/commit/0dbe407a6))
+- **policy:** review corrections — rolling restart window, strict telemetry switch, CJS-safe IR reader, single BA-4 mapping, gateway deadline ([568a49c89](https://github.com/PseudoSky/adhd/commit/568a49c89))
+
+### ❤️ Thank You
+
+- pseudosky
+
 ## 0.2.5 (2026-10-21)
 
 ### 🩹 Fixes

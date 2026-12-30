@@ -66,3 +66,11 @@ test('an empty pending set yields an empty plan and still writes an empty manife
     assert.deepEqual({ p: plan.projectNames, w: plan.waves }, { p: [], w: [] });
   });
 });
+
+test('deps names, per pending project, the pending projects it must wait for', () => {
+  withScratch((ws) => {
+    const pending = ['c', 'b', 'z'].map((n) => ({ name: `@adhd/${n}`, projectRoot: `packages/${n}`, version: '1.0.0', reasons: [] }));
+    const plan = planRelease({ workspaceRoot: ws, releaseSet: set, state: {}, nameOf, writeManifest: false, pending });
+    assert.deepEqual(plan.deps, { b: [], c: ['b'], z: [] });
+  });
+});

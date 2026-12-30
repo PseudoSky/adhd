@@ -28,6 +28,8 @@ export interface AuthenticateOptions {
   url: string;
   visibility?: 'offscreen' | 'foreground';
   click?: string;
+  check?: string;
+  checkLabel?: string;
   timeoutMs?: number;
   port?: number;
   userDataDir?: string;
@@ -66,7 +68,7 @@ export async function authenticate(
   return withFileLock(
     join(store.dir, 'auth.lock'),
     timeoutMs + 30_000,
-    async () => {
+    async (lockWaitMs) => {
       // Unset port and profile mean the configured ones, as for search and launchChrome.
       const { port: used, launched } = await readyManagedChrome({
         ...(options.port === undefined ? {} : { port: options.port }),
@@ -97,13 +99,18 @@ export async function authenticate(
               });
             });
           }
-          return await runCeremony(page, {
+          const result = await runCeremony(page, {
             url: options.url,
             store,
             timeoutMs,
             mode: foreground ? 'enroll' : 'answer',
             ...(options.click === undefined ? {} : { click: options.click }),
+            ...(options.check === undefined ? {} : { check: options.check }),
+            ...(options.checkLabel === undefined
+              ? {}
+              : { checkLabel: options.checkLabel }),
           });
+          return { ...result, lockWaitMs };
         } finally {
           page.close();
           await closePageTarget(cdpHost, targetId).catch(() => undefined);

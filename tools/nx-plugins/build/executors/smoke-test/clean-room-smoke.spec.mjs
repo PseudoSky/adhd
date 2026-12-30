@@ -23,6 +23,8 @@ import {
   discoverAllPackageManifests,
   computeEntrypointClosureGap,
   classifyPublishableTargets,
+  runCleanRoomSmoke,
+  parsePackagesArg,
   computeCoverageGap,
   resolveInstalledEntry,
   smokeInstalledLibraryLoad,
@@ -646,4 +648,43 @@ test('resolveInstallTimeoutMs: an explicit ADHD_SMOKE_INSTALL_TIMEOUT_MS wins', 
 test('resolveInstallTimeoutMs: bounded by a 180s floor and a 15min ceiling', () => {
   assert.equal(resolveInstallTimeoutMs({ ADHD_SMOKE_CONCURRENCY: '1' }), 180_000);
   assert.equal(resolveInstallTimeoutMs({ ADHD_SMOKE_CONCURRENCY: '100' }), 900_000);
+});
+
+// --- Scoping GATE 2 to what a release published (release-pipeline-audit §6.3) ---
+async function smokedWith(packages) {
+  const smoked = [];
+  const res = await runCleanRoomSmoke({
+    packages,
+    classify: () => ({
+      binTargets: [{ name: '@adhd/bin', projectRoot: 'entrypoint/bin', version: '1.0.0' }],
+      libraryTargets: [{ name: '@adhd/lib', projectRoot: 'packages/x/lib', version: '1.0.0' }],
+    }),
+    smoke: async (kind, target) => {
+      smoked.push(`${kind}:${target.name}`);
+      return { name: target.name, kind, ok: true };
+    },
+  });
+  return { smoked: smoked.sort(), res };
+}
+
+test('runCleanRoomSmoke: with no package list, everything is smoked', async () => {
+  const { smoked } = await smokedWith(undefined);
+  assert.deepEqual(smoked, ['bin:@adhd/bin', 'library:@adhd/lib']);
+});
+
+test('runCleanRoomSmoke: with a package list, only those are smoked', async () => {
+  const { smoked } = await smokedWith(['@adhd/lib']);
+  assert.deepEqual(smoked, ['library:@adhd/lib']);
+});
+
+test('runCleanRoomSmoke: a listed package that is not publishable fails instead of being skipped', async () => {
+  const { res } = await smokedWith(['@adhd/nope']);
+  assert.equal(res.ok, false);
+  assert.match(res.results[0].reason, /not a publishable package/);
+});
+
+test('parsePackagesArg: absent means everything; an empty list is an error, never everything', () => {
+  assert.equal(parsePackagesArg(['node', 'x']), undefined);
+  assert.deepEqual(parsePackagesArg(['node', 'x', '--packages=@adhd/a,@adhd/b']), ['@adhd/a', '@adhd/b']);
+  assert.throws(() => parsePackagesArg(['node', 'x', '--packages=']), /empty/);
 });

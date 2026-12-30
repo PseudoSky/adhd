@@ -6,9 +6,14 @@
  * this session, so the session stays on one tab for the whole call. Every new or used credential is saved as it happens.
  */
 import { StealthCoreBrowserError } from '../../errors.js';
-import { clickSelector, readPageHints, type CdpSender } from './page.js';
+import {
+  clickSelector,
+  ensureChecked,
+  readPageHints,
+  type CdpSender,
+} from './page.js';
 import type { PasskeyStore } from './store.js';
-import type { CeremonyResult, Passkey } from './types.js';
+import type { CeremonyResult, CheckboxOutcome, Passkey } from './types.js';
 
 export interface CeremonySession extends CdpSender {
   readonly connected: boolean;
@@ -26,6 +31,10 @@ export interface CeremonyOptions {
   mode: 'answer' | 'enroll';
   /** Selector to click once, for a page that asks for the key only after a button press. */
   click?: string;
+  /** Selector of a checkbox to tick, if the page has it, before the click. An already ticked box is left alone. */
+  check?: string;
+  /** Text in that checkbox's label, used when `check` is absent or matches nothing. */
+  checkLabel?: string;
   /** How long after the last WebAuthn event the page is left to finish. */
   settleMs?: number;
   /** Poll interval. */
@@ -172,6 +181,24 @@ export async function runCeremony(
     let clickPending = options.click !== undefined;
     let clickProblem: string | undefined;
     let finalUrl = url.href;
+    const box = {
+      ...(options.check ? { selector: options.check } : {}),
+      ...(options.checkLabel ? { label: options.checkLabel } : {}),
+    };
+    const wantsBox = Object.keys(box).length > 0;
+    let checkbox: CheckboxOutcome | undefined;
+    const tick = async (): Promise<void> => {
+      // Its own failure handling: a checkbox must never keep the button from being pressed.
+      const now = await ensureChecked(session, box).catch(
+        (): CheckboxOutcome => 'failed',
+      );
+      // A later look that finds it ticked, or finds the page gone, does not undo the record of having ticked it.
+      const keepEarlier =
+        checkbox !== undefined &&
+        (now === 'not_found' ||
+          (checkbox === 'checked' && now === 'already_checked'));
+      if (!keepEarlier) checkbox = now;
+    };
     while (session.connected && Date.now() < deadline) {
       const done =
         options.mode === 'answer' && registered.size + signed.size > 0;
@@ -179,12 +206,11 @@ export async function runCeremony(
       try {
         await sweep();
         finalUrl = (await currentUrl(session)) || finalUrl;
-        if (
-          clickPending &&
-          lastEvent === 0 &&
-          (await clickSelector(session, options.click!))
-        )
-          clickPending = false;
+        if (lastEvent === 0 && (clickPending || options.click === undefined)) {
+          if (wantsBox) await tick();
+          if (clickPending && (await clickSelector(session, options.click!)))
+            clickPending = false;
+        }
       } catch (e) {
         // A navigation replaces the document under a query; an invalid selector fails the same way every time.
         clickProblem = e instanceof Error ? e.message : String(e);
@@ -206,7 +232,11 @@ export async function runCeremony(
       finalUrl = (await currentUrl(session).catch(() => '')) || finalUrl;
 
     const rpIds = [...new Set([...registered, ...signed])];
-    const base = { rpIds, finalUrl: withoutQuery(finalUrl) };
+    const base = {
+      rpIds,
+      finalUrl: withoutQuery(finalUrl),
+      ...(wantsBox ? { checkbox: checkbox ?? 'not_found' } : {}),
+    };
     if (registered.size > 0) {
       return {
         ...base,

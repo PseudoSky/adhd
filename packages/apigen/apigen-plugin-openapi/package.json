@@ -1,10 +1,10 @@
 {
   "name": "@adhd/apigen-plugin-openapi",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "main": "./dist/index.js",
   "dependencies": {
-    "@adhd/apigen-core-client": "^0.3.6",
-    "@adhd/apigen-codegen-openapi": "^0.2.7"
+    "@adhd/apigen-core-client": "^0.3.7",
+    "@adhd/apigen-codegen-openapi": "^0.2.8"
   },
   "publishConfig": {
     "access": "public"

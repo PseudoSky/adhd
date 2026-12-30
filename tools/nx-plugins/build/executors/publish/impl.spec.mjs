@@ -1063,6 +1063,54 @@ test('publish-verify.versionManifestMatches: only an exact 200-for-this-version 
   );
 });
 
+// --- publish-verify poll cadence: the wait is npm's, the polling must not add to it ---
+async function pollGaps(appearsAfterMs, extra = {}) {
+  let now = 0;
+  const gaps = [];
+  const res = await publishVerify.verifyVersionRetrievable({
+    name: '@x/p',
+    version: '1.0.0',
+    timeoutMs: 30 * 60_000,
+    now: () => now,
+    sleep: async (ms) => {
+      gaps.push(ms);
+      now += ms;
+    },
+    readVersion: async () =>
+      now < appearsAfterMs
+        ? { status: 404, body: null }
+        : { status: 200, body: { name: '@x/p', version: '1.0.0' } },
+    ...extra,
+  });
+  return { res, gaps, now };
+}
+
+test('publish-verify: with no explicit interval, a version is noticed within 2s of appearing in the first 10 minutes', async () => {
+  const saved = process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  delete process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  try {
+    const { res, now } = await pollGaps(301_000);
+    assert.equal(res.retrievable, true);
+    assert.ok(now - 301_000 < 2_000, `noticed ${now - 301_000}ms late`);
+  } finally {
+    if (saved !== undefined)
+      process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS = saved;
+  }
+});
+
+test('publish-verify: polling slows to 15s once the version is far later than usual', async () => {
+  const saved = process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  delete process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS;
+  try {
+    const { gaps } = await pollGaps(11 * 60_000);
+    assert.equal(gaps[0], publishVerify.DEFAULT_FAST_INTERVAL_MS);
+    assert.equal(gaps.at(-1), publishVerify.DEFAULT_INTERVAL_MS);
+  } finally {
+    if (saved !== undefined)
+      process.env.ADHD_PUBLISH_VERIFY_INTERVAL_MS = saved;
+  }
+});
+
 test('publish-verify.verifyVersionRetrievable: polls until the version appears, then stops', async () => {
   let fakeNow = 0;
   let reads = 0;
@@ -1129,4 +1177,71 @@ test('publish-verify.versionUrl: scoped names encode the slash and a cache-buste
     publishVerify.versionUrl('left-pad', '1.0.0'),
     'https://registry.npmjs.org/left-pad/1.0.0',
   );
+});
+
+// A publish record has to say where its time went: waiting on npm, on the approval, or on the registry.
+const webApproval = require('../../lib/npm-web-approval.js');
+const { MetricsRecorder } = require('../../../lib/metrics.js');
+
+async function publishRecord(t, approval) {
+  const rootDir = mkdtempSync(join(tmpdir(), 'publish-impl-'));
+  try {
+    const { context } = makeProject({
+      rootDir,
+      name: 'pkg-b',
+      projectRoot: 'packages/pkg-b',
+      distPkg: { name: '@adhd/pkg-b', version: '1.0.0' },
+    });
+    t.mock.method(child_process, 'spawnSync', makeSpawnSyncMock(newState()));
+    t.mock.method(webApproval, 'approvalCli', () => (approval ? '/cli' : null));
+    t.mock.method(webApproval, 'runNpmWithApproval', async () => ({
+      status: 0,
+      stderr: '',
+      approval,
+    }));
+    const publishImpl = loadFreshImpl();
+    assert.equal((await publishImpl({}, context)).success, true);
+    const { records } = JSON.parse(
+      readFileSync(join(rootDir, 'metrics.json'), 'utf8'),
+    );
+    return records[records.length - 1];
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+}
+
+const commands = (record) => Object.keys(record.subprocess.byCommand);
+const npmPublish = (record) =>
+  commands(record).filter((c) => c.startsWith('npm publish '));
+
+test('metrics: an approved publish records npm, approval lock wait and ceremony, and the verify', async (t) => {
+  const record = await publishRecord(t, { ms: 5000, lockWaitMs: 3000 });
+  assert.equal(npmPublish(record).length, 1);
+  assert.ok(commands(record).includes('registry verify'));
+  assert.equal(record.subprocess.count, commands(record).length);
+  assert.equal(record.phases.approval, undefined);
+  assert.equal(record.phases['approval: lock wait'], 3000);
+  assert.equal(record.phases['approval: ceremony'], 2000);
+  assert.doesNotMatch(JSON.stringify(record), /https?:/);
+});
+
+test('metrics: a CLI that reports no lock wait gets no invented split', async (t) => {
+  const record = await publishRecord(t, { ms: 5000 });
+  assert.equal(record.phases.approval, 5000);
+  assert.equal(record.phases['approval: ceremony'], undefined);
+});
+
+test('metrics: a publish without approval still records npm and the verify', async (t) => {
+  const record = await publishRecord(t, undefined);
+  assert.equal(npmPublish(record).length, 1);
+  assert.ok(commands(record).includes('registry verify'));
+  assert.equal(record.phases.approval, undefined);
+});
+
+test('metrics: addPhase adds a measured duration without moving the checkpoint', () => {
+  const rec = new MetricsRecorder('t');
+  rec.addPhase('a', 10);
+  rec.addPhase('a', 5);
+  assert.equal(rec.phases.a, 15);
+  assert.ok(rec.phase('b') >= 0);
 });

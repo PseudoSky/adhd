@@ -102,12 +102,13 @@
  *      costs a build, never a bump.
  *   3. GATE 1 (`check-release-ranges.mjs`) once: a hard pre-gate; an unresolvable internal range never attempts a
  *      publish.
- *   4. Publish waves: `publish` per wave, dependency-first; a failed wave stops the later waves, whose members
- *      may depend on it. The exit code is CAPTURED, not thrown (BUG-003): GATE 2 below runs regardless.
+ *   4. Publish, dependency-first: each project as soon as the pending projects it depends on are published (the
+ *      prerequisites of `publish` run once, first). After a failure nothing new starts; the exit code is CAPTURED,
+ *      not thrown (BUG-003): GATE 2 below runs regardless.
  *   4.5. `sync-global.mjs` (BUG-027): flip stale global CLI link shims and verify the operator's global install is
  *      current. Exit code captured; it feeds the compound verdict.
- *   5. `clean-room-smoke.mjs` (GATE 2) ALWAYS runs after publish, regardless of its outcome. It runs unscoped
- *      (audit §6.3 scoping is a separate fix).
+ *   5. `clean-room-smoke.mjs` (GATE 2) runs after publish, regardless of its outcome, over the packages this run
+ *      published (audit §6.3); skipped, and said so, when there are none.
  *   6. A COMPOUND verdict distinguishes four outcomes:
  *        (a) publish OK, smoke OK, sync-global currency verified -> exit 0
  *        (b) publish partially/fully FAILED but smoke passed     -> exit 1
@@ -133,7 +134,7 @@
  * waves, or GATE 1 (check-release-ranges) all exit non-zero before
  * either publish or smoke runs.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -142,6 +143,11 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { planRelease } = require('../../lib/release-plan.js');
+const {
+  runDependencyOrder,
+  publishedSince,
+} = require('../../lib/release-waves.js');
+const { readState } = require('../../lib/published-state.js');
 const { buildApprovalCli } = require('../../lib/npm-web-approval.js');
 
 // `--dry-run`: the same flow, with version/publish in their dry-run modes and no sync-global / smoke. One code path
@@ -204,7 +210,76 @@ function runWaves(label, target, waves, extra = []) {
   return 0;
 }
 
-function main() {
+// Publishes that may be in flight at once. Each mostly waits for the registry. Local ones queue for the passkey
+// approval, one browser at a time: the queue gives up after 150s and a ceremony takes about 4s of page time, so
+// twelve stays well inside it.
+const PUBLISH_CONCURRENCY =
+  Number(process.env.ADHD_RELEASE_PUBLISH_PARALLEL) || 12;
+
+// Everything the publish target depends on except `version`, which has run in its own phase. Run once for the whole
+// pending set, so no publish rebuilds anything while others are reading their dist.
+const PUBLISH_PREREQUISITES =
+  'test,dist-manifest,verify-dist-load,publish-hygiene,release-reset-check';
+
+/** Run one command without blocking the others; its output is printed in one block when it ends. */
+function runCaptured(label, command, args) {
+  console.error(
+    `\nrun-release: [${label}] running: ${command} ${args.join(' ')}`,
+  );
+  return new Promise((resolve) => {
+    const chunks = [];
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: workspaceRoot,
+      shell: false,
+    });
+    child.stdout.on('data', (d) => chunks.push(d));
+    child.stderr.on('data', (d) => chunks.push(d));
+    child.on('error', (e) => chunks.push(Buffer.from(`${e.message}\n`)));
+    child.on('close', (code) => {
+      const exit = code ?? 1;
+      console.error(`\nrun-release: [${label}] finished with exit ${exit}`);
+      process.stderr.write(Buffer.concat(chunks));
+      resolve(exit);
+    });
+  });
+}
+
+/**
+ * Publish the pending set dependency-first: each project goes as soon as the pending projects it depends on are on
+ * the registry. @returns {Promise<number>} the first failing exit code, or 0
+ */
+async function publishPending(projectNames, deps, extra) {
+  const gates = run('publish prerequisites', 'pnpm', [
+    'nx',
+    'run-many',
+    '-t',
+    PUBLISH_PREREQUISITES,
+    `--projects=${projectNames.join(',')}`,
+    // --dryRun is an option of publish alone; test and the other checks do not take it.
+    ...extra.filter((arg) => arg !== '--dryRun'),
+  ]);
+  if (gates !== 0) return gates;
+  const { exit, unstarted } = await runDependencyOrder({
+    deps,
+    concurrency: PUBLISH_CONCURRENCY,
+    start: (name) =>
+      runCaptured(`publish ${name}`, 'pnpm', [
+        'nx',
+        'run',
+        `${name}:publish`,
+        '--excludeTaskDependencies',
+        ...extra,
+      ]),
+  });
+  if (unstarted.length)
+    console.error(
+      `run-release: not published because a publish failed first: ${unstarted.join(', ')}`,
+    );
+  return exit;
+}
+
+async function main() {
   // Run-scoped freshness token (F1 root fix) — MUST be the very first thing
   // this run does. `planRelease` (step 0, below) writes the
   // release manifest, and `release-manifest.js` stamps this value into it;
@@ -240,7 +315,7 @@ function main() {
     return;
   }
 
-  const { projectNames, waves, projects } = plan;
+  const { projectNames, waves, projects, deps } = plan;
   console.error(
     `\nrun-release: pending set (release:pending): ${projectNames.length} publishable project(s) in ${waves.length} wave(s)` +
       (projectNames.length
@@ -375,13 +450,9 @@ function main() {
   // Publish attempt — SCOPED to the computed project list (§6.1 fix). Exit
   // code captured, never thrown. GATE 2 below must run regardless of what
   // happens here (BUG-003).
-  // Publish waves: a dependency is on the registry before any dependent publishes. A failed wave stops the rest.
-  // A local publish asks the operator's passkey to approve it, one browser at a time. Publishing a wave one package
-  // at a time keeps a large wave from timing out while it queues for that browser. CI and dry runs ask for nothing.
-  const oneApprovalAtATime =
-    !DRY_RUN && !process.env.CI ? ['--parallel=1'] : [];
-  const publishExit = runWaves('publish', 'publish', waves, [
-    ...oneApprovalAtATime,
+  // Dependency-first: a dependency is on the registry before any dependent publishes.
+  const stateBefore = readState(workspaceRoot);
+  const publishExit = await publishPending(projectNames, deps, [
     ...(DRY_RUN ? ['--dryRun'] : []),
     ...(CONFIGURATION ? [CONFIGURATION] : []),
   ]);
@@ -438,15 +509,22 @@ function main() {
     );
   }
 
-  // GATE 2 — ALWAYS runs, even after a partial/failed publish. Deliberately
-  // NOT scoped to the computed project list (audit §6.3 — a separate, later
-  // fix; out of scope here).
-  const smokeExit = run('GATE 2: clean-room-smoke', 'node', [
-    join(
-      workspaceRoot,
-      'tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs',
-    ),
-  ]);
+  // GATE 2 — runs after a partial or failed publish too, over whatever landed. Scoped to the packages this run
+  // published (audit §6.3); `pnpm check:clean-room-smoke` still smokes everything.
+  const published = publishedSince(stateBefore, readState(workspaceRoot));
+  if (!published.length)
+    console.error(
+      'run-release: GATE 2 (clean-room-smoke) skipped — nothing was published by this run.',
+    );
+  const smokeExit = published.length
+    ? run('GATE 2: clean-room-smoke', 'node', [
+        join(
+          workspaceRoot,
+          'tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs',
+        ),
+        `--packages=${published.join(',')}`,
+      ])
+    : 0;
   const smokeOk = smokeExit === 0;
 
   // Final phase — the release RECEIPT: every task this run executed, grouped
@@ -487,12 +565,18 @@ function main() {
     `run-release: sync-global (operator CLI currency, BUG-027): ${syncOk ? 'OK — verified current' : `FAILED (exit ${syncExit})`}`,
   );
   console.error(
-    `run-release: clean-room-smoke: ${smokeOk ? 'OK' : `FAILED (exit ${smokeExit})`}`,
+    `run-release: clean-room-smoke: ${
+      !published.length
+        ? 'skipped (nothing published)'
+        : smokeOk
+          ? 'OK'
+          : `FAILED (exit ${smokeExit})`
+    }`,
   );
 
   if (publishOk && smokeOk && syncOk) {
     console.error(
-      'run-release: RESULT (a) — full publish + smoke pass + operator global CLI verified current. Release complete.',
+      `run-release: RESULT (a) — full publish + ${published.length ? 'smoke pass' : 'nothing new to smoke'} + operator global CLI verified current. Release complete.`,
     );
     process.exit(0);
   } else if (!publishOk && smokeOk) {
@@ -506,7 +590,8 @@ function main() {
   } else if (!smokeOk) {
     console.error(
       `run-release: RESULT (c) — clean-room-smoke FAILED${publishOk ? ' (publish itself succeeded)' : ' (publish also failed)'}. ` +
-        'See the smoke output above for which entrypoint(s) failed to install/start cleanly.',
+        'See the smoke output above for which entrypoint(s) failed to install/start cleanly. After fixing, ' +
+        'run `pnpm run check:clean-room-smoke`; the next release will not smoke these packages again.',
     );
     process.exit(1);
   } else if (!syncOk) {
@@ -520,4 +605,4 @@ function main() {
   }
 }
 
-main();
+await main();

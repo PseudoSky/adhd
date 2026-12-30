@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@adhd/agent-base-types": "^2.3.13",
-    "@adhd/agent-core-native-tooling": "^0.0.5",
+    "@adhd/agent-core-native-tooling": "^0.0.6",
     "@adhd/agent-core-provider": "^2.2.10",
     "@adhd/agent-store-prompts": "^2.2.3",
     "@adhd/agent-store-runtime": "^2.2.12",

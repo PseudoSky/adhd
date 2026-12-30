@@ -21,6 +21,12 @@ const SHIM = join(__dirname, 'npm-force-tty.cjs');
 // npm's security-key page needs this button pressed before it asks for the key. Override if npm redesigns the page.
 const DEFAULT_CLICK =
   '#main > div:nth-of-type(2) > section:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)';
+// The page also offers to stop asking for a few minutes ("Do not challenge … for the next 5 minutes"). Ticking it lets
+// the other publishes of a release through without a ceremony each. No box, no change in behaviour.
+const DEFAULT_CHECK = '#cooldownOptin_didOptForCooldown';
+const DEFAULT_CHECK_LABEL = 'Do not challenge';
+// A CLI built before the check flags refuses them before it opens anything.
+const CHECK_UNKNOWN = /HOST_FLAG_INVALID: --check/;
 const LINK = /Authenticate your account at:\s+(https?:\/\/\S+)/;
 const APPROVE_TIMEOUT_MS = 120000;
 
@@ -109,13 +115,21 @@ function approvalCli(workspaceRoot, env = process.env) {
   return existsSync(cli) ? cli : null;
 }
 
-function answer(cli, url, env) {
+function answer(cli, url, env, { check = true } = {}) {
   const args = [
     cli,
     'auth',
     url,
     '--click',
     env.ADHD_NPM_APPROVE_CLICK || DEFAULT_CLICK,
+    ...(check
+      ? [
+          '--check',
+          env.ADHD_NPM_APPROVE_CHECK || DEFAULT_CHECK,
+          '--check-label',
+          env.ADHD_NPM_APPROVE_CHECK_LABEL || DEFAULT_CHECK_LABEL,
+        ]
+      : []),
     '--timeout-ms',
     String(APPROVE_TIMEOUT_MS),
   ];
@@ -134,25 +148,38 @@ function answer(cli, url, env) {
       try {
         result = JSON.parse(out);
       } catch {
+        if (check && CHECK_UNKNOWN.test(err))
+          return resolve(answer(cli, url, env, { check: false }));
         return resolve({
           ok: false,
           detail: err.trim().slice(-600) || 'auth printed no result',
         });
       }
-      if (result.outcome === 'signed') return resolve({ ok: true });
+      // Says whether the default selector still matches npm's page.
+      if (result.checkbox)
+        console.error(
+          `publish: approval cooldown checkbox: ${result.checkbox}`,
+        );
+      const { lockWaitMs } = result;
+      if (result.outcome === 'signed') return resolve({ ok: true, lockWaitMs });
       // The page's buttons and their selectors are what ADHD_NPM_APPROVE_CLICK needs if npm's page differs.
       const controls = ((result.page && result.page.controls) || [])
         .map((c) => `\n  ${c.text}: ${c.selector}`)
         .join('');
       resolve({
         ok: false,
+        lockWaitMs,
         detail: `${result.outcome}: ${result.hint || ''} (page: ${(result.page && result.page.title) || result.finalUrl})${controls}`,
       });
     });
   });
 }
 
-/** @returns {Promise<{status: number, stderr: string}>} the shape of the spawnSync result the executor reads */
+/**
+ * @returns {Promise<{status: number, stderr: string, approval?: {ms: number, lockWaitMs?: number}}>} the shape of the
+ *   spawnSync result the executor reads, plus how long an approval took and, if the CLI says, how much of it was spent
+ *   waiting its turn. Durations only: never the link.
+ */
 function runNpmWithApproval(args, { cli, env = process.env }) {
   const npmEnv = {
     ...env,
@@ -169,6 +196,7 @@ function runNpmWithApproval(args, { cli, env = process.env }) {
     let stdout = '';
     let stderr = '';
     let approval = null;
+    let timing;
     npm.stdout.on('data', (d) => {
       process.stdout.write(d);
       stdout += d;
@@ -178,7 +206,14 @@ function runNpmWithApproval(args, { cli, env = process.env }) {
         'publish: npm asked for approval; answering it with the stored passkey',
       );
       // auth runs with the caller's environment, not npm's.
+      const asked = Date.now();
       approval = answer(cli, link[1], env).then((r) => {
+        timing = {
+          ms: Date.now() - asked,
+          ...(Number.isFinite(r.lockWaitMs)
+            ? { lockWaitMs: r.lockWaitMs }
+            : {}),
+        };
         // npm polls its link for as long as it is allowed to; an unanswered one would hang the release.
         if (!r.ok) npm.kill();
         return r;
@@ -190,7 +225,11 @@ function runNpmWithApproval(args, { cli, env = process.env }) {
       const r = approval ? await approval : null;
       if (r && !r.ok)
         stderr += `\npublish: the passkey approval failed: ${r.detail}\n`;
-      resolve({ status: code === null ? 1 : code, stderr });
+      resolve({
+        status: code === null ? 1 : code,
+        stderr,
+        ...(timing ? { approval: timing } : {}),
+      });
     });
   });
 }
@@ -200,4 +239,6 @@ module.exports = {
   buildApprovalCli,
   runNpmWithApproval,
   DEFAULT_CLICK,
+  DEFAULT_CHECK,
+  DEFAULT_CHECK_LABEL,
 };

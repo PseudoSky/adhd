@@ -1,3 +1,7 @@
+## 0.2.13 (2026-12-30)
+
+This was a version bump only for apigen-plugin-cli-output to align it with other projects, there were no code changes.
+
 ## 0.2.12 (2026-12-26)
 
 ### 🩹 Fixes

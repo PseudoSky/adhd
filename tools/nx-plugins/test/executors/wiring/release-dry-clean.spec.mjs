@@ -40,7 +40,7 @@ export function delegatesToDryRun(script, runReleaseSource) {
   if (!/^node\s+tools\/nx-plugins\/build\/executors\/smoke-test\/run-release\.mjs\s+--dry-run\s*$/.test(script)) return false;
   const set = runReleaseSource.search(/if \(DRY_RUN\) process\.env\.ADHD_NX_VERSION_DRY_RUN = '1';/);
   const flag = runReleaseSource.search(/const DRY_RUN = process\.argv\.includes\('--dry-run'\);/);
-  const main = runReleaseSource.search(/^function main\(\) \{/m);
+  const main = runReleaseSource.search(/^(?:async )?function main\(\) \{/m);
   return flag !== -1 && set !== -1 && flag < set && set < main;
 }
 
