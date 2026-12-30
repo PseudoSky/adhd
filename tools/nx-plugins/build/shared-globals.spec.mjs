@@ -134,3 +134,25 @@ test('no release-only script or doc empties every cache', () => {
   for (const file of quiet) assert.ok(tracked.includes(file), `gone: ${file}`);
   assert.deepEqual(quiet.filter(hashed), []);
 });
+
+// Left out of every project's cache key, so the tests of the build tooling itself have to declare them.
+test('the @adhd/nx-plugins test targets still hash what sharedGlobals leaves out', () => {
+  const { targets } = JSON.parse(read('tools/nx-plugins/project.json'));
+  const left = tracked.filter(
+    (file) => /^tools\/nx-plugins\/(build|lint)\//.test(file) && !hashed(file),
+  );
+  assert.ok(left.includes(`${B}/executors/smoke-test/run-release.mjs`));
+  for (const name of ['test', 'e2e']) {
+    const globs = targets[name].inputs
+      .filter((i) => typeof i === 'string' && i.includes('{workspaceRoot}/'))
+      .map((i) => i.replace('{workspaceRoot}/', ''));
+    const hashes = (file) =>
+      globs.some((g) => !g.startsWith('!') && matchesGlob(file, g)) &&
+      !globs.some((g) => g.startsWith('!') && matchesGlob(file, g.slice(1)));
+    assert.deepEqual(
+      left.filter((file) => !hashes(file)),
+      [],
+      `${name} would serve a stale result`,
+    );
+  }
+});
