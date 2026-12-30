@@ -63,6 +63,8 @@
  *   dryRun                boolean   default false. When true, the product
  *                                   phases compute what they WOULD write but
  *                                   make no backlog_update (priority) calls.
+ *   repoRoot              string    optional absolute checkout path. Only prefixes
+ *                                   the artifact path; default is repo-relative.
  *   runLabel              string    default 'latest'. Artifact path becomes
  *                                   tmp/grooming-<runLabel>.md. Fixed/stable —
  *                                   this script cannot call Date.now().
@@ -109,7 +111,13 @@ if (typeof A !== 'object' || A === null || Array.isArray(A)) {
   throw new Error('backlog-grooming: args must be an object (or a JSON string encoding one), got ' + (Array.isArray(A) ? 'array' : typeof A))
 }
 
-const REPO_ROOT = '/Users/nix/dev/node/adhd'
+// Optional absolute prefix for the artifact path. Unset (the default) keeps the
+// artifact path repo-relative (`tmp/grooming-<runLabel>.md`), resolved against the
+// agents' cwd — i.e. the checkout the workflow was launched from, on any machine.
+if (A.repoRoot != null && (typeof A.repoRoot !== 'string' || !A.repoRoot.startsWith('/'))) {
+  throw new Error('backlog-grooming: args.repoRoot must be an absolute checkout path')
+}
+const REPO_ROOT = A.repoRoot?.replace(/\/+$/, '') ?? ''
 const REPOS = ['adhd', 'PseudoSky/adhd'] // sox-ecosystem is a DIFFERENT repository — always out of scope here
 const SCOPE_PRIORITIES = A.priorities && A.priorities.length ? A.priorities : null
 const SCOPE_KINDS = A.kinds && A.kinds.length ? A.kinds : null
@@ -121,7 +129,7 @@ const ONLY_IDS = Array.isArray(A.onlyIds) && A.onlyIds.length ? new Set(A.onlyId
 const MAX_ITEMS = Number.isInteger(A.maxItems) && A.maxItems > 0 ? A.maxItems : null
 const DRY_RUN = !!A.dryRun
 const RUN_LABEL = A.runLabel || 'latest'
-const ARTIFACT_PATH = `${REPO_ROOT}/tmp/grooming-${RUN_LABEL}.md`
+const ARTIFACT_PATH = `${REPO_ROOT ? REPO_ROOT + '/' : ''}tmp/grooming-${RUN_LABEL}.md`
 const PREV_OPEN_COUNT = typeof A.previousOpenCount === 'number' ? A.previousOpenCount : null
 const PREV_UNRESOLVED_COUNT = typeof A.previousUnresolvedCount === 'number' ? A.previousUnresolvedCount : null
 
@@ -571,992 +579,209 @@ Gotchas that WILL bite you:
 const TOOL_PREFLIGHT_PROMPT = `Determine whether this session can actually reach the backlog graph. Do not groom anything; this is a capability check only.
 
 1. Look at your OWN available tools. Is any mcp__backlog__* tool present (e.g. backlog_query)?
-   - If yes, CALL backlog_query with a small limit (e.g. \`{"filter":{"status":"open"},"limit":1}\`). If it returns meta.total, answer path="mcp", ok=true.
-2. If no mcp__backlog__* tool exists, or the call fails, try the CLI — but only if you have Bash:
-   ${CLI_CRIBSHEET}
-   Run \`adhd-backlog backlog query --input '{"filter":{"status":"open"},"limit":1}'\`. If it returns JSON with an \`ok:true\` envelope and a meta.total count, answer path="cli", ok=true.
-3. If NEITHER works — no mcp__backlog__* tools AND no Bash (or the CLI errors) — answer
-   ok=false, path="none".
-
-Be strictly honest. Do NOT answer ok=true because the tools "should" be there. A false
-ok=true causes a 19M-token run to produce invented backlog items. In \`detail\`, state
-exactly which tools you could see and what the call returned.`
-
-const INVENTORY_METHOD = `
-INVENTORY METHOD for THIS ONE repo (do not skip any step):
-1. Discover the kinds present by calling backlog_query (\`adhd-backlog backlog query --input '{"filter":{"repo":"<this repo>","status":"open"},"limit":50}'\`) with no kind filter first, noting every distinct "kind" value across data.items; watch meta.total vs meta.returned to see if you are seeing everything.
-2. For EACH kind value you discovered, call backlog_query again with \`filter:{"repo":"<this repo>","kind":"<that kind>","status":"open"}\` and collect every row in data.items across as many pages as meta.truncated/meta.total say you need (page with \`offset\`, trusting the returned meta fields — never assume a page is complete just because no error was thrown).
-3. If a single kind's meta.total is large, further partition it by priority (CRITICAL/HIGH/MEDIUM/LOW) and union those sub-results rather than trusting a single deep page.
-4. Union all partition results, de-duplicate by uid (should not be necessary if partitions were disjoint by kind — if you find a duplicate, that itself is a signal your kind partition wasn't clean; report it).
-5. Call backlog_query scoped to this repo with no kind/priority filter (\`filter:{"repo":"<this repo>","status":"open"}\`, \`limit:1\`) and read \`meta.total\` as the repo's authoritative open count.
-6. RECONCILE: your unioned, de-duplicated item count MUST equal that meta.total for this repo. If it does not match, do NOT silently proceed — report the exact discrepancy (which is bigger, by how much) in discrepancyNotes, and still return your best-effort item list.
-For every item, also record: uid, kind, title, current priority, tags, and a rough count of how many citations/notes it already carries (from what backlog_query/backlog_get shows you) — do not open every item's full detail, that is too expensive at this scale; a light pass is correct here, deep reading happens in later phases.
-`.trim()
-
-// ============================================================================
-// schemas
-// ============================================================================
-const INVENTORY_SCHEMA = {
-  type: 'object',
-  required: ['repo', 'items', 'openCountReported', 'reconciled'],
-  properties: {
-    repo: { type: 'string' },
-    items: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['uid', 'kind', 'title', 'priority'],
-        properties: {
-          uid: { type: 'string' },
-          kind: { type: 'string' },
-          title: { type: 'string' },
-          priority: { type: 'string' },
-          tags: { type: 'array', items: { type: 'string' } },
-        },
-      },
-    },
-    openCountReported: { type: 'number', description: "backlog_query's meta.total (status=open, scoped to this repo) for this repo" },
-    unionCount: { type: 'number', description: 'your de-duplicated unioned item count' },
-    reconciled: { type: 'boolean' },
-    discrepancyNotes: { type: 'string' },
-  },
-}
-
-const TRIAGE_DECISION = {
-  type: 'object',
-  required: ['uid', 'repo', 'flag', 'route', 'routeReason'],
-  properties: {
-    uid: { type: 'string' },
-    repo: { type: 'string' },
-    kind: { type: 'string' },
-    title: { type: 'string' },
-    flag: { enum: ['debug-triage', 'architect-spec'] },
-    route: { enum: ['debugger', 'architect', 'devops'], description: 'debug-triage always maps to debugger; architect-spec maps to devops if it is a build/release/CI/tooling item, else architect' },
-    routeReason: { type: 'string' },
-    possiblyDecayed: { type: 'boolean', description: 'quick plausibility flag only — deep verify-or-kill is the debugger lane\'s job, not yours' },
-    priorityBefore: { type: 'string' },
-    priorityAfter: { type: 'string' },
-    priorityChanged: { type: 'boolean' },
-    priorityReason: { type: 'string' },
-    noteAppended: { type: 'boolean' },
-    readBackConfirmed: { type: 'boolean' },
-  },
-}
-
-// Every lane/triage agent MUST report how it reached the graph, which ids failed to
-// resolve, and what it actually PERSISTED. These are required fields so a missing
-// answer is a schema violation the model must fix, not a silent omission.
-const ACCOUNTABILITY_PROPS = {
-  toolAccess: { enum: ['mcp', 'cli', 'none'] },
-  toolAccessDetail: { type: 'string' },
-  unresolvedIds: {
-    type: 'array',
-    items: {
-      type: 'object',
-      required: ['uid', 'error'],
-      properties: { uid: { type: 'string' }, repo: { type: 'string' }, error: { type: 'string' } },
-    },
-  },
-  persistence: {
-    type: 'array',
-    items: {
-      type: 'object',
-      required: ['uid', 'noteAppended', 'readBackConfirmed'],
-      properties: {
-        uid: { type: 'string' }, repo: { type: 'string' },
-        noteAppended: { type: 'boolean' }, readBackConfirmed: { type: 'boolean' },
-        error: { type: 'string' },
-      },
-    },
-  },
-}
-const ACCOUNTABILITY_REQUIRED = ['toolAccess', 'toolAccessDetail', 'unresolvedIds', 'persistence']
-
-const TRIAGE_CLUSTER_SCHEMA = {
-  type: 'object',
-  required: [...['clusterLabel', 'decisions'], ...ACCOUNTABILITY_REQUIRED],
-  properties: {
-    clusterLabel: { type: 'string' },
-    decisions: { type: 'array', items: TRIAGE_DECISION },
-    ...ACCOUNTABILITY_PROPS,
-    clusterNotes: { type: 'string' },
-  },
-}
-
-const SPEC_PACKET = {
-  type: 'object',
-  required: ['packetId', 'items', 'filesTouched', 'rootCause', 'spec', 'whatNotToDo', 'risks', 'acceptanceCriteriaDraft'],
-  properties: {
-    packetId: { type: 'string' },
-    items: { type: 'array', items: { type: 'string' }, description: 'uids this packet closes' },
-    filesTouched: { type: 'array', items: { type: 'string' }, description: 'concrete, repo-root-relative paths derived from the items\' own citations/audit trail — never a subsystem name' },
-    rootCause: { type: 'string' },
-    spec: { type: 'string', description: 'precise enough that an implementer makes no architectural choices' },
-    whatNotToDo: { type: 'string' },
-    risks: { type: 'string' },
-    soloRequired: { type: 'boolean', description: 'true if you believe this packet must run alone regardless of file overlap (e.g. touches shared generated state)' },
-    soloReason: { type: 'string' },
-    releaseImplications: { type: 'string', description: 'REQUIRED non-empty for devops-lane packets: gate/CI/release-path impact. Leave empty for architect-lane packets.' },
-    acceptanceCriteriaDraft: { type: 'array', items: { type: 'string' }, description: 'draft consumer-visible, command-provable acceptance criteria; product finalizes these in the next phase' },
-    blocked: { type: 'boolean', description: 'true if you could NOT produce a real spec without a human decision' },
-    blockedReason: { type: 'string' },
-  },
-}
-
-const LANE_SPEC_SCHEMA = {
-  type: 'object',
-  required: [...['clusterLabel', 'lane', 'packets', 'handbacks'], ...ACCOUNTABILITY_REQUIRED],
-  properties: {
-    clusterLabel: { type: 'string' },
-    lane: { enum: ['architect', 'devops'] },
-    packets: { type: 'array', items: SPEC_PACKET },
-    ...ACCOUNTABILITY_PROPS,
-    handbacks: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['uid', 'repo', 'suggestedRoute', 'reason'],
-        properties: {
-          uid: { type: 'string' }, repo: { type: 'string' },
-          suggestedRoute: { enum: ['debugger', 'architect', 'devops'] },
-          reason: { type: 'string' },
-        },
-      },
-    },
-  },
-}
-
-const DEBUG_VERDICT = {
-  type: 'object',
-  required: ['uid', 'repo', 'verdict', 'evidence'],
-  properties: {
-    uid: { type: 'string' }, repo: { type: 'string' },
-    verdict: { enum: ['VERIFIED_LIVE', 'DEAD', 'PARTIALLY_LIVE', 'NEEDS_HUMAN'] },
-    evidence: { type: 'string', description: 'real command output or file:line you personally opened — the thing that kills or confirms it' },
-    filesInspected: { type: 'array', items: { type: 'string' } },
-    recommendedAction: { type: 'string' },
-  },
-}
-
-const LANE_DEBUG_SCHEMA = {
-  type: 'object',
-  required: [...['clusterLabel', 'verdicts', 'handbacks'], ...ACCOUNTABILITY_REQUIRED],
-  properties: {
-    clusterLabel: { type: 'string' },
-    verdicts: { type: 'array', items: DEBUG_VERDICT },
-    ...ACCOUNTABILITY_PROPS,
-    handbacks: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['uid', 'repo', 'suggestedRoute', 'reason'],
-        properties: {
-          uid: { type: 'string' }, repo: { type: 'string' },
-          suggestedRoute: { enum: ['debugger', 'architect', 'devops'] },
-          reason: { type: 'string' },
-        },
-      },
-    },
-  },
-}
-
-const AC_WRITE_SCHEMA = {
-  type: 'object',
-  required: ['groupId', 'writes'],
-  properties: {
-    groupId: { type: 'string' },
-    writes: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['uid', 'repo', 'noteAppended', 'readBackConfirmed'],
-        properties: {
-          uid: { type: 'string' }, repo: { type: 'string' },
-          acceptanceCriteria: { type: 'array', items: { type: 'string' } },
-          noteAppended: { type: 'boolean' },
-          readBackConfirmed: { type: 'boolean' },
-          finalPriority: { type: 'string' },
-        },
-      },
-    },
-  },
-}
-
-const DEBUG_NOTE_WRITE_SCHEMA = {
-  type: 'object',
-  required: ['groupId', 'writes'],
-  properties: {
-    groupId: { type: 'string' },
-    writes: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['uid', 'repo', 'noteAppended', 'readBackConfirmed'],
-        properties: {
-          uid: { type: 'string' }, repo: { type: 'string' },
-          verdict: { type: 'string' },
-          noteAppended: { type: 'boolean' },
-          readBackConfirmed: { type: 'boolean' },
-        },
-      },
-    },
-  },
-}
-
-const REPORT_SCHEMA = {
-  type: 'object',
-  required: ['pathWritten', 'confirmed'],
-  properties: {
-    pathWritten: { type: 'string' },
-    linesWritten: { type: 'number' },
-    confirmed: { type: 'boolean' },
-    summary: { type: 'string' },
-  },
-}
-
-// ============================================================================
-// phase 1 — inventory (read-only)
-// ============================================================================
-function inventoryPrompt(repo, accessPath) {
-  return `You are performing a READ-ONLY backlog inventory pull for ONE repo. Do not write anything.
-
-GRAPH ACCESS PATH for this run: ${accessPath === 'cli' ? 'CLI (mcp__backlog__* is NOT available this run — use the shell)' : 'mcp__backlog__* tools'}.
-${accessPath === 'cli' ? CLI_CRIBSHEET : ''}
-If your designated path stops working mid-task, STOP and say so in discrepancyNotes. Never
-answer from memory or from data inlined in this prompt — an unreachable graph must surface
-as a loud failure, not a plausible-looking item list.
-
-TARGET REPO for this call: "${repo}" — use this EXACT string on every mcp__backlog__* call you make in this task. Do not touch any other repo value, including "sox-ecosystem" (a different repository, always out of scope) or the other fork.
-
-${BACKLOG_MECHANICS}
-
-${INVENTORY_METHOD}
-
-Return the structured object: your unioned item list, backlog_query's meta.total (status=open, scoped to "${repo}") for "${repo}", your own union count, and whether they reconcile.`
-}
-
-function targetedFetchPrompt(repo, ids, accessPath) {
-  return `You are performing a READ-ONLY, TARGETED backlog fetch for ONE repo. Do not write anything.
-
-TARGET REPO: "${repo}". Do not touch any other repo value.
-
-GRAPH ACCESS PATH: ${accessPath === 'cli' ? 'CLI (mcp__backlog__* is NOT available — use the shell)' : 'mcp__backlog__* tools'}.
-${accessPath === 'cli' ? CLI_CRIBSHEET : ''}
-
-${TOOL_GATE}
-
-Fetch EXACTLY these uids, and only from repo "${repo}":
-${JSON.stringify(ids, null, 1)}
-
-For each id, call backlog_get (or \`adhd-backlog backlog get --input '{"uid":"<UID>"}'\`).
-- If it resolves in THIS repo, include it in items with its real uid, kind, title, priority, status and tags as the graph returned them.
-- If it does NOT exist in this repo, simply OMIT it. That is expected: the repo key is
-  forked, so an id living in the other fork will legitimately miss here. Do not guess,
-  do not substitute a similar id, and do not report a miss as an error.
-
-Set openCountReported to the number you actually fetched, unionCount to the same, and
-reconciled=true. This is a targeted pull, not a census — the usual reconcile-against-
-backlog_query meta.total rule does NOT apply.
-
-Return the structured object.`
-}
-
-// ============================================================================
-// phase 2 — product triage & flag (WRITE: priority ONLY)
-// ============================================================================
-function triagePrompt(clusterLabel, items) {
-  return `You are the PRODUCT phase of a backlog-grooming run, working ONE cluster of related items. This is a WRITE-PERMITTED phase but ONLY for one call: backlog_update, and ONLY to change the \`priority\` field. You MUST NOT call backlog_transition, backlog_delete, backlog_relate, backlog_move, backlog_claim, backlog_create, or any other mutating verb — and you MUST NOT pass \`body\`/\`title\`/\`kind\`/\`assignee\`/\`author\` to backlog_update either, only \`priority\`. ${DRY_RUN ? 'DRY RUN IS ON: compute what you WOULD write (priorityAfter, priorityChanged) but DO NOT actually call the write tools; set noteAppended=false and readBackConfirmed=false and explain in clusterNotes what you would have done.' : ''}
-
-${BACKLOG_MECHANICS}
-
-CLUSTER "${clusterLabel}" — you are assigned EXACTLY these items, by ID ONLY:
-${JSON.stringify(items.map((i) => ({ repo: i.repo, uid: i.uid })), null, 1)}
-
-STEP 1 — FETCH. You are deliberately given NOTHING but repo+uid. Titles, kinds,
-bodies, priorities and tags are NOT in this prompt, by design. Call backlog_get
-(or \`adhd-backlog backlog get --input '{"uid":"<UID>"}'\`) for EVERY id above and work
-only from what the graph returns.
-
-If an id does not resolve, that is a REAL FINDING, not an obstacle to route around:
-record it in unresolvedIds with the exact error and EXCLUDE it from decisions. Never
-substitute a similar-looking id, and never reconstruct an item from its id string —
-an id is not evidence. (The previous run invented 22 items exactly that way.)
-
-The repo values above are authoritative — they were resolved against the graph by the
-orchestrator, not echoed by an agent. If a write reports "did you mean repo X?", stop
-and record it; do not retry against a different repo on your own initiative.
-
-FOR EACH ITEM YOU SUCCESSFULLY FETCHED, do the following:
-1. REPRIORITIZE: form your own view of CRITICAL/HIGH/MEDIUM/LOW from the title/kind/tags and a quick backlog_get read (do not do deep code verification here — that is the lane's job downstream). If it should change, ${DRY_RUN ? 'record what you would call' : "call backlog_update with only {uid, by, priority}"} and set priorityChanged=true with priorityReason.
-2. FLAG: decide "debug-triage" (the item's premise or root cause is genuinely uncertain — you cannot tell if it is still real from the text alone) vs "architect-spec" (the item is plausibly real, but the fix shape/files/approach are not specified).
-3. ROUTE, from the flag:
-   - flag=debug-triage -> route=debugger, always.
-   - flag=architect-spec -> route=devops if this is fundamentally a build/release/CI/tooling item (touches nx.json/package.json/pnpm-lock/CI config/tools/nx-plugins/publish workflow, or its kind/tags say so) — otherwise route=architect.
-   Write a one-line routeReason for every item; a lane is allowed to hand the item back to you if your routing was wrong, so be honest about your uncertainty rather than guessing confidently.
-4. QUICK PLAUSIBILITY CHECK ONLY (not a full verify): if something about the item smells stale on its face (references a path/tool/file you have reason to doubt still exists, claims a fix that seems too easy to still be open, etc.) set possiblyDecayed=true — this is a HINT for the debugger lane, not your own conclusion.
-5. RECORD your flag, route, routeReason, and priority decision in this cluster's structured return — cite whatever you actually looked at (do not overclaim; a title-only read is fine to say so). There is no standalone note-append verb in the current backlog CLI, so this is not also written to the graph as a note; always set noteAppended=false.
-6. ${DRY_RUN ? '' : 'READ BACK every item whose priority you wrote to with backlog_get and confirm the priority field actually changed — set readBackConfirmed accordingly. If a write did not land, say so in clusterNotes; do not silently mark it confirmed.'}
-
-Return the structured object.`
-}
-
-// ============================================================================
-// phase 3 (+ phase 3b reroute) — lanes, READ-ONLY
-// ============================================================================
-const LANE_ROLE = {
-  debugger: `You are the DEBUGGER lane. Your ONLY job is to determine, per item, whether its premise is still true RIGHT NOW — VERIFIED_LIVE, DEAD (the premise no longer holds; you have evidence that kills it), PARTIALLY_LIVE (some sub-claims true, some not — say which), or NEEDS_HUMAN (you genuinely cannot resolve it without a human decision/credential). You are explicitly ALLOWED and EXPECTED to conclude DEAD with evidence — this is exactly where decayed premises get killed. Do not write a spec; that is not your job even for VERIFIED_LIVE items (they go to an architect/devops packet in a later run/pass, or you may HAND BACK to whichever lane if you believe this item is actually a clear spec-ready item, not a debug question).`,
-  architect: `You are the ARCHITECT lane. Your job is to write an implementation-ready SPEC for items that are REAL but under-specified: the shape of the fix, the exact files, the risks, and explicitly what NOT to do. Pack items that share a FILE or a ROOT CAUSE into one packet — never pack by mere thematic similarity. If you read an item and it turns out its premise is actually uncertain (you cannot tell if it is still true), HAND IT BACK to the debugger lane rather than speccing a fix for something that might not exist.`,
-  devops: `You are the DEVOPS lane. Same job as the architect lane (write an implementation-ready SPEC: files, approach, risks, what NOT to do) but you ALSO explicitly call out release-path and CI/gate implications for every packet in releaseImplications (this field must be non-empty for you) — does the fix touch a root-sensitive file (package.json/project.json/nx.json/pnpm-lock.yaml/.gitignore) forcing a solo/whole-workspace-affected run, does it change a published package's version surface, does it change the pre-commit or CI gate itself. If an item you were routed turns out to be a plain application-logic bug with an uncertain premise, HAND IT BACK to the debugger lane; if it is real but has nothing to do with build/release/CI/tooling, HAND IT BACK to the architect lane.`,
-}
-
-function specLanePrompt(lane, clusterLabel, items, reservedFiles, consolidationReason) {
-  const reserved = (reservedFiles || []).length
-    ? `
-CONSOLIDATED PACKET — WHY THESE ITEMS ARE TOGETHER:
-These items were grouped because their FILE RESERVATIONS OVERLAP. Between them they
-touch the following files, derived from their own citations and bodies:
-${JSON.stringify(reservedFiles, null, 1)}
-
-This is the whole point of the grouping: you are the ONLY architect who sees all of
-these items, so you are the only one who can produce a spec for these files that is
-internally consistent. Two architects speccing the same file independently is the
-failure this consolidation exists to prevent.
-- Where two items imply CONFLICTING edits to the same file, say so explicitly and
-  resolve it in ONE spec — do not emit two packets that both rewrite the same lines.
-- Where two items are really the same underlying defect seen from two angles, MERGE
-  them into a single packet and name both uids.
-- The list above is DERIVED, not authoritative. Verify against the real code and
-  correct filesTouched if it is wrong or incomplete.
-`
-    : `
-UNCONSOLIDATED PACKET: no file reservations could be derived from these items'
-citations or bodies (reason=${consolidationReason || 'no-reservations'}), so they were
-grouped by (repo, kind) affinity only and may be unrelated. Establish what each one
-actually touches BEFORE forming packets, and split them apart if they do not belong together.
-`
-  return `${LANE_ROLE[lane]}
-${reserved}
-
-You MUST NOT edit or commit any repository file, and you MUST NOT change any item's
-status or priority (no delete, no transition, no update). Investigate with real
-reads: open files, run \`git log\`/\`git diff\`/\`grep\`, call backlog_get with
-\`fields:["auditTrail","blockers"]\` for the item's history.
-
-FINAL STEP — RECORD YOUR FINDINGS IN THE STRUCTURED RETURN. This is mandatory and it
-is the last thing you do. The current backlog CLI has no standalone note-append verb
-(its 14 verbs are get/query/lookup/create/update/transition/claim/relate/move/
-upsert-project/upsert-component/upsert-location/rm-location/delete, plus batch
-action) — none of them attach free text to an item without also changing its status
-(\`transition\`'s optional \`note\`) or superseding its body (\`update\`'s \`body\`, which
-MINTS A NEW uid). Neither fits "record a finding," so this workflow does NOT write
-findings to the graph. For EVERY item you reached a conclusion about, put your finding
-and its evidence directly in this cluster's structured return. Set \`noteAppended=false\`
-and \`readBackConfirmed=false\` in \`persistence\` for every item — that is the honest,
-correct value, not a failure to report.
-
-Your structured return value IS the deliverable now — there is no separate graph write
-to fall back on. The previous run returned 19.3M tokens of good analysis purely in its
-transcript, was killed before a separate write phase could run, and every finding had
-to be manually excavated from a cache file afterwards; treat that as the standing
-argument for keeping every finding IN the structured object, not for writing it
-somewhere else. Return your structured object promptly rather than batching investigation
-past what you can still summarize faithfully.
-
-${BACKLOG_MECHANICS}
-
-CLUSTER "${clusterLabel}" (lane=${lane}) — you are assigned EXACTLY these items, by ID ONLY:
-${JSON.stringify(items.map((i) => ({ repo: i.repo, uid: i.uid, routeReason: i.routeReason })), null, 1)}
-
-FETCH FIRST. Only repo+uid (and why you were routed) are given. Call
-backlog_get on EVERY id before analysing — title, body, citations, tags and
-priority must come from the graph, never from this prompt. An id that does not
-resolve goes in unresolvedIds with its exact error and is EXCLUDED from your output;
-never substitute a similar id or reconstruct the item from its name.
-
-FOR EACH PACKET YOU FORM:
-- filesTouched MUST be concrete, repo-root-relative paths (e.g. "packages/apigen/apigen-core-client/src/lib/schema.ts") derived from the item's own citations, its \`auditTrail\` (via backlog_get with fields:["auditTrail"]), or your own \`git log --follow\`/grep of the actual code — never a vague area like "the apigen package".
-- Two packets in this cluster that would write the same path must be merged into one packet, or you must sequence them (say so in the spec) — never leave them as two co-equal packets on the same file.
-- If a packet touches package.json/project.json/nx.json/pnpm-lock.yaml/.gitignore AT THE REPO ROOT, set soloRequired=true and say why — nx treats a root-config change as affecting the ENTIRE workspace graph, forcing its pre-commit gate to run the full task graph alone; this has already cost three package publishes in this repo.
-- acceptanceCriteriaDraft must be CONSUMER-VISIBLE outcomes provable by a runnable command (e.g. "an agent gets N results back from X, verified by running Y") — never an implementation-shape claim like "Promise.all is present". A future implementer of your spec is held to: real components not mocks (mock only a paid external boundary), tests that FAIL if reverted (a negative control), determinism without sleeps, trusting exit codes not stdout greps. Write your draft ACs so that bar is achievable.
-- whatNotToDo should name the tempting-but-wrong approach if there is one (e.g. "do not hand-edit BACKLOG.md", "do not use tsc directly", "do not scaffold with a generic @nx/js generator").
-- If you could not produce a real spec without a human decision (ambiguous product scope, missing credential), set blocked=true with blockedReason instead of guessing.
-
-If an item does not belong in this lane, put it in handbacks with your best-guess suggestedRoute and a real reason — do not force it into a packet just because it was assigned to you.
-
-Return the structured object.`
-}
-
-function debugLanePrompt(clusterLabel, items) {
-  return `${LANE_ROLE.debugger}
-
-You are READ-ONLY. You MUST NOT write to the backlog and you MUST NOT edit/commit any repository file. You MAY run a read-only build/test to reproduce a bug if that is the only way to confirm it (build/test output is gitignored) — never edit tracked files, never commit.
-
-${BACKLOG_MECHANICS}
-
-CLUSTER "${clusterLabel}" — items routed to you:
-${JSON.stringify(items, null, 1)}
-${items.some((i) => !i.title) ? '\nSome of the above entries only carry uid/repo — call backlog_get on each to pull its full title/body/tags/citations before you start.' : ''}
-
-FOR EACH ITEM, actually verify against CURRENT code/state (never trust the item's own text):
-- Open the cited file(s) at the cited line(s). If a citation is stale (moved/renamed/deleted), say so — that itself may be the whole story.
-- Call backlog_get with \`fields:["auditTrail"]\` for prior work/notes on this item; a "fixed" claim in a note is not proof — verify it yourself.
-- Reproduce the defect if it is reproducible (run the real command/test, read the real exit code) rather than reasoning about whether it "should" still fail.
-- Watch specifically for the five decay shapes: a partial fix presented as full; source fixed but the built artifact/dist not; a type/signature hardened but the call site left stale; docs updated but behavior not (or the reverse); something that holds in source but not through the real consumer seam (built artifact, loaded MCP tool, CLI entry).
-- evidence must be the literal command output or file:line that kills or confirms it — not a summary of what you expect.
-
-If an item is actually a clear, already-real, spec-ready item (you're confident the premise holds and you can already see the fix shape), you MAY hand it back to whichever spec lane (architect or devops) fits — do not spend time writing that spec yourself.
-
-Return the structured object.`
-}
-
-// ============================================================================
-// phase 4 — product acceptance criteria + notes (WRITE: priority ONLY)
-// ============================================================================
-function acWritePrompt(groupId, packets) {
-  return `You are the PRODUCT phase finalizing acceptance criteria for a set of architect/devops SPEC packets. WRITE-PERMITTED for backlog_update (priority field only) — nothing else mutating. ${DRY_RUN ? 'DRY RUN IS ON: compute the finalized acceptanceCriteria and finalPriority but do NOT actually call the write tools; set noteAppended=false and readBackConfirmed=false.' : ''}
-
-${BACKLOG_MECHANICS}
-
-SPEC PACKETS to finalize (group "${groupId}"):
-${JSON.stringify(packets, null, 1)}
-
-FOR EVERY backlog item named in every packet's "items" array:
-1. Take the packet's acceptanceCriteriaDraft and FINALIZE it: each criterion must be a consumer-visible outcome provable by a runnable command, phrased so a reviewer could verify it by literally running something and checking output/exit code — tighten any criterion that is really describing an implementation shape rather than an outcome.
-2. Set finalPriority — normally the item's current priority unless the packet's risk/blocked status clearly argues otherwise (a blocked packet's items should usually stay at their current priority or be flagged, not silently downgraded). ${DRY_RUN ? 'Record what you would call.' : 'If it changed, call backlog_update with only {uid, by, priority}.'}
-3. RECORD which packet the item is in (packetId), the finalized acceptance criteria, filesTouched, and — if the packet is blocked — the blockedReason, directly in this group's structured return, so a human/executor knows exactly what is needed next. There is no standalone note-append verb in the current backlog CLI, so this is NOT also written to the graph as a note; always set noteAppended=false. Do NOT transition the item's status — that is not this workflow's job.
-4. ${DRY_RUN ? '' : 'READ BACK with backlog_get and confirm the priority field actually changed (when you changed it); set readBackConfirmed accordingly.'}
-
-Return the structured object.`
-}
-
-function debugNoteWritePrompt(groupId, verdicts) {
-  return `You are the PRODUCT phase recording DEBUGGER-LANE verdicts. WRITE-PERMITTED for backlog_update (priority field only). ${DRY_RUN ? 'DRY RUN IS ON: compute what you would write but do NOT call the write tools; set noteAppended=false and readBackConfirmed=false.' : ''}
-
-${BACKLOG_MECHANICS}
-
-DEBUGGER VERDICTS to record (group "${groupId}"):
-${JSON.stringify(verdicts, null, 1)}
-
-FOR EVERY item:
-- RECORD the verdict (VERIFIED_LIVE / DEAD / PARTIALLY_LIVE / NEEDS_HUMAN) and its evidence verbatim in this group's structured return, so the reasoning survives even though you are not changing status and there is no standalone note-append verb in the current backlog CLI to write it to the graph — always set noteAppended=false. For DEAD, recommend the item be closed by a human/executor with the cited evidence — you do NOT transition it yourself, that is out of scope for this workflow. For VERIFIED_LIVE, recommend it proceed to the architect/devops lane on the NEXT grooming pass (or note if it is now ready for direct spec work).
-- If the verdict argues for a priority change (e.g. DEAD items are typically not worth CRITICAL/HIGH churn, a confirmed-live item with fresh evidence of severity might deserve raising), ${DRY_RUN ? 'record what you would set' : 'call backlog_update with only {uid, by, priority}'} and note why.
-- ${DRY_RUN ? '' : 'READ BACK with backlog_get and confirm the priority field actually changed (when you changed it); set readBackConfirmed accordingly.'}
-
-Return the structured object.`
-}
-
-// ============================================================================
-// phase 5 — report (writes exactly one markdown file)
-// ============================================================================
-function reportPrompt(payload) {
-  return `You are writing the SINGLE markdown artifact for this backlog-grooming run. This is the ONLY file you may write in this entire workflow, and it goes to EXACTLY this path — do not choose your own filename or add a timestamp:
-
-  ${ARTIFACT_PATH}
-
-Render the following pre-computed JSON data as clear, well-organized markdown (headings, tables where it helps). Do not invent numbers not present in the data. Sections, in order:
-1. Summary — total open items (adhd + PseudoSky/adhd), how many were triaged this run, how many packets/verdicts each lane produced, how many handbacks/reroutes occurred.
-2. Wave Plan — one subsection per wave, in order; for each packet in the wave show packetId, lane, items, filesTouched, and whether it is soloRequired (with reason). State explicitly: packets in the same wave are file-disjoint by construction; solo waves run alone.
-3. Debugger Lane — table of uid/repo/verdict/evidence-summary/recommendedAction. Call out DEAD items distinctly (these are recommended for human closure).
-4. Architect + Devops Lanes — per packet: title/rootCause/spec-summary/risks/whatNotToDo/finalized acceptance criteria/releaseImplications (devops)/blocked status.
-0. BANNERS FIRST, before anything else. If payload.dryRun is true, open the artifact with a bold **DRY RUN — NO BACKLOG WRITES WERE MADE THIS RUN** banner. If payload.incompleteInventory is true, open with a bold **INCOMPLETE CORPUS** banner naming payload.reposCovered vs payload.reposExpected and stating that every count in this report is a LOWER BOUND and the drift signal must not be trusted against it. A reader who misses either of these will draw wrong conclusions from correct-looking numbers.
-
-5. Regroom Verdict — render shouldRegroom/reason/suggestedIntervalHint verbatim, plus the raw signal values that produced it (drift, decayRate, untriagedHighCount, packetsIncomplete, escalationsGrowing) so a future run can sanity-check the decision. Explicitly note: "Pass previousOpenCount=${payload.totalOpen} and previousUnresolvedCount=${payload.regroom.signals.unresolvedEscalations} as args on the next invocation to enable the drift and escalation-growth signals."
-
-DATA:
-${JSON.stringify(payload, null, 1)}
-
-After writing the file, read it back (or run \`wc -l\`) and report the real path and line count. Return the structured object.`
-}
-
-// ============================================================================
-// MAIN
-// ============================================================================
-phase('Inventory')
-log(`backlog-grooming starting: repos=${REPOS.join(',')} dryRun=${DRY_RUN} scope(priorities=${SCOPE_PRIORITIES || 'all'}, kinds=${SCOPE_KINDS || 'all'})`)
-
-// TOOL PREFLIGHT — run wf_28c6a91a-4c9 spent 19.3M tokens producing triage that was
-// structurally worthless: 191 of 234 clusters (82%) reported that no mcp__backlog__*
-// tool was in their toolset, because the MCP server was down. They could not fall
-// back to the `backlog` CLI either — agentType 'product-manager' has no Bash — and
-// this prompt never named the CLI as an alternative. The agents did the only thing
-// left: they answered from the item payload inlined in the prompt, which is how 22
-// nonexistent uids and 12 wrong repo tags entered the results.
-//
-// So: prove graph access BEFORE dispatching anything, and abort loudly if absent.
-// The inventory agentType MUST be one that has Bash so the CLI is a genuine fallback.
-const preflight = await agent(TOOL_PREFLIGHT_PROMPT, {
-  label: 'preflight:graph-access', phase: 'Inventory', schema: PREFLIGHT_SCHEMA,
-  agentType: 'qa-expert', effort: 'low', model: 'haiku',
-}).catch((e) => ({ ok: false, path: 'none', detail: `preflight threw: ${e && e.message}` }))
-
-if (!preflight || !preflight.ok) {
-  const detail = preflight ? preflight.detail : '(no result)'
-  log(`ABORT: no working path to the backlog graph (mcp__backlog__* absent AND \`backlog\` CLI unusable). ${detail}`)
-  log('Refusing to run: every downstream phase would answer from prompt-inlined data and silently invent items.')
-  return { aborted: true, reason: 'no-graph-access', detail }
-}
-log(`preflight OK: graph reachable via ${preflight.path} (${preflight.detail})`)
-
-// When onlyIds pins the run to an explicit allowlist, a full partition-by-kind
-// inventory of both repos is pure waste AND a failure point: the first smoke run
-// pulled 83 of 258 items and simply did not happen to contain the target, so the
-// allowlist matched nothing and the run aborted in a phase it was not testing.
-// Fetch the named ids directly instead.
-const invRaw = ONLY_IDS
-  ? await parallel(REPOS.map((repo) => () => agent(targetedFetchPrompt(repo, [...ONLY_IDS], preflight.path), {
-    label: `inventory:targeted:${repo}`, phase: 'Inventory', schema: INVENTORY_SCHEMA,
-    agentType: 'qa-expert', effort: 'low', model: 'haiku',
-  })))
-  : await parallel(REPOS.map((repo) => () => agent(inventoryPrompt(repo, preflight.path), {
-    label: `inventory:${repo}`, phase: 'Inventory', schema: INVENTORY_SCHEMA,
-    agentType: 'qa-expert', effort: 'medium', model: 'haiku',
-  })))
-// Re-tag each inventory with the repo WE dispatched it for, by index, rather than
-// trusting the `repo` string the subagent echoed back. parallel() preserves input
-// order (Promise.all semantics), so invRaw[i] corresponds to REPOS[i].
-//
-// Identity is the single global `uid` every backlog verb returns, so a mis-tagged
-// `repo` field can no longer resolve a lookup to the WRONG ITEM — every uid-keyed
-// call (get/update/etc.) reaches the one item that uid actually names, regardless
-// of what repo string an agent attaches to it. What a mis-tagged repo still breaks
-// is everything downstream that GROUPS or SCOPES by repo (wave-plan labels, the
-// per-repo reconcile check, the final report's per-repo counts) — silently wrong
-// bookkeeping, not a silently wrong write. Re-tagging from the dispatch index
-// rather than the echo is still the right defense against that.
-const inventories = REPOS
-  .map((repo, i) => (invRaw[i] ? { ...invRaw[i], repo } : null))
-  .filter(Boolean)
-
-if (!inventories.length) {
-  throw new Error('backlog-grooming: every inventory call failed/died — cannot proceed without a real item set.')
-}
-
-// A PARTIAL inventory is the dangerous case, not the total one. If the
-// PseudoSky/adhd call dies we lose ~208 of ~239 open items and every downstream
-// count (drift, decay rate, excluded-high) is computed against a corpus that
-// silently is not the corpus. Surface it loudly and mark the artifact.
-const incompleteInventory = inventories.length < REPOS.length
-if (incompleteInventory) {
-  const missing = REPOS.filter((r) => !inventories.some((inv) => inv.repo === r))
-  log(`CRITICAL: ${inventories.length} of ${REPOS.length} repo inventories returned — corpus is INCOMPLETE this run. Missing: ${missing.join(', ')}. Every count below is a LOWER BOUND, and the re-groom drift signal must not be trusted against it.`)
-}
-
-// A failed reconcile is not a warning to log past — it means the census is WRONG and
-// every downstream count, the drift signal, and the re-groom verdict are computed
-// against a partial corpus. Smoke run wf_f0095bef-1a1 pulled 83 items where the graph
-// held 258 open, reported reconciled=false honestly, and the run carried on regardless.
-// Unless the caller opts in via allowIncompleteInventory, halt.
-const unreconciled = inventories.filter((inv) => !inv.reconciled)
-for (const inv of unreconciled) {
-  log(`INVENTORY RECONCILIATION MISMATCH for ${inv.repo}: reported open=${inv.openCountReported}, collected=${(inv.items || []).length}. ${inv.discrepancyNotes || '(no notes given)'}`)
-}
-if (unreconciled.length && !ONLY_IDS && !A.allowIncompleteInventory) {
-  log('ABORT: inventory did not reconcile against backlog_query\'s meta.total. Grooming a partial corpus silently produces a confident, wrong report.')
-  log('Re-run with allowIncompleteInventory:true to proceed anyway (every count will be a LOWER BOUND).')
-  return {
-    aborted: true,
-    reason: 'inventory-unreconciled',
-    repos: unreconciled.map((inv) => ({ repo: inv.repo, reported: inv.openCountReported, collected: (inv.items || []).length, notes: inv.discrepancyNotes })),
-  }
-}
-
-const totalOpen = inventories.reduce((s, inv) => s + (inv.openCountReported || (inv.items || []).length), 0)
-const fullItems = inventories.flatMap((inv) => (inv.items || []).map((it) => ({ ...it, repo: inv.repo })))
-let scopedItems = fullItems.filter(passesScope)
-if (MAX_ITEMS && scopedItems.length > MAX_ITEMS) {
-  log(`SMOKE SCOPE: truncating ${scopedItems.length} scoped items to maxItems=${MAX_ITEMS}`)
-  scopedItems = scopedItems.slice(0, MAX_ITEMS)
-}
-
-// A typo'd scope arg ('Critical' vs 'CRITICAL', 'bug' vs 'BUG') matches nothing
-// and would otherwise produce a confident, fully-green run over ZERO items —
-// the worst failure shape available, because it looks like success. Fail loudly
-// and echo the offending values back.
-if ((SCOPE_PRIORITIES || SCOPE_KINDS) && fullItems.length > 0 && scopedItems.length === 0) {
-  throw new Error(
-    `backlog-grooming: scope filter matched 0 of ${fullItems.length} items. ` +
-    `Check for a typo/case mismatch — priorities=${JSON.stringify(SCOPE_PRIORITIES)} kinds=${JSON.stringify(SCOPE_KINDS)}. ` +
-    `Expected priorities are CRITICAL/HIGH/MEDIUM/LOW and kinds are upper-case families (BUG, DEBT, FEAT, ...).`
-  )
-}
-const excludedHighPriority = fullItems.filter((it) => !passesScope(it) && (it.priority === 'CRITICAL' || it.priority === 'HIGH'))
-log(`inventory: ${fullItems.length} open total (${totalOpen} per backlog_query meta.total), ${scopedItems.length} in scope for this run, ${excludedHighPriority.length} high/critical excluded by scoping`)
-
-// --------------------------------------------------------------------------
-// phase 2 — product triage & flag, one agent per (repo, kind) cluster
-// --------------------------------------------------------------------------
-phase('Triage & Flag')
-const MAX_TRIAGE_CLUSTER = 15
-// PACK to MAX_TRIAGE_CLUSTER using (repo, kind) only as an affinity/sort key — `kind`
-// is chosen because it is part of the cheap default get/query card (uid, title, kind,
-// status, priority), so this costs no extra read to populate. (Under the earlier
-// human-readable id scheme, clustering was keyed on a family prefix derived from the
-// id itself; that concept does not exist under global uid identity — there is no
-// prefix to derive it from. Under the old scheme, one cluster per distinct family and
-// then chunking produced 234 clusters for 354 items instead of 24: 85% of families
-// were singletons on that corpus, so packByAffinity's PACKING — not merely the
-// affinity key — is what keeps cluster counts sane.)
-const triageClusters = packByAffinity(scopedItems, MAX_TRIAGE_CLUSTER, (it) => `${it.repo}|${it.kind}`)
-  .map((chunk, i) => ({ clusterLabel: `T${i + 1}:${chunk[0].repo}|${chunk[0].kind}`, items: chunk }))
-log(`triage: ${scopedItems.length} items -> ${triageClusters.length} clusters (avg ${(scopedItems.length / Math.max(1, triageClusters.length)).toFixed(1)} items/cluster, cap ${MAX_TRIAGE_CLUSTER})`)
-
-const triageRaw = await pipeline(triageClusters, (cluster) => agent(triagePrompt(cluster.clusterLabel, cluster.items), {
-  label: `triage:${cluster.clusterLabel}`, phase: 'Triage & Flag', schema: TRIAGE_CLUSTER_SCHEMA,
-  agentType: GRAPH_AGENT, effort: 'medium', model: 'haiku',
-}))
-const triageGate = rejectBlindResults(triageRaw.filter(Boolean), 'triage')
-const triageResults = triageGate.kept
-// Distinguish the three zero-result cases. Collapsing them reports the wrong cause:
-// the first smoke run aborted as "all-triage-blind" with blindCount=0, when in fact
-// no cluster had been dispatched at all because scoping matched nothing.
-if (!triageClusters.length) {
-  log('ABORT: scope matched no items — nothing to triage. Check onlyIds/priorities/kinds against the inventory.')
-  return { aborted: true, reason: 'empty-scope', scopedItems: scopedItems.length, inventoryItems: fullItems.length }
-}
-if (!triageResults.length && triageGate.blindCount) {
-  log('ABORT: every triage agent reported no graph access. Nothing downstream can be trusted.')
-  return { aborted: true, reason: 'all-triage-blind', blindCount: triageGate.blindCount }
-}
-if (!triageResults.length) {
-  log(`ABORT: ${triageClusters.length} triage cluster(s) dispatched but none returned a usable result (agents died).`)
-  return { aborted: true, reason: 'no-triage-results', dispatched: triageClusters.length }
-}
-const triageUnresolved = collectUnresolved(triageResults)
-if (triageUnresolved.length) {
-  log(`FABRICATION TRIPWIRE: ${triageUnresolved.length} assigned id(s) did not resolve in the graph — excluded from routing.`)
-  for (const u of triageUnresolved.slice(0, 8)) log(`   unresolved: ${u.repo || '?'}::${u.uid} — ${String(u.error).slice(0, 120)}`)
-}
-auditPersistence(triageResults, 'triage')
-if (triageResults.length !== triageClusters.length) {
-  log(`WARNING: ${triageClusters.length - triageResults.length} triage clusters produced no result (agent died) — their items got no flag/route this run.`)
-}
-const allDecisions = triageResults.flatMap((r) => r.decisions || [])
-log(`triage complete: ${allDecisions.length} decisions (${allDecisions.filter((d) => d.flag === 'debug-triage').length} debug-triage, ${allDecisions.filter((d) => d.flag === 'architect-spec').length} architect-spec)`)
-
-// --------------------------------------------------------------------------
-// phase 3 — parallel lanes: architect | debugger | devops
-// --------------------------------------------------------------------------
-phase('Lanes')
-const MAX_LANE_CLUSTER = 8
-
-// Index the full inventory rows by uid so a lane packet can be built from the
-// item's OWN data (citations, body) rather than the thin triage decision. File
-// reservations are derived from that data — a decision object has no body to read.
-const itemByKey = new Map(scopedItems.map((it) => [it.uid, it]))
-
-// CONSOLIDATION — group by overlapping file reservations BEFORE the architect
-// sees them, so one architect owns every item touching a given file and writes one
-// coherent spec. Previously the architect lane clustered by a family prefix derived
-// from the old human-readable id scheme (no longer possible under global uid
-// identity, which has no prefix to derive), which was orthogonal to what the work
-// touches anyway: two items editing the same file landed with two different
-// architects, who then produced independent (and potentially contradictory) specs
-// for the same lines. Wave planning caught the file collision only afterwards, at
-// scheduling time — far too late to merge the specs. Both the architect and debugger
-// lanes below use the same file-reservation consolidation (see the debugger-specific
-// rationale a few lines down) — neither is clustered by a bare affinity key alone.
-function buildLaneClusters(route) {
-  const all = allDecisions.filter((d) => d.route === route)
-  // Disqualify on markers the items ALREADY carry, before paying an agent to look.
-  const decisions = all.filter((d) => {
-    const item = itemByKey.get(d.uid)
-    if (!item) return true // unknown to inventory: let the lane decide, don't silently drop
-    if (route === 'debugger') return needsDebugger(item)
-    return needsArchitect(item)
-  })
-  const dropped = all.length - decisions.length
-  if (dropped) {
-    log(`lane ${route}: ${dropped} of ${all.length} items disqualified by marker (` +
-      (route === 'debugger' ? 'kind has no verifiable premise' : 'already attached to a plan') + `)`)
-  }
-  const enriched = decisions.map((d) => {
-    const item = itemByKey.get(d.uid) || {}
-    return {
-      uid: d.uid, repo: d.repo, kind: d.kind, title: d.title,
-      possiblyDecayed: d.possiblyDecayed, routeReason: d.routeReason,
-      body: item.body, citations: item.citations, plan: item.plan, priority: item.priority,
-    }
-  })
-
-  // The debugger lane IS consolidated by file too. Its verdicts do not conflict the
-  // way specs do, but its COST is dominated by investigation: answering "is this
-  // premise still true?" means opening the cited files and walking git history. Eight
-  // items citing one file should read it once, not eight times. In the killed run this
-  // was the most expensive lane by far — 1,385,579 output tokens and 3,138 tool calls
-  // across 164 agents, ~19 tool calls to settle ~1.3 items. Co-locating same-file items
-  // also lets one agent notice that several items share a root cause, or were closed by
-  // the same commit — which is invisible when they are scattered across agents.
-  if (route === 'debugger') {
-    return consolidateByReservations(enriched, MAX_LANE_CLUSTER).map((pk, i) => ({
-      clusterLabel: `D${i + 1}:${pk.reason}:${pk.items[0].repo}|${pk.items[0].kind}`,
-      items: pk.items,
-      reservedFiles: pk.files,
-      consolidationReason: pk.reason,
-    }))
-  }
-
-  const prefix = route === 'devops' ? 'V' : 'A'
-  return consolidateByReservations(enriched, MAX_LANE_CLUSTER).map((pk, i) => ({
-    clusterLabel: `${prefix}${i + 1}:${pk.reason}:${pk.items[0].repo}|${pk.items[0].kind}`,
-    items: pk.items.map(({ body, citations, ...rest }) => rest),
-    reservedFiles: pk.files,
-    consolidationReason: pk.reason,
-  }))
-}
-
-const debuggerClusters = buildLaneClusters('debugger')
-const architectClusters = buildLaneClusters('architect')
-const devopsClusters = buildLaneClusters('devops')
-log(`lanes: debugger=${debuggerClusters.length} clusters, architect=${architectClusters.length} clusters, devops=${devopsClusters.length} clusters`)
-
-const plannedPacketCallsMain = debuggerClusters.length + architectClusters.length + devopsClusters.length
-
-const [debugOutMain, architectOutMain, devopsOutMain] = await parallel([
-  () => pipeline(debuggerClusters, (cluster) => agent(debugLanePrompt(cluster.clusterLabel, cluster.items), {
-    label: `debug:${cluster.clusterLabel}`, phase: 'Lanes', schema: LANE_DEBUG_SCHEMA,
-    agentType: 'debugger', effort: 'high', model: 'sonnet',
-  })),
-  () => pipeline(architectClusters, (cluster) => agent(specLanePrompt('architect', cluster.clusterLabel, cluster.items, cluster.reservedFiles, cluster.consolidationReason), {
-    label: `arch:${cluster.clusterLabel}`, phase: 'Lanes', schema: LANE_SPEC_SCHEMA,
-    agentType: 'architect-reviewer', effort: 'high', model: 'sonnet',
-  })),
-  () => pipeline(devopsClusters, (cluster) => agent(specLanePrompt('devops', cluster.clusterLabel, cluster.items, cluster.reservedFiles, cluster.consolidationReason), {
-    label: `devops:${cluster.clusterLabel}`, phase: 'Lanes', schema: LANE_SPEC_SCHEMA,
-    agentType: 'devops-engineer', effort: 'high', model: 'sonnet',
-  })),
-])
-
-const debugResultsMain = rejectBlindResults((debugOutMain || []).filter(Boolean), 'debugger').kept
-const architectResultsMain = rejectBlindResults((architectOutMain || []).filter(Boolean), 'architect').kept
-const devopsResultsMain = rejectBlindResults((devopsOutMain || []).filter(Boolean), 'devops').kept
-const laneUnresolved = collectUnresolved([...debugResultsMain, ...architectResultsMain, ...devopsResultsMain])
-if (laneUnresolved.length) {
-  log(`FABRICATION TRIPWIRE (lanes): ${laneUnresolved.length} assigned id(s) did not resolve — excluded.`)
-}
-auditPersistence(debugResultsMain, 'debugger')
-auditPersistence(architectResultsMain, 'architect')
-auditPersistence(devopsResultsMain, 'devops')
-const completedPacketCallsMain = debugResultsMain.length + architectResultsMain.length + devopsResultsMain.length
-log(`lanes done: debugger ${debugResultsMain.length}/${debuggerClusters.length}, architect ${architectResultsMain.length}/${architectClusters.length}, devops ${devopsResultsMain.length}/${devopsClusters.length} calls completed`)
-
-// --------------------------------------------------------------------------
-// phase 3b — reroute corrections for anything a lane handed back
-// --------------------------------------------------------------------------
-phase('Reroute')
-const MAX_CORRECTION_CHUNK = 10
-const rawHandbacks = [
-  ...debugResultsMain.flatMap((r) => r.handbacks || []),
-  ...architectResultsMain.flatMap((r) => r.handbacks || []),
-  ...devopsResultsMain.flatMap((r) => r.handbacks || []),
-].filter((h) => ['debugger', 'architect', 'devops'].includes(h.suggestedRoute))
-
-let debugResultsCorrection = []
-let architectResultsCorrection = []
-let devopsResultsCorrection = []
-let plannedPacketCallsCorrection = 0
-let completedPacketCallsCorrection = 0
-let secondRoundHandbacks = []
-
-if (rawHandbacks.length) {
-  log(`reroute: ${rawHandbacks.length} handbacks to re-dispatch to their suggested lane`)
-  const byRoute = groupBy(rawHandbacks, (h) => h.suggestedRoute)
-  const correctionJobs = []
-  for (const route of ['debugger', 'architect', 'devops']) {
-    const hs = byRoute.get(route) || []
-    chunkArray(hs, MAX_CORRECTION_CHUNK).forEach((chunk, i) => {
-      correctionJobs.push({
-        route, clusterLabel: `REROUTE-${route}#${i + 1}`,
-        items: chunk.map((h) => ({ uid: h.uid, repo: h.repo, handbackReason: h.reason })),
-      })
-    })
-  }
-  plannedPacketCallsCorrection = correctionJobs.length
-
-  const correctionOut = await pipeline(correctionJobs, (job) => {
-    if (job.route === 'debugger') {
-      return agent(debugLanePrompt(job.clusterLabel, job.items), {
-        label: `reroute-debug:${job.clusterLabel}`, phase: 'Reroute', schema: LANE_DEBUG_SCHEMA,
-        agentType: 'debugger', effort: 'high', model: 'sonnet',
-      })
-    }
-    return agent(specLanePrompt(job.route, job.clusterLabel, job.items, job.reservedFiles, job.consolidationReason), {
-      label: `reroute-${job.route}:${job.clusterLabel}`, phase: 'Reroute', schema: LANE_SPEC_SCHEMA,
-      agentType: job.route === 'devops' ? 'devops-engineer' : 'architect-reviewer', effort: 'high', model: 'sonnet',
-    })
-  })
-  const correctionResults = (correctionOut || []).filter(Boolean)
-  completedPacketCallsCorrection = correctionResults.length
-
-  // A correction-round agent that STILL thinks an item is mis-routed will return
-  // handbacks of its own (both lane schemas require the field). Those were being
-  // silently dropped — the item would then appear fully processed while nobody
-  // had produced usable output for it. Deliberately do NOT auto-redispatch a
-  // third round: two disagreeing lanes is a routing question for a human, and an
-  // unbounded reroute loop is worse than an unrouted item. Surface and count it.
-  secondRoundHandbacks = correctionResults.flatMap((r) => (r && r.handbacks) || [])
-  if (secondRoundHandbacks.length) {
-    log(`WARNING: ${secondRoundHandbacks.length} item(s) were handed back a SECOND time after rerouting — two lanes disagree on who owns them. Not re-dispatching again; these are counted as unresolved and need a human routing call: ${secondRoundHandbacks.map((h) => h.uid || '(unknown id)').join(', ')}`)
-  }
-  debugResultsCorrection = correctionResults.filter((r) => r && r.verdicts)
-  architectResultsCorrection = correctionResults.filter((r) => r && r.lane === 'architect')
-  devopsResultsCorrection = correctionResults.filter((r) => r && r.lane === 'devops')
-  log(`reroute done: ${completedPacketCallsCorrection}/${plannedPacketCallsCorrection} correction calls completed`)
-} else {
-  log('reroute: no handbacks — every lane accepted its routed items')
-}
-
-const debugVerdictsAll = [...debugResultsMain, ...debugResultsCorrection].flatMap((r) => r.verdicts || [])
-const specPacketsAll = [...architectResultsMain, ...devopsResultsMain, ...architectResultsCorrection, ...devopsResultsCorrection]
-  .flatMap((r) => (r.packets || []).map((p) => ({ ...p, lane: r.lane })))
-
-const plannedPacketCount = plannedPacketCallsMain + plannedPacketCallsCorrection
-const completedPacketCount = completedPacketCallsMain + completedPacketCallsCorrection
-
-// --------------------------------------------------------------------------
-// phase 4 — product writes acceptance criteria + debug notes (WRITE)
-// --------------------------------------------------------------------------
-phase('Acceptance Criteria')
-const MAX_AC_GROUP = 10
-const acGroups = chunkArray(specPacketsAll, MAX_AC_GROUP).map((chunk, i) => ({ groupId: `AC-${i + 1}`, packets: chunk }))
-const debugNoteGroups = chunkArray(debugVerdictsAll, MAX_AC_GROUP).map((chunk, i) => ({ groupId: `DEBUGNOTE-${i + 1}`, verdicts: chunk }))
-log(`acceptance-criteria: ${specPacketsAll.length} packets -> ${acGroups.length} write-groups; ${debugVerdictsAll.length} verdicts -> ${debugNoteGroups.length} write-groups`)
-
-const [acWriteOut, debugNoteOut] = await parallel([
-  () => pipeline(acGroups, (g) => agent(acWritePrompt(g.groupId, g.packets), {
-    label: `ac:${g.groupId}`, phase: 'Acceptance Criteria', schema: AC_WRITE_SCHEMA,
-    agentType: GRAPH_AGENT, effort: 'medium', model: 'sonnet',
-  })),
-  () => pipeline(debugNoteGroups, (g) => agent(debugNoteWritePrompt(g.groupId, g.verdicts), {
-    label: `debugnote:${g.groupId}`, phase: 'Acceptance Criteria', schema: DEBUG_NOTE_WRITE_SCHEMA,
-    agentType: GRAPH_AGENT, effort: 'low', model: 'haiku',
-  })),
-])
-const acWrites = (acWriteOut || []).filter(Boolean).flatMap((r) => r.writes || [])
-const debugNoteWrites = (debugNoteOut || []).filter(Boolean).flatMap((r) => r.writes || [])
-log(`writes: ${acWrites.filter((w) => w.noteAppended).length}/${acWrites.length} AC notes appended, ${debugNoteWrites.filter((w) => w.noteAppended).length}/${debugNoteWrites.length} debug notes appended`)
-
-// --------------------------------------------------------------------------
-// wave planning (deterministic, pure JS — requirement 1)
-// --------------------------------------------------------------------------
-const wavePlan = planWaves(specPacketsAll)
-const waveSanityTotal = wavePlan.reduce((s, w) => s + w.length, 0)
-if (waveSanityTotal !== specPacketsAll.length) {
-  log(`WAVE PLAN SANITY WARNING: ${waveSanityTotal} packets placed across ${wavePlan.length} waves, expected ${specPacketsAll.length}`)
-}
-log(`wave plan: ${specPacketsAll.length} packets -> ${wavePlan.length} waves (${wavePlan.filter((w) => w.length === 1 && w[0].soloRequired).length} solo)`)
-
-// --------------------------------------------------------------------------
-// re-dispatch (regroom) verdict — requirement 2
-// --------------------------------------------------------------------------
-// Signals, each independently checkable and thresholded:
-//  1. DRIFT          — total open count moved >=20 items or >=15% since the
-//                       last recorded run. Below that, the corpus shape this
-//                       run already captured is still representative.
-//  2. DECAY RATE      — >=20% of debugger-lane-VERIFIED items came back DEAD.
-//                       Calibrated below the two worst full-remediation runs
-//                       observed in this repo (~50-54% dead), because this is
-//                       a lighter grooming pass, not a full remediation sweep
-//                       — 20% is well above single-item noise but well below
-//                       "the corpus is mostly fiction" territory.
-//  3. UNTRIAGED HIGH  — >=3 CRITICAL/HIGH items existed but were excluded by
-//                       this run's own args scoping. A scoped run choosing to
-//                       skip a handful of high-priority items is normal; three
-//                       or more sitting untouched is a signal to run unscoped.
-//  4. PACKETS INCOMPLETE — any planned lane/correction dispatch produced no
-//                       result at all (agent died). Always actionable — those
-//                       items got literally zero coverage this run.
-//  5. ESCALATIONS GROWING — the NEEDS_HUMAN/blocked count grew versus the
-//                       last run's recorded count. A STATIC small escalation
-//                       count is not actionable by re-grooming (it needs a
-//                       human, not more grooming) — only a GROWING count
-//                       means genuinely new escalations are piling up.
-// Twice-handed-back items count as unresolved: no lane produced usable output
-// for them, and the disagreement is itself a human routing decision.
-const unresolvedEscalations =
-  debugVerdictsAll.filter((v) => v.verdict === 'NEEDS_HUMAN').length + secondRoundHandbacks.length
-  + specPacketsAll.filter((p) => p.blocked).length
-
-const drift = PREV_OPEN_COUNT !== null && (
-  Math.abs(totalOpen - PREV_OPEN_COUNT) >= 20 ||
-  Math.abs(totalOpen - PREV_OPEN_COUNT) / Math.max(totalOpen, 1) >= 0.15
-)
-const debuggerVerifiedCount = debugVerdictsAll.length
-const decayedCount = debugVerdictsAll.filter((v) => v.verdict === 'DEAD').length
-const decayRate = debuggerVerifiedCount ? decayedCount / debuggerVerifiedCount : 0
-const decayAlert = debuggerVerifiedCount > 0 && decayRate >= 0.20
-const untriagedHighAlert = excludedHighPriority.length >= 3
-const packetsIncomplete = completedPacketCount < plannedPacketCount
-const escalationsGrowing = PREV_UNRESOLVED_COUNT !== null && unresolvedEscalations > PREV_UNRESOLVED_COUNT
-
-const triggers = []
-if (drift) triggers.push(`open-count drift ${PREV_OPEN_COUNT}->${totalOpen}`)
-if (decayAlert) triggers.push(`decay rate ${Math.round(decayRate * 100)}% (${decayedCount}/${debuggerVerifiedCount} DEAD) >= 20% threshold`)
-if (untriagedHighAlert) triggers.push(`${excludedHighPriority.length} CRITICAL/HIGH items excluded by this run's scoping`)
-if (packetsIncomplete) triggers.push(`${plannedPacketCount - completedPacketCount} planned lane/correction dispatches produced no result`)
-if (escalationsGrowing) triggers.push(`unresolved escalations grew ${PREV_UNRESOLVED_COUNT}->${unresolvedEscalations}`)
-
-const shouldRegroom = triggers.length > 0
-let suggestedIntervalHint
-if (decayAlert) {
-  suggestedIntervalHint = '3-4 days — decay rate is elevated, the corpus is drifting from code faster than a normal cadence should tolerate'
-} else if (packetsIncomplete) {
-  suggestedIntervalHint = 'immediately — re-run covering only the items that got zero coverage this pass, no need to wait'
-} else if (drift || untriagedHighAlert || escalationsGrowing) {
-  suggestedIntervalHint = '7 days, or immediately if another material change lands first'
-} else {
-  suggestedIntervalHint = '10-14 days, or immediately after a net +/-20 open-item change, whichever comes first — nothing this run measured indicates the corpus has moved enough to be worth re-grooming sooner'
-}
-
-const regroom = {
-  shouldRegroom,
-  reason: shouldRegroom ? `Triggered by: ${triggers.join('; ')}.` : 'No signal crossed its threshold this run — see suggestedIntervalHint.',
-  suggestedIntervalHint,
-  signals: {
-    totalOpen, previousOpenCount: PREV_OPEN_COUNT, drift,
-    decayRate, decayedCount, debuggerVerifiedCount, decayAlert,
-    excludedHighPriorityCount: excludedHighPriority.length, untriagedHighAlert,
-    plannedPacketCount, completedPacketCount, packetsIncomplete,
-    unresolvedEscalations, previousUnresolvedCount: PREV_UNRESOLVED_COUNT, escalationsGrowing,
-  },
-}
-log(`regroom verdict: shouldRegroom=${shouldRegroom} — ${regroom.reason}`)
-
-// --------------------------------------------------------------------------
-// phase 5 — report (single markdown artifact)
-// --------------------------------------------------------------------------
-phase('Report')
-const reportPayload = {
-  totalOpen,
-  scopedItemCount: scopedItems.length,
-  triageDecisionCount: allDecisions.length,
-  wavePlan: wavePlan.map((wave, i) => ({ wave: i + 1, packets: wave })),
-  debugVerdicts: debugVerdictsAll,
-  specPackets: specPacketsAll,
-  acWrites,
-  debugNoteWrites,
-  handbacks: rawHandbacks,
-  secondRoundHandbacks,
-  incompleteInventory,
-  reposCovered: inventories.map((inv) => inv.repo),
-  reposExpected: REPOS,
-  regroom,
-  dryRun: DRY_RUN,
-}
-
-const reportOut = await agent(reportPrompt(reportPayload), {
-  label: 'report', phase: 'Report', schema: REPORT_SCHEMA,
-  agentType: 'product-manager', effort: 'medium', model: 'sonnet',
-})
-
-if (!reportOut || !reportOut.confirmed) {
-  log('WARNING: report agent did not confirm the artifact was written — check tmp/ manually.')
-}
-
-return {
-  totalOpen,
-  specPackets: specPacketsAll,
-  debugVerdicts: debugVerdictsAll,
-  wavePlan: wavePlan.map((wave, i) => ({ wave: i + 1, packets: wave })),
-  regroom,
-  artifactPath: (reportOut && reportOut.pathWritten) || ARTIFACT_PATH,
-}
+   - If yes, CALL backlog_query with a small limit (e.g. \`{"filter":{"status…96967 tokens truncated…1 (readonly arrays) — nested-type extraction dropping the logical format.
+- **Impact:** correct round-trip (envelope preserves the value) but non-idiomatic wire; cross-host byte-equality for nested rich fields not guaranteed.
+- **Fix:** propagate logical `format` into inline object-type field schemas in `ts-json-schema.ts`; add a nested-Date-in-object extraction + round-trip test.
+
+#### BUG-APIGEN-013 — RESOLVED
+
+Logical types (Date/bigint/Decimal/bytes/uuid) now extract their `format` at ANY nesting depth and import form (built-ins via a ts-json-schema-generator custom parser augmentor; imported externals like `Decimal` via qualified-import + alias rewrite). Verified live: `Promise<{ at: Date }>` → `{"at":"…RFC3339…"}`, `{ cost: Decimal }` (default+alias import) → `{"cost":"123.456"}`, `Decimal[]` nested → plain strings — no `$apigen` envelope. apigen-core 191 tests green.
+
+#### DEBT-APIGEN-LINT-002 — broader workspace lint debt (surfaced fixing LINT-001) — RESOLVED 2026-06-26
+
+- **RESOLVED + orchestrator-VERIFIED (2026-06-26).** Full `nx run-many -t lint` over all 21 apigen projects → **EXIT=0, 0 errors**; `nx run-many -t test` (19 projects) → **EXIT=0**. Breakdown:
+  - **Stub `src/index.ts`** for the 5 unscaffolded packages confirmed present (resolves the autofix ENOENT). _Still true:_ replace stubs with real exports when the agent-\* plans execute (stubs are comment-marked) — tracked, not blocking.
+  - **`vite.config.ts` boundary violation — fixed repo-wide:** every affected apigen project's `.eslintrc.json` now carries the same `ignorePatterns: [..., "vite.config.{js,ts,mjs,mts}"]` template as api-fastify (14 configs). No rule weakened.
+  - **Pre-existing `nx lint` errors fixed by real code changes** (not suppressed): missing `package.json` deps added with correct version specifiers (`@adhd/apigen-errors`/`-logical` across runtime/core/cli/cli-output/mcp); `no-nested-ternary`, `no-useless-escape`, `no-loss-of-precision` (→ `Number('…')`, value-preserving, test negative-controls only), `prefer-const`, `require-yield`, `no-extra-semi`, `no-empty-interface`, `no-inner-declarations` each refactored surgically; the only `eslint-disable` additions are 4 legit lazy `require()` sites in `ts-json-schema.ts`.
+- **Residual (non-gating):** warnings remain across several projects (`0 errors, N warnings`) — pre-existing, not part of this debt; a separate optional warning-cleanup pass if desired. The 3 stale "gated behind…" comments in `run_tests.py` (BUG-014) were cleaned up (RESOLVED 2026-07-04).
+
+#### BUG-DISPATCH-003 — `dispatch-client` re-exports optimizer surface (layering leak)
+
+- **Where:** `packages/dispatch/dispatch-client/src/index.ts`
+- **Symptom:** re-exports `snapshot`/`optimize` from `@adhd/dispatch-optimizer`, letting consumers import optimizer surface through the client layer.
+- **Status:** INVALID 2026-07-02 — not present in current source. `index.ts` exports only client/serializer symbols and has never re-exported optimizer surface on this branch (`git blame` → single commit `1e63f8d`); `package.json` doesn't depend on `dispatch-optimizer`; zero `@adhd/dispatch-client` consumers repo-wide. The finding was recorded during the plan-vs-code audit against an intended-architecture diagram, not the actual file.
+
+#### DEBT-WORKSPACE-TYPECHECK-001 — No `typecheck` target exists in the workspace, but dispatch-production dag.json guards invoke it
+
+**Discovered:** 2026-07-02, during dispatch-production execution verification.
+
+**Where:** docs/plan/dispatch-production/dag.json (multiple milestone guards); entire workspace (no typecheck target defined anywhere).
+
+**Problem:** Multiple milestone guard strings in docs/plan/dispatch-production/dag.json (at minimum client-core, optimizer-core, orchestrator-core) include `npx nx typecheck <project>`, but no project and no plugin defines a typecheck target anywhere — nx reports "Cannot find configuration for task <project>:typecheck" — the guards are unrunnable as literally written and will fail the moment an orchestrator executes them mechanically. Verification to date substituted `npx tsc -p <project>/tsconfig.lib.json --noEmit` (clean).
+
+**Fix direction:** Add a cached per-project typecheck target (tsc --noEmit against tsconfig.lib.json) to the dispatch packages — or a workspace-level inferred target — rather than editing guard strings; then prove each dag guard runs end-to-end.
+
+**Status:** FIXED (2026-07-02) — cached typecheck targets added to the five dispatch packages; guard strings run as written.
+
+#### SOX-PKG-001 / AMA-005 — RESOLVED UPSTREAM: `@adhd/sox-ingest` is now public
+
+- Commit **`f4897aa P1(ingest-public): expose @adhd/sox-ingest public surface`** set `private: false`, removed the `"PRIVATE — never published to npm; only the memory domain composer may call this package"` invariant, and dropped the composer-only restriction from the description.
+- **Consequence:** the governance blocker escalated for `agent-mcp-authoring` (`sox-ingest-publishable`) is satisfied. `@adhd/agent-store-prompts` may call it, and the 3-leaf publish set (`sox-embedding-provider`, `sox-vector-store`, `sox-ingest`) is now unblocked. `memory-core@0.3.0`'s hard pin on `@adhd/sox-ingest@0.1.0` is likewise publishable.
+- **NOTE:** this landed via concurrent work _during_ this session — the package read `private: true` when first inspected. Re-verify before relying on it.
+
+#### BUG-LINT-ANY-002 — prior `any`→`unknown` pass shipped two non-compiling packages
+
+- **Discovered:** while verifying LINT-ANY-001. Commit `b1580fd6` ("commit pre-existing working-tree state") folded an earlier agent's `any`→`unknown` edits that silenced `no-explicit-any` **warnings** but were never type-checked against `tsc`. Because the rule reports as a _warning_ (exit 0), a green `nx lint` masked a red `nx build`.
+- **Impact:**
+  - `data-base-transforms` — 34 `tsc` errors (`collections.ts`, `function.ts`, `object.ts`, `regex.ts`, `stats.ts`): `unknown` values used in comparisons/indexing/spread without narrowing.
+  - `ui-react-base-hooks` — 15 `tsc` errors (`use-file-download/index.ts` + `worker.ts`, `use-local-storage/index.stories.tsx`).
+  - `data-query-engine` — build fails transitively (depends on `data-base-transforms`).
+- **Separate logic regression (not `any`-related):** `regex.ts` `filterPatterns` gained a **duplicated `prefix: string` parameter** (TS2300), making its 5-arg call sites fail (TS2554 "expected 6, got 5"). The duplicate line was introduced by the same commit; before `b1580fd6` the signature had 5 params. Fix = delete the duplicate parameter line (restores original behaviour).
+- **Resolution:** completed the migration properly — `unknown` retained (no reintroduced `any`), errors resolved with type-level narrowing/casts/generics only (no runtime change), duplicate `prefix` removed. All five packages now `lint` (0 `no-explicit-any`) + `build` + `test` clean.
+
+#### BUG-ORCH-003 — `windowMessages` is pairing-unaware: it splits an `assistant` tool_calls message from its `tool` reply → hard provider 400
+
+- **Where (shipping):** `@adhd/agent-mcp@2.0.1` (the published package, which is what `npx -y @adhd/agent-mcp@latest` actually runs) — `src/store/session-store.js:174` `windowMessages`, called from `src/engine/orchestrator.js:135-136` whenever `contextLimit > 0`.
+- **Where (repo):** same defect, re-implemented in `packages/agent/agent-engine-orchestrator/src/engine/orchestrator.ts` (`windowMessages`).
+- **Description:** the window walks history newest→oldest and stops when the next message doesn't fit. It has **no notion of assistant/tool pairing**. The wire format requires every `role: "tool"` message to be immediately preceded by the `assistant` message carrying the matching `tool_calls`. When the cut lands between a tool reply (kept) and the assistant that called it (dropped), the next provider call dies with `400 Messages with role 'tool' must be a response to a preceding message with 'tool_calls'`.
+- **Proof (deterministic, not inferred):** negative-control unit test running the pre-fix function verbatim over `[system, user, assistant(tool_calls, large content), tool, user]` at limit 500 returns roles `system,user,tool,user` — the assistant is gone and its tool reply is retained. That is a literal orphan.
+- **Live repro:** agent `typescript-deepseek` (openai provider, `deepseek-v4-flash`, filesystem+shell MCP), task `88b49d82-c497-41f2-9df8-99f1e413a550` — failed with the 400 above once its history grew past `ADHD_AGENT_CONTEXT_LIMIT` (30000, set in `~/.adhd/.env`).
+- **Blast radius:** every agent that uses tools once its history exceeds the context limit — this is not DeepSeek-specific. The anthropic path shares the constraint (`tool_use`/`tool_result`) and is likely affected; NOT yet verified.
+- **Fix:** windowing must treat an `assistant`-with-`toolCalls` message plus all of its `tool` replies as one **atomic unit**, kept or dropped together, dropping contiguously from the oldest end. Implemented in the repo (`groupIntoAtomicUnits` + rewritten `windowMessages`) with 6 unit tests in `packages/agent/agent-engine-orchestrator/src/__tests__/window-messages.test.ts`, verified red against the pre-fix code via negative control.
+- **Status:** ✅ SHIPPED in 2.1.1 (published 2026-07-12). The pairing-aware fix (commit `b35075ee`) is an ancestor of the published 2.1.1 tag, so it now ships; the live repro (task `88b49d82`, 2026-07-11) predates the publish and ran on the 2.0.1 monolith. **Caveat:** not independently re-triggered post-publish — the 2026-07-15 `1c43f9da` session peaked at ~10.4K tokens, below the 30K `ADHD_AGENT_CONTEXT_LIMIT`, so trimming never fired. Prior status ("FIXED IN REPO / STILL SHIPPING BROKEN") was written pre-publish and is now stale.
+
+#### BUG-ORCH-006 — the context limiter ignores the `tools` array, so it under-fires: real 43K contexts pass a 30K limit
+
+- **Where:** `estimateTokens` (published `src/store/session-store.js:160`; repo equivalent in `agent-engine-orchestrator`). It sums only `messages` (content + toolCalls + toolResults) at ~4 chars/token.
+- **Description:** every request also ships the `tools` array (the MCP tool schemas — filesystem + shell here) plus role/JSON framing, none of which the estimator counts. The estimate is therefore systematically below the true prompt size, and `ADHD_AGENT_CONTEXT_LIMIT` fires late or not at all.
+- **Measured on the wire** (logging proxy between agent-mcp and DeepSeek, raw request bodies captured): with `ADHD_AGENT_CONTEXT_LIMIT=30000`, observed single-request `prompt_tokens` of **38,038**, then **43,187** — 44% over the configured cap — with windowing only beginning to trim at call 33 of 24-call run. The limit is not bounding the real context.
+- **Fix direction:** estimate against the actual serialized request (messages + tools + framing), or better, key off the provider's own `prompt_tokens` from the previous response, which is exact and free — it is already in every response body.
+
+- **Status:** SUPERSEDED by BUG-ORCH-008's redesign. Compaction now triggers off the provider-reported `prompt_tokens` (exact, includes the tools array) rather than the local char-estimate, so the estimator's tools-blindness no longer gates enforcement. The estimator (`estimateMessageTokens`) is retained only as a pre-first-call fallback and now counts tool payloads (from the ORCH-004 fix).
+
+#### BUG-ORCH-008 — the context limiter DESTROYS the provider prefix cache, making token spend dramatically WORSE (measured: +154K full-price tokens in one run)
+
+- **Where:** `windowMessages` (published `src/store/session-store.js:174`; repo equivalent in `agent-engine-orchestrator`), active whenever `ADHD_AGENT_CONTEXT_LIMIT > 0`.
+- **Mechanism:** the Chat Completions API is stateless, so the full history is re-sent every model call. Providers make this affordable with **prefix caching** — an unchanged leading prefix is billed at a steep discount (DeepSeek reports `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` on every response). `windowMessages` enforces the limit by **dropping the OLDEST messages**, which mutates the shared prefix. The cache then misses on everything after the system prompt, and the entire context is re-billed at full price.
+- **Measured on the wire** (raw request bodies + provider usage captured via a forwarding proxy, 24-call run, `ADHD_AGENT_CONTEXT_LIMIT=30000`):
+  - Steady state, prefix intact: **93-100% cache hit**.
+  - Exactly the 4 calls where the window trimmed the front (shared prefix collapsed from 28-34 messages to 1): **cache hit fell to 5-6%**.
+  - Correlation is 1:1 — every prefix break is a cache bust, and no other call missed.
+  - **Full-price tokens burned by those 4 busts: 154,224** (of 190,260 total miss tokens in the run — i.e. the limiter caused ~81% of all full-price input).
+- **Net effect:** the mechanism deployed to _reduce_ token spend after the 710K incident is responsible for the large majority of the expensive (uncached) tokens. Turning `ADHD_AGENT_CONTEXT_LIMIT` off would very likely have _lowered_ cost in this run.
+- **Fix direction:** never evict from the front while a prefix cache is in play. Options, best first:
+  1. **Don't trim at all** until the real context (from the previous response's `prompt_tokens`, which is exact) approaches the model's actual window — then trim ONCE, in a large step, so the cost is amortized rather than paid every few calls.
+  2. Evict by **summarizing/collapsing the middle** while keeping the leading prefix byte-identical.
+  3. Cap the _inputs_ (tool-result size, tool-call count), which is where the growth actually comes from — see `FINDING-ORCH-007`.
+- **Interaction:** this compounds `BUG-ORCH-006` (the estimator undercounts, so trims fire at unpredictable points) and `BUG-ORCH-003` (a trim can orphan a tool message → hard 400).
+- **Design landed:** `docs/ideas/context-and-cache-strategy.md` — verifies all of the above independently against the raw wire capture (recomputed, not copied) and specifies a concrete replacement strategy (cap tool-result size at the source; trigger trimming off the provider's own `prompt_tokens` instead of the undercounting local estimator; when a trim is unavoidable, collapse the middle into one synthetic summary turn exactly once instead of evicting repeatedly from the front; per-model window config instead of one global scalar). Also shows the repo's already-landed pairing-aware `windowMessages` fix (§4 of that doc) does **not** resolve this bug — it still evicts from the front, so it still busts the cache; it only fixes `BUG-ORCH-003`/`004`, not `BUG-ORCH-008`.
+
+- **Status:** ✅ SHIPPED in 2.1.1 (published 2026-07-12; live-confirm evidence under BUG-ORCH-009). Was: FIXED IN REPO (unpublished). Replaced front-eviction with cache-preserving compaction (`engine/context-window.ts`): history grows append-only; only when the PROVIDER-reported context (`usage.inputTokens`) crosses 75% of the model's TRUE window (`contextWindowFor`) does the loop compact the middle into ONE summary message via the provider, preserving the stable system head + recent tail. Rare + prefix-stable, so the cache survives between compactions. Wired into `orchestrator.ts` loop; `decideCompaction`/`compactMessages` fully unit-tested (`context-window.test.ts`, 12) incl. no-orphan tail selection and best-effort fallback when the summariser throws. CAVEAT: the end-to-end trigger against a live model at 75%-of-window is not exercised by an automated test (would need a multi-hundred-K real context); the compaction logic itself is deterministically tested via an injected summariser.
+
+#### BUG-AGENTMCP-003 — the @adhd/agent-\* family ships source + test files to npm (no/loose `files` allowlist)
+
+- **Discovered:** 2026-07-11 during the 2.1.0 family-release dry-run (`nx release publish --dry-run`). The `@adhd/agent-mcp` tarball (60 files, 426.9 kB unpacked) includes `src/**/*.ts` and every test file — `src/__tests__/tool-advertisement.test.ts`, `src/__tests__/integration/*.e2e.test.ts`, `wiring.test.ts`, etc.
+- **Scope (all 9 family packages):**
+  - **No `files` field at all → ships the ENTIRE package dir** (src, tests, tsconfig, vite.config, project.json, coverage, …): `@adhd/agent-mcp`, `@adhd/agent-base-types`.
+  - **`files: ["src"]` / `["src","drizzle"]` → ships raw TS source INCLUDING `src/**tests**/**`** (tests live under src): `agent-store-runtime`, `agent-store-prompts`, `agent-engine-orchestrator`, `agent-engine-compiler`, `agent-core-policy`, `agent-core-provider`, `agent-store-tools`.
+  - None have a `.npmignore`.
+- **Why it matters:** ships test code, integration/e2e harnesses, and build config to consumers; bloats install size; and (VERIFY) if `main`/`exports` point at compiled `dist/**` while `files` only whitelists `src`, the published package may ship sources without the built JS its entrypoints reference — a potential broken-install risk, not just cosmetic. Confirm each package's `main`/`exports` target is actually included in its `files` set.
+- **Fix direction:** give every publishable family package an explicit `files` allowlist scoped to shipped runtime artifacts (built `dist` or the intended `src` + type decls), excluding `**/__tests__/**`, `*.test.*`, `*.spec.*`, `*.e2e.*`, and dev config. Add a repo-level publish check (e.g. `npm pack --dry-run` assertion) so a test file in a tarball fails CI.
+- **Deliberately NOT fixed in the 2.1.0 release prep:** changing the packaging shape immediately before a first-time coordinated 9-package publish risks introducing a new breakage; the release was left matching the established (published 2.0.1) shape. Do this as a focused follow-up with per-package `npm pack --dry-run` verification.
+- **Revalidation (2026-07-15, Haiku):** STILL-REAL, and now **live on npm**. `@adhd/agent-mcp@2.1.1` and `@adhd/agent-base-types@2.1.0` ship with **no `files` field** (whole-dir publish incl. tests/docs/drizzle); **3 more** packages also lack it — `agent-generator-plugin`, `agent-plugin-budget`, `agent-plugin-sanitize`. The broken-install sub-claim did NOT reproduce: the 7 registry-family packages (`agent-core-*`, `agent-engine-*`, `agent-store-*`) correctly exclude tests via tsconfig, so their `files:["src"]` is safe. Net: 5 packages need an explicit `files` allowlist; two are already published bloated.
+- **FIXED (2026-07-15/16).** All 5 packages now have an explicit, verified `files` allowlist in their source `package.json` (`entrypoint/agent-mcp`, `packages/agent/{agent-base-types,agent-generator-plugin,agent-plugin-budget,agent-plugin-sanitize}`), none has a `.npmignore` fighting it. Per-package before→after tarball file counts (fresh `nx build` → `npm pack --dry-run` from the built `dist/{projectRoot}`, the exact dir `nx release publish` packs from): `agent-mcp` 99→83 (dropped 8 compiled test-helper files under `src/__tests__/integration/**` plus 7 internal `docs/marketing/**` catalog docs that were also leaking via the \*.md asset glob — not test files but not intended for consumers either), `agent-base-types` 8→10 (net gain: no test leak existed, but `README.md`/`CHANGELOG.md` were never being copied to dist at all — see BUILD-CONSIST-010 below — now fixed and correctly gated by `files`), `agent-generator-plugin` 5→27 (see BUG-AGENTMCP-007 — this package's own generator manifest/templates/factory were never shipping at all; now fully functional), `agent-plugin-budget` 4→6, `agent-plugin-sanitize` 4→5 (README added; both also had a broken `exports`/`module` target — see BUG-AGENTMCP-008). Negative-control proof: reverting `agent-mcp`'s `files` field on the built dist reproduces the original bug exactly (npm pack --dry-run → 99 files incl. the 8 test-helper artifacts, gate goes red); restoring it goes green again.
+- **Verification gate added:** `scripts/check-publish-hygiene.mjs` — for each package, builds are assumed fresh (wired via `dependsOn` on each project's own `build` target), then runs `npm pack --dry-run --json` from the built `packageRoot` and asserts (a) zero `__tests__/`, `*.test.*`, `*.spec.*`, `*.e2e.*`, `vite.config.*`, `project.json`, `tsconfig*.json` entries (with a narrow, explicit per-package exemption for `agent-generator-plugin`'s own `src/generators/*/__files__/**` scaffold-template payload, whose filenames legitimately contain those substrings, e.g. `skeleton.test.ts__tmpl__` — proven NOT to mask a real leak elsewhere), and (b) every declared `main`/`module`/`typings`/`exports.*` target physically exists in the tarball. Wired as the nx target `@adhd/source:check-publish-hygiene` (also `npm run check:publish-hygiene`); exit code is the sole pass/fail signal (never the printed text). Ran end-to-end via the real wired target: exit 0, all 5 packages PASS.
+- **⚠️ Two packages are already LIVE on npm with the old, unfixed packaging — `@adhd/agent-mcp@2.1.1` and `@adhd/agent-base-types@2.1.0` — and NEED A PATCH RELEASE for this fix to reach consumers.** This session did NOT publish (per instruction — human approval required for any publish).
+- **Status:** FIXED IN REPO (unpublished for the 2 live packages). Human approval + patch release required for `agent-mcp`/`agent-base-types` to actually reach npm consumers; `agent-generator-plugin`/`agent-plugin-budget`/`agent-plugin-sanitize` were never published, so the fix lands with their first release.
+
+#### BUG-AGENTMCP-007 — `@adhd/agent-generator-plugin`'s Nx generator was completely non-functional; would have published broken (same root cause as the already-fixed `BUG-APIGEN-006`)
+
+- **Discovered:** 2026-07-15/16, while verifying BUG-AGENTMCP-003's "main/exports target must be inside `files`" requirement for this package — the `generators` field (`./generators.json`) referenced a `factory` path (`./src/generators/registry-package/generator`) that did not exist ANYWHERE in `dist/packages/agent/agent-generator-plugin`, built or not.
+- **Root cause:** `project.json`'s `build` target used `@nx/vite:build`, whose schema has **no `assets` option at all** (confirmed against `node_modules/@nx/vite/src/executors/build/schema.json`) — so the project.json's `assets` array (`generators.json`, `**/__files__/**/*`, `**/schema.json`) was silently a no-op on every build, and Vite's single-entry Rollup bundle (`src/index.ts` → `index.js`/`index.mjs`) has no mechanism to preserve `src/generators/registry-package/generator.js` as a standalone file at the exact relative path `generators.json`'s `factory`/`schema` fields require — Nx's generator loader `require()`s that path directly, independent of the package's `main` export. Net effect: `nx generate @adhd/agent-generator-plugin:registry-package` would fail with a module-not-found error on any real install. **This is the identical defect class already discovered and fixed for `apigen-generator-nx`** (`BUG-APIGEN-006`, resolved 2026-07-04: same wrong executor, same fix).
+- **Fix (2026-07-16):** applied the exact proven `apigen-generator-nx` remedy — `project.json`'s `build` executor changed `@nx/vite:build` → `@nx/js:tsc` (per-file compilation, mirrors `src/` structure, and DOES honor `assets`); `package.json` `main`/`typings` repointed to `./src/index.js`/`./src/index.d.ts` (dropped the phantom `module: "./index.mjs"` — tsc emits one CJS output, not a separate ESM bundle); added `tslib` to `dependencies` (required by `@nx/dependency-checks` lint once tsc's `importHelpers` emits a runtime import). `vite.config.ts`'s now-dead `build` block/plugin usage documented as retained only for the `test` target.
+- **Verified end-to-end (exit 0), not just file-presence:** resolved `generators.json`'s `factory`/`schema` fields exactly as Nx's own generator loader does (`require()` relative to the built package root), then invoked `registryPackageGenerator(tree, {name:'smoke-test'})` against a real `@nx/devkit` `createTreeWithEmptyWorkspace()` `Tree` — confirmed it writes `project.json`, `package.json`, and `drizzle.config.ts` into the in-memory tree. This drives the real artifact through the exact resolution path a consumer's `nx generate` would use, not a bypass.
+- **Status:** FIXED. Not yet published (package is at `0.0.1`, never released) — this blocks nothing live, but would have blocked the FIRST publish from ever producing a working generator.
+
+#### BUG-AGENTMCP-008 — `@adhd/agent-plugin-budget` and `@adhd/agent-plugin-sanitize` declared a `module`/`exports.import` target (`./index.mjs`) that their own build NEVER PRODUCES, and an `exports.require` target (`./index.js`) that is actually the ESM build
+
+- **Discovered:** 2026-07-15/16, verifying BUG-AGENTMCP-003's "confirm the package's own main/exports target is actually included in files" requirement — went one level deeper and checked whether the declared targets are even the RIGHT files, not just present-or-absent.
+- **Root cause:** both packages set `"type": "module"` in `package.json`. Under Vite library-build's format-naming convention, `"type":"module"` flips the default extensions: the `es` format emits `.js` (not `.mjs`) and the `cjs` format emits `.cjs` (not `.js`) — confirmed by inspecting the actual build output (`index.js` + `index.cjs`, no `index.mjs` ever produced) against `vite.config.ts` (`formats: ['es','cjs']`, no explicit `fileName` override per format). The `package.json` `module`/`exports.import` fields were apparently copy-pasted from a template written for the OPPOSITE convention (no `type:module`), so: (1) `module`/`exports.import: "./index.mjs"` pointed at a file that never exists — any ESM-aware bundler/Node `exports` resolution would hard-fail; (2) `exports.require: "./index.js"` pointed at the file that is actually ESM source — `require()` on it would throw `ERR_REQUIRE_ESM`. Both packages were fully broken for BOTH import styles, despite `main`/`typings` looking superficially fine.
+- **Fix (2026-07-16):** `main: "./index.cjs"`, `module`/`exports.import: "./index.js"`, `exports.require: "./index.cjs"`, `exports.types` unchanged (`./index.d.ts`) — matches the files Vite actually emits. Verified via the `check-publish-hygiene.mjs` gate: all 3 `exports.*` targets + `main` + `module` now physically present in the packed tarball for both packages.
+- **Impact assessment:** neither package is published (`0.0.1`/`0.0.2`), and nothing in-repo imports them via the npm-resolved `exports` map (internal consumers resolve via `tsconfig.base.json` `paths` straight to `src/index.ts`, unaffected) — so this was caught before it could break a real consumer, but would have on first publish.
+- **Status:** FIXED.
+
+#### BUILD-CONSIST-010 — 4 vite-built `agent-*` packages (`agent-base-types`, `agent-generator-plugin`, `agent-plugin-budget`, `agent-plugin-sanitize`) never shipped `README.md`/`CHANGELOG.md` — `@nx/vite:build` ignores `project.json`'s `assets` option entirely
+
+- **Discovered:** 2026-07-15/16, verifying BUG-AGENTMCP-003 — after adding `files` allowlists, `CHANGELOG.md` disappeared from `agent-mcp`'s tarball (caught by re-diffing before/after file lists) and `README.md` was absent from all 4 vite-built packages' `dist/` outright (not merely excluded by `files` — physically never copied). npm's "always-included regardless of `files`" whitelist is only `package.json`/`README`/`LICENSE`/the `main` file — **not** `CHANGELOG.md`, which several of these packages have.
+- **Root cause:** identical to the ALREADY-DOCUMENTED comment in `tools/vite-copy-readme.mjs` (written for the `apigen-*` family): `@nx/vite:build`'s schema has no `assets` option, so `project.json`'s `"assets": ["*.md"]` is a silent no-op for every vite-built package. The `apigen-*` family already works around this via a `copyReadme(__dirname)` vite plugin wired into each of their 19 `vite.config.ts` files — the `agent-*` family's vite-built packages never got the same treatment.
+- **Fix (2026-07-16):** generalized `tools/vite-copy-readme.mjs`'s existing `copyReadme()` into a new `copyDocFiles(root, filenames=['README.md','CHANGELOG.md'])` (kept `copyReadme` as a thin wrapper — zero behavior change for the 19 existing `apigen-*` consumers), wired `copyDocFiles(__dirname)` into all 4 agent packages' `vite.config.ts`. Added `CHANGELOG.md`/`AGENTS.md`/`README.md`... to each affected package's `files` allowlist as needed (only where the source file actually exists — `agent-generator-plugin`/`agent-plugin-sanitize` have no `CHANGELOG.md` yet, so nothing was added for those). Verified: `agent-base-types` and `agent-plugin-budget` tarballs now include `README.md` + `CHANGELOG.md`; `agent-generator-plugin`/`agent-plugin-sanitize` tarballs now include `README.md`.
+- **Status:** FIXED.
+
+#### BUG-REPO-PRECOMMIT-PARTIAL-STAGE-001 — the pre-commit hook's `nx affected -t lint --fix` re-stages a FULL file, defeating deliberate partial/cached-patch staging and sweeping in concurrent agents' unrelated uncommitted work
+
+- **Discovered:** 2026-07-20, in `.worktrees/apigen-v1-retirement` while landing BUG-APIGEN-033, alongside a concurrent agent (BUG-APIGEN-029) mid-editing the SAME file (`packages/apigen/apigen-core-client/src/lib/extract.ts`).
+- **Detail:** to avoid sweeping another agent's in-flight, non-overlapping hunks into an unrelated commit, `git apply --cached <patch-with-only-my-hunks>` was used to stage exactly the intended 4 hunks in a 7-hunk working-tree file, leaving the other 3 hunks (a different agent's `hoistNestedDefs` WIP) correctly unstaged. `git commit -m "..." -- <exact files>` was then used per the repo's own explicit-pathspec convention. The pre-commit hook still ran `nx affected -t lint --fix` against the project containing the staged file; ESLint's `--fix` operates on the **working-tree** copy (which still had all 7 hunks, since only the index had been partially staged) and the hook's own "auto-fixed and re-staging" step then `git add`'d the file wholesale — silently re-staging the FULL working-tree content (all 7 hunks) right before the commit was created, overwriting the deliberately-partial index. The resulting commit (`56c2e118`) contained an unrelated agent's untested, in-progress code under the wrong commit message. Caught immediately by inspecting `git show --stat HEAD` / `git diff HEAD~1 HEAD` before reporting done, and corrected with a same-session follow-up commit (`851e0a9b`) that reverse-applied just the swept-in hunks and reapplied them to the working tree only (uncommitted), restoring the other agent's WIP byte-for-byte with zero data loss.
+- **Why it matters:** the repo's own explicit-pathspec / no-`git add -A` convention (this file's own guidance, repeated in multiple agent-facing docs) is specifically meant to prevent exactly this class of incident when several agents share a worktree — but a pre-commit hook that unconditionally re-stages whatever `eslint --fix` touches on disk bypasses that protection entirely, regardless of how carefully the caller staged the index beforehand. Any agent using a cached/partial patch to avoid sweeping a concurrently-edited shared file is silently defeated by this hook, with no warning at commit time (the hook reports success, not "note: this file had more staged than you asked for").
+- **Fix direction:** the hook's auto-fix/re-stage step should diff `eslint --fix`'s post-fix file content against the ORIGINALLY-staged (pre-hook) index blob and only re-add the delta introduced by the fix itself (or refuse to auto-stage a file whose pre-hook staged content didn't already match the full working-tree content) — never blindly `git add` the whole file. At minimum, the hook should warn loudly when a file it's about to re-stage has staged content that differs from its working-tree content BEFORE the fix step runs, since that's precisely the partial-staging signal it's currently destroying.
+- **Status:** FIXED on main 2026-07-20 (commit `8e6fd54b`) — root-fix, not the delta-patch above: `.githooks/pre-commit` gate 2 no longer runs `--fix` or `git add`s anything (verify-only; a lint failure prints the standalone `npx nx affected -t sync-deps` fix for the user to run/review/stage). Since the hook never mutates or re-stages a file, this failure class is structurally eliminated. (Note: the shared-index sweep from a _concurrent agent's_ non-pathspec `git commit` is a distinct, still-live hazard — mitigation is `git commit -- <paths>`, documented for agents; not a hook issue.)
+
+#### BUG-NX-RUNMANY-DRYRUN-NOT-PROPAGATED-TO-DEPENDENCY-TASKS-001 — `nx run-many -t version --projects=A,B --dryRun` (and even a single `nx run A:version --dryRun`) does NOT propagate `--dryRun` to the dependency tasks `^version` pulls in — they run with the schema default and really write
+
+- **Discovered:** 2026-07-22, live, while proving `^version`'s real topological ordering for `BUILD-TOOLING-VERSION-SYNC-DEPS-001` below. Ran `npx nx run-many -t version --projects=agent-store-runtime,agent-engine-orchestrator --dryRun --parallel=2` expecting a fully read-only proof.
+- **Detail:** Nx's `--dryRun` CLI override only applies to the tasks matching the explicitly requested `--projects`/`--target` selector. The 46 dependency tasks `^version` auto-included in the same run (every internal `@adhd/*` package agent-store-runtime/agent-engine-orchestrator transitively depend on) did **not** receive the override and ran the executor's schema default (`dryRun: false`) — confirmed by the log: the 2 explicitly-named projects' lines carried `[dry-run]`, the other 46 did not. 10 of those (`agent-base-types`, `agent-core-env`, `agent-core-policy`, `agent-core-provider`, `agent-engine-compiler`, `agent-store-prompts`, `agent-store-tools`, `environment-base-spec`, `environment-builder`, `environment-core-node`) had a real change to bump and were **actually written to disk** — including a real internal-`@adhd/*`-range sync (`environment-builder`/`environment-core-node`'s `@adhd/environment-base-spec` range, `agent-core-env`'s `@adhd/environment` range) from the new Change-1 reconciliation step. Caught immediately via `git status --porcelain` (these 10 files were clean at session start per the task's own baseline) and reverted with `git restore -- <path>` per file (verified byte-identical to the pre-run `git diff` afterward) — no lasting effect, but a real near-miss: an invocation that _looks_ fully read-only silently was not, for anything not in the explicit `--projects` list.
+- **Impact:** any scoped or single-project `--dryRun` version invocation is unsafe for anything beyond the exact named project(s) — a real risk for anyone (human or agent) who reasonably expects `--dryRun` to make the WHOLE invocation read-only. The unscoped `pnpm run build && npx nx run-many -t version --dryRun` (no `--projects` filter — every project is already explicitly targeted, nothing is dependency-pulled) is NOT affected.
+- **Fix applied (mitigation, not an Nx core fix):** `tools/nx-plugins/build/executors/version/impl.js`'s `run()` now treats dry-run as `!!options.dryRun || process.env.ADHD_NX_VERSION_DRY_RUN === '1'` — the env var is honored uniformly by every task in a single nx invocation (nx's task workers inherit the parent process's env, unlike CLI-override propagation) and is a true belt-and-braces guarantee regardless of how the task got included. `package.json`'s `release:dry` script now sets it. `PUBLISHING.md` and `tools/nx-plugins/build/README.md` document the gap and the required env var for any scoped/single-project dry run. Regression test: `tools/nx-plugins/build/executors/version/impl.spec.mjs` — `"ADHD_NX_VERSION_DRY_RUN=1 env var forces dry-run behavior even when options.dryRun is NOT set"` — proves the env var alone (with `options.dryRun` deliberately omitted, simulating a task Nx failed to propagate the flag to) still blocks the write and routes reconciliation through `sync-deps-check`, not `sync-deps`. Re-verified live afterward: the SAME `--projects=agent-store-runtime,agent-engine-orchestrator --dryRun` invocation, now with `ADHD_NX_VERSION_DRY_RUN=1` set, showed `[dry-run]` on all 48 tasks and left every file byte-identical (`md5` before/after matched).
+- **Not fixed (upstream/out of scope):** Nx's own CLI-override-to-dependency-task propagation behavior itself is unchanged (would require an Nx core change or a different task-graph API); the env var is a robust workaround specific to this repo's custom executor, not a general Nx fix.
+- **Status:** MITIGATED. Cross-links: `BUILD-TOOLING-VERSION-SYNC-DEPS-001` (CHANGELOG.md).
+- Citations: [main, claude, session-2026-07-22-build-tooling, 1: tools/nx-plugins/build/executors/version/impl.js (dryRun computation + header comment); 2: tools/nx-plugins/build/executors/version/impl.spec.mjs (env-var regression test); 3: live terminal — `npx nx run-many -t version --projects=agent-store-runtime,agent-engine-orchestrator --dryRun --parallel=2` (unmitigated: 10 real writes) vs the same command with `ADHD_NX_VERSION_DRY_RUN=1` (all 48 tasks `[dry-run]`, zero writes, md5-verified); 4: package.json `release:dry`; 5: PUBLISHING.md "Scoped/single-project `--dryRun`…" callout]
+
+#### BUG-REPO-PRECOMMIT-NX-NONINTERACTIVE-001 — any `nx` CLI invocation fails outright ("NX Failed to process project graph") in a non-interactive shell without `CI=true` — including the pre-commit hook's own `nx affected -t lint` call
+
+- **Discovered:** 2026-07-22, while committing the `BUILD-TOOLING-VERSION-SYNC-DEPS-001` BACKLOG entry itself — `git commit -- BACKLOG.md` failed at Gate 2 (`nx affected -t lint`) with `NX Failed to process project graph`, twice in a row.
+- **Detail:** Root-caused, NOT assumed: `npx nx affected --target=lint --files="BACKLOG.md"` **run manually outside the hook** failed identically without `CI=true` set, and succeeded immediately with it. To rule out any connection to this session's `BUILD-TOOLING-VERSION-SYNC-DEPS-001` work (lint/sync-deps wiring, nx.json edits), reproduced on a **completely vanilla `npx nx show projects`** (no lint, no sync-deps, no target at all) — same failure without `CI=true`, same success with it. This is Nx's own CLI defaulting to some interactive behavior (most likely Nx Cloud connection prompting/telemetry) that fails hard rather than degrading gracefully when stdin isn't a real TTY (as in a git hook, or this session's tool-mediated shell) — pre-existing, unrelated to any change in this session.
+- **Impact:** the pre-commit hook's Gate 2 (`.githooks/pre-commit`, `npx nx affected --target=lint`) had NO `CI=true` and was therefore exposed to this failure on every commit run from a shell where Nx hasn't already been "warmed" non-interactively — a false-negative "lint failed" that's actually "nx couldn't even start," indistinguishable from a real lint error in the hook's own error message.
+- **Fix applied:** `.githooks/pre-commit`'s Gate 2 now runs `CI=true npx nx affected --target=lint --files="$files"` (this session, alongside the unrelated `BUILD-TOOLING-VERSION-SYNC-DEPS-001` Gate-2 changes already touching this exact line).
+- **Status:** FIXED for the pre-commit hook. Cross-links: `BUILD-TOOLING-VERSION-SYNC-DEPS-001`. **Not otherwise investigated** — root cause of Nx's own non-interactive failure mode (which prompt/telemetry check specifically, why it errors instead of skipping) is unconfirmed; anyone hitting `NX Failed to process project graph` elsewhere in this repo should try `CI=true` before assuming a real project-graph defect.
+- Citations: [main, claude, session-2026-07-22-build-tooling, 1: .githooks/pre-commit (CI=true fix, Gate 2); 2: live terminal — `npx nx show projects` fails without CI=true / succeeds with it, reproduced 3x; 3: live terminal — `git commit -- BACKLOG.md` failing at Gate 2 twice before the fix]
+
+## 2.2.0 (2024-12-14)
+
+This was a version bump only, there were no code changes.
+
+## 2.1.1 (2024-12-12)
+
+This was a version bump only, there were no code changes.
+
+## 2.1.0 (2024-08-13)
+
+This was a version bump only, there were no code changes.
+
+# 2.0.0 (2024-08-13)
+
+This was a version bump only, there were no code changes.
+
+## 1.1.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+# 1.0.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.7.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.6.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.5.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.4.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.3.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.2.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
+
+## 0.1.0 (2024-05-28)
+
+This was a version bump only, there were no code changes.
