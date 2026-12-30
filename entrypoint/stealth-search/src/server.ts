@@ -60,6 +60,7 @@ import {
 import {
   MCP_TRANSPORTS,
   renderMcpHelp,
+  managerSettings,
   toSearchHostConfig,
 } from './host-flags.js';
 import type {
@@ -904,6 +905,7 @@ export async function startMcpHost(
   configureManagers({
     idleTimeoutMs: settings.idleShutdownMs,
     keepAlive: settings.keepAlive,
+    ...managerSettings(settings),
     checkHistory: settings.checkHistory,
     entryPath: deps.entryPath ?? resolveCoreEntry(),
     logger: logLine,

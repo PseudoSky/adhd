@@ -88,7 +88,10 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 | `--port`, `--user-data-dir` | the defaults every operation uses  | Which Chrome and profile.                                                                           |
 | `--store-dir`               | `~/.adhd/stealth-browser/webauthn` | Where the encrypted passkeys live.                                                                  |
 | `--key-file`                | `store.key` in the store directory | The encryption key, created when missing.                                                           |
-| `--browser-disposal`        | `close`                            | `close` closes a Chrome this call started when no other web page is open; `keep` leaves it running. |
+| `--browser-disposal`        | `keep`                             | `keep` leaves closing to the idle timeout; `close` also asks for a Chrome this call started to close. |
+
+`close` follows the rules of `shutdownChrome`: Chrome stays open while another session, a web page or (with
+`--check-history`) a visit in the last two minutes is using it, and then closes on the idle timeout.
 
 `--store-dir` and `--key-file` apply to `importPasskeys` too.
 
@@ -104,7 +107,7 @@ lists how many keys were added or updated and why any were skipped. Delete the e
 
 ## Concurrency
 
-One `auth` runs at a time per CDP port; another waits for it. The wait is its own `--timeout-ms` plus 30 seconds, after
+One `auth` runs at a time on the shared Chrome; another waits for it. The wait is its own `--timeout-ms` plus 30 seconds, after
 which it fails with `WEBAUTHN_BUSY`. The result's `lockWaitMs` says how long the call waited for its turn. To answer many requests, run them one after another.
 
 ## Errors

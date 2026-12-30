@@ -1,6 +1,5 @@
 export {
   authenticate,
-  shouldCloseBrowser,
   type AuthenticateOptions,
 } from './authenticate.js';
 export {

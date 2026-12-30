@@ -4,7 +4,16 @@
  * passkey through `stealth-search auth`. Without that CLI there is nothing to answer with, and callers run npm as usual.
  */
 const { spawn, spawnSync } = require('node:child_process');
-const { cpSync, existsSync, renameSync, rmSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const {
+  cpSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} = require('node:fs');
 const { join } = require('node:path');
 
 const SHIM = join(__dirname, 'npm-force-tty.cjs');
@@ -26,59 +35,109 @@ const SNAPSHOT = `${PROJECT}/tmp/approval-cli`;
 
 const inCi = (env) => Boolean(env.CI) && env.CI !== 'false';
 
+// What the compile reads from the project. Not package.json or dist: a release rewrites both while it publishes.
+const SOURCES = [
+  'src',
+  'bin',
+  'scripts/bake-operations.mjs',
+  'tsconfig.json',
+  'tsconfig.lib.json',
+  'tsconfig.build-bin.json',
+];
+
+/** Names the snapshot of the sources as they are now; null if they cannot be read. */
+function sourceKey(workspaceRoot) {
+  const hash = createHash('sha256');
+  const add = (path, name) => {
+    if (!existsSync(path)) return;
+    if (!statSync(path).isDirectory()) {
+      hash.update(name).update(readFileSync(path));
+      return;
+    }
+    for (const entry of readdirSync(path).sort())
+      add(join(path, entry), `${name}/${entry}`);
+  };
+  try {
+    for (const source of SOURCES)
+      add(join(workspaceRoot, PROJECT, source), source);
+  } catch {
+    return null;
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+const snapshotCli = (workspaceRoot, key) =>
+  join(workspaceRoot, SNAPSHOT, key, 'bin/cli.js');
+
+/** The most recently built snapshot's CLI, or null. */
+function newestSnapshot(workspaceRoot) {
+  const root = join(workspaceRoot, SNAPSHOT);
+  if (!existsSync(root)) return null;
+  const built = readdirSync(root)
+    .filter((name) => !name.startsWith('.'))
+    .map((name) => snapshotCli(workspaceRoot, name))
+    .filter((cli) => existsSync(cli))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  return built[0] ?? null;
+}
+
 /**
- * Compile the CLI into the snapshot. The project and its dependencies must already be built: the CLI reads the
- * declarations and package.json that \`build\` leaves in dist, so the snapshot starts as a copy of it. Written beside the target and
- * renamed, so a publish running in parallel never sees half a copy. @returns {boolean}
+ * Compile the CLI into the snapshot of the current sources. The project and its dependencies must already be built: the
+ * CLI reads the declarations and package.json that `build` leaves in dist, so the snapshot starts as a copy of it. Each
+ * set of sources has its own directory, filled aside and renamed, and never deleted: a publish running in parallel may be
+ * using it. @returns {boolean}
  */
 function buildApprovalCli(workspaceRoot, env = process.env) {
   const dist = join(workspaceRoot, PROJECT, 'dist');
   if (inCi(env) || !existsSync(join(dist, 'api.d.ts'))) return false;
-  const final = join(workspaceRoot, SNAPSHOT);
-  const next = `${final}.${process.pid}`;
+  const key = sourceKey(workspaceRoot);
+  if (key === null) return false;
+  if (existsSync(snapshotCli(workspaceRoot, key))) return true;
+  const final = join(workspaceRoot, SNAPSHOT, key);
+  const next = join(workspaceRoot, SNAPSHOT, `.next-${process.pid}`);
   const run = (args) =>
     spawnSync(process.execPath, args, {
       cwd: workspaceRoot,
       stdio: ['ignore', 'inherit', 'inherit'],
     }).status === 0;
-  rmSync(next, { recursive: true, force: true });
-  cpSync(dist, next, { recursive: true });
-  const built =
-    run([
-      'node_modules/typescript/bin/tsc',
-      '-p',
-      `${PROJECT}/tsconfig.build-bin.json`,
-      '--outDir',
-      next,
-      '--rootDir',
-      PROJECT,
-      '--baseUrl',
-      PROJECT,
-      '--composite',
-      'false',
-      '--noEmitOnError',
-    ]) && run([`${PROJECT}/scripts/bake-operations.mjs`, next]);
-  if (built) {
-    rmSync(final, { recursive: true, force: true });
-    try {
-      renameSync(next, final);
-    } catch {
-      // Another publish put its copy there first; that one serves.
-    }
+  let built = false;
+  try {
+    rmSync(next, { recursive: true, force: true });
+    cpSync(dist, next, { recursive: true });
+    built =
+      run([
+        'node_modules/typescript/bin/tsc',
+        '-p',
+        `${PROJECT}/tsconfig.build-bin.json`,
+        '--outDir',
+        next,
+        '--rootDir',
+        PROJECT,
+        '--baseUrl',
+        PROJECT,
+        '--composite',
+        'false',
+        '--noEmitOnError',
+      ]) && run([`${PROJECT}/scripts/bake-operations.mjs`, next]);
+    if (built) renameSync(next, final);
+  } catch {
+    // dist changed under the copy, or another publish put its snapshot there first.
   }
   rmSync(next, { recursive: true, force: true });
-  return existsSync(join(final, 'bin/cli.js'));
+  return existsSync(snapshotCli(workspaceRoot, key));
 }
 
-/** The CLI that answers approval links, building it if absent; null when there is none. Local releases only. */
+/** The CLI that answers approval links, built for the current sources; null when there is none. Local releases only. */
 function approvalCli(workspaceRoot, env = process.env) {
   if (inCi(env)) return null;
   if (env.ADHD_NPM_APPROVE_CLI)
     return existsSync(env.ADHD_NPM_APPROVE_CLI)
       ? env.ADHD_NPM_APPROVE_CLI
       : null;
-  const cli = join(workspaceRoot, SNAPSHOT, 'bin/cli.js');
-  return existsSync(cli) || buildApprovalCli(workspaceRoot, env) ? cli : null;
+  // A build that fails leaves an earlier snapshot, which still answers.
+  return buildApprovalCli(workspaceRoot, env)
+    ? snapshotCli(workspaceRoot, sourceKey(workspaceRoot))
+    : newestSnapshot(workspaceRoot);
 }
 
 function answer(cli, url, env, { check = true } = {}) {

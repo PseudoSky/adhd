@@ -199,7 +199,9 @@ describe('8468f7b1 [chrome-lifecycle.9] force and soft shutdown', () => {
     expect(world.chromeUp).toBe(true)
 
     world.history = false
-    await a.manager.shutdownIfIdle()
+    await a.manager.shutdownIfIdle() // the sibling's idle window still runs
+    expect(world.chromeUp).toBe(true)
+    await a.manager.shutdownIfIdle({ explicit: true }) // asked for by name: no idle window
     expect(world.chromeUp).toBe(false)
   })
 })

@@ -103,12 +103,14 @@ describe('8468f7b1 [port-fixes.5] [chrome-lifecycle.6] ChromeManager idle-shutdo
     expect(me.manager.isReady).toBe(false)
   })
 
-  it('5. a DEAD sibling is ignored: a crashed sibling cannot block shutdown forever', async () => {
+  it('5. a DEAD sibling holds Chrome only for its idle window, and not against an explicit request', async () => {
     const { hub, me, sibling } = await pair()
     sibling.manager.bump() // fresh activity...
     sibling.link.kill9() // ...then the sibling process is killed: its connection closes, no release
     expect(must(hub.host).clients().map((c) => c.pid)).toEqual([11])
     await me.manager.shutdownIfIdle()
+    expect(world.chromeUp).toBe(true)
+    await me.manager.shutdownIfIdle({ explicit: true })
     expect(world.chromeUp).toBe(false)
   })
 

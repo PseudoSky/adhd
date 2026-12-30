@@ -689,6 +689,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     const quiet = settings.verbose ? log : (): void => undefined
     const configureManagers = deps.configureManagers ?? lifecycle.configureManagers
     configureManagers({
+      ...(settings.userDataDir === undefined ? {} : { userDataDir: settings.userDataDir }),
       idleTimeoutMs: settings.idleShutdownMs,
       keepAlive: settings.keepAlive,
       checkHistory: settings.checkHistory,

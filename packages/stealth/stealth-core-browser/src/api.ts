@@ -22,9 +22,11 @@
 import { StealthCoreBrowserError } from './errors.js'
 import { resolveEndpoint as resolveChromeEndpoint } from './lib/endpoint.js'
 import { lifecycleError } from './lib/lifecycle/errors.js'
-import { PORT_SCAN_LIMIT, selectLaunchPort } from './lib/cdp/browser.js'
+import { findProfileChrome, PORT_SCAN_LIMIT } from './lib/cdp/browser.js'
 import { getChromeInfo, isChromeReachable, listPageTargetsOnly } from './lib/cdp/targets.js'
+import { configuredPort, configuredProfileDir } from './lib/configured-profile.js'
 import { isManagedAt, managerFor, noteManagerActivity, shutdownIdleAt } from './lib/managers.js'
+import { readyManagedChrome } from './lib/ready-chrome.js'
 import { checkChromeActivity as readChromeActivity } from './lib/queries/activity.js'
 import { getPageContext as readPageContext } from './lib/queries/context.js'
 import type { PageContext } from './lib/queries/context.js'
@@ -136,13 +138,19 @@ function resolveEndpoint(input: ChromeEndpointInput = {}): { host: string; port:
 }
 
 /**
- * The endpoint a verb addresses. A pinned port is used as given. With no port, the first port of the launch scan that
- * answers DevTools is used, because an unpinned launch may have taken a port other than the default. With nothing
+ * The endpoint a verb addresses. A pinned port is used as given. With no port, the port of the dedicated profile's
+ * running Chrome is used; failing that, the first port of the launch scan that answers DevTools, because an unpinned launch may have taken a port other than the default. With nothing
  * answering, the default port is used, so a verb on a stopped Chrome reports against the port it always has.
  */
 async function resolveVerbEndpoint(input?: ChromeEndpointInput): Promise<{ host: string; port: number; cdpHost: string }> {
-  if (input?.port !== undefined) return resolveEndpoint(input)
+  const port = input?.port ?? configuredPort()
+  if (port !== undefined) return resolveEndpoint({ ...input, port })
   const fallback = resolveEndpoint(input ?? {})
+  if (fallback.host === '127.0.0.1' || fallback.host === 'localhost') {
+    const profileDir = configuredProfileDir()
+    const own = await findProfileChrome(profileDir === undefined ? {} : { profileDir })
+    if (own !== null) return resolveEndpoint({ host: fallback.host, port: own })
+  }
   for (let i = 0; i < PORT_SCAN_LIMIT; i++) {
     const candidate = resolveEndpoint({ host: fallback.host, port: fallback.port + i })
     if (await isChromeReachable(candidate.cdpHost)) return candidate
@@ -194,15 +202,16 @@ export async function chromeStatus(input?: ChromeEndpointInput): Promise<ChromeS
 export async function launchChrome(input?: LaunchChromeInput): Promise<LaunchChromeResult> {
   // An unpinned launch takes the next free port when the default one is held by another process; the returned `port`
   // is the one used, and every later verb on this Chrome must address it.
-  const port = input?.port === undefined
-    ? (await selectLaunchPort(input?.userDataDir === undefined ? {} : { profileDir: input.userDataDir })).port
-    : resolveEndpoint({ port: input.port }).port
-  const { host } = resolveEndpoint({ port })
+  const pinned = input?.port === undefined ? undefined : resolveEndpoint({ port: input.port }).port
+  let port: number
   try {
-    await managerFor(host, port, input?.userDataDir).ready()
+    ;({ port } = await readyManagedChrome({
+      ...(pinned === undefined ? {} : { port: pinned }),
+      ...(input?.userDataDir === undefined ? {} : { userDataDir: input.userDataDir }),
+    }))
   } catch (err) {
     if (err instanceof StealthCoreBrowserError) throw err
-    throw lifecycleError('LAUNCH_FAILED', `Failed to launch Chrome: ${describeError(err)}`, { cause: err, detail: { port } })
+    throw lifecycleError('LAUNCH_FAILED', `Failed to launch Chrome: ${describeError(err)}`, { cause: err, detail: pinned === undefined ? {} : { port: pinned } })
   }
   return { ok: true, port }
 }
@@ -220,7 +229,7 @@ export async function shutdownChrome(input?: ChromeEndpointInput): Promise<Shutd
   const { host, port, cdpHost } = await resolveVerbEndpoint(input)
   let ok = true
   try {
-    await shutdownIdleAt(host, port)
+    if (await isChromeReachable(cdpHost)) await shutdownIdleAt(host, port)
   } catch {
     // A soft shutdown never throws; `ok: false` records that it failed and `running` tells what is left.
     ok = false

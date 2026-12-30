@@ -6,14 +6,15 @@
  * `reapIfIdle` (graceMs = 0); there is no second implementation.
  *
  * Tier order (each tier that pins returns `keep`):
- *   1. another connected client sent `activity` within `idleTimeoutMs`
+ *   1. another connected client sent `activity` within its `idleTimeoutMs`
  *      (the caller's own activity never pins — F8, F13 of the inventory);
  *   2. an open http(s) page (`isActiveWebTarget`; browser-internal targets
  *      never pin; an unreachable CDP during the check proceeds — F10-F12);
  *   3. a history visit within 2 minutes, when the tier is enabled (on when ANY
  *      connected client enables it, else the reaper default; an unavailable
  *      history database proceeds — F13);
- * then the grace window since the last pin (`wait`), then the scope:
+ * then the idle windows of departed clients and the grace window since the last
+ * pin (`wait`), then the scope:
  * `launched-only` without a valid owner record never signals anything (`none`),
  * `port-occupant` (explicit opt-in) reaps the port occupant.
  *
@@ -30,6 +31,8 @@ export interface ClientView {
   id: string
   pid: number | null
   checkHistory: boolean
+  /** The client's own idle timeout; absent = `ReapInput.idleTimeoutMs`. */
+  idleTimeoutMs?: number
   /** Host-clock time of the client's last `activity`, null when it never sent one. */
   lastActivityAt: number | null
 }
@@ -42,6 +45,8 @@ export interface ReapInput {
   idleTimeoutMs: number
   /** Explicit soft shutdown passes 0 (F15); the host tick passes shutdownGraceMs (N2). */
   graceMs: number
+  /** Host-clock time until which departed clients' idle windows hold Chrome; null/absent for an explicit request. */
+  idleUntil?: number | null
   chromeUp: boolean
   /** `'unreachable'` means the page listing failed: proceed (F12). */
   httpPageCount: number | 'unreachable'
@@ -64,9 +69,9 @@ export interface ReapDecision {
   pinnedBy?: PinReason
 }
 
-/** True when a client's activity is inside the idle window at `now`. */
+/** True when a client's activity is inside its idle window (else `idleTimeoutMs`) at `now`. */
 export function isClientActive(c: ClientView, now: number, idleTimeoutMs: number): boolean {
-  return c.lastActivityAt !== null && now - c.lastActivityAt < idleTimeoutMs
+  return c.lastActivityAt !== null && now - c.lastActivityAt < (c.idleTimeoutMs ?? idleTimeoutMs)
 }
 
 /** The history tier is on when ANY connected client enables it, else the reaper default. */
@@ -91,6 +96,9 @@ export function decideReap(i: ReapInput): ReapDecision {
   if (historyTierEnabled(i.clients, i.checkHistoryDefault) && i.historyRecent === true) {
     return { action: 'keep', pinnedBy: 'history' }
   }
+
+  // The idle window of a client that already left (a CLI run that exited).
+  if (i.idleUntil != null && i.now < i.idleUntil) return { action: 'wait', pinnedBy: 'grace' }
 
   // Grace since the last pin.
   if (i.graceMs > 0 && i.lastPinAt !== null && i.now - i.lastPinAt < i.graceMs) {

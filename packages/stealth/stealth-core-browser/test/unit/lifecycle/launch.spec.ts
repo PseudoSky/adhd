@@ -1,6 +1,6 @@
 /**
  * Launch failsafes of src/lib/cdp/browser.ts (`launchChrome`,
- * `ensureChromeRunning`): idempotent launch, the O_EXCL per-port launch lock
+ * `ensureChromeRunning`): idempotent launch, the O_EXCL per-profile launch lock
  * over a shared in-memory filesystem, the 10 s CDP bound, detached spawn; and
  * the ChromeManager auto-start on top of it (first use launches, default host,
  * self-heal, fast path, hide windows, isReady).
@@ -17,6 +17,7 @@
  * cites: 8468f7b1 [chrome-lifecycle.1] [chrome-lifecycle.2] [chrome-lifecycle.3]
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { launchLockFor } from '../../helpers/launch-lock.js'
 import { MemFs } from '../../helpers/mem-fs.js'
 import { FakeReaperHub, FakeReaperLink } from '../../helpers/lifecycle/fake-reaper-link.js'
 import { resetSp, resetWorld } from '../../helpers/lifecycle/manager-world.js'
@@ -77,7 +78,7 @@ type ManagerModule = typeof import('../../../src/lib/chrome-manager.js')
 const PORT = 9333
 const CHROME = '/Applications/Fake Chrome'
 const PROFILE = '/home/u/profile'
-const LOCK = `/tmp/stealth-chrome-launch-${PORT}.lock`
+const LOCK = launchLockFor('/tmp', PROFILE)
 let mod: BrowserModule
 let mgr: ManagerModule
 let errSpy: ReturnType<typeof vi.spyOn>
@@ -191,7 +192,7 @@ describe('8468f7b1 [chrome-lifecycle.1] ensureChromeRunning and the O_EXCL launc
     expect(sim.fs.existsSync(LOCK)).toBe(false)
   })
 
-  it('uses one lock per port', async () => {
+  it('uses one lock per profile', async () => {
     // [fs-035]
     sim.startMs = 300
     const a = mod.ensureChromeRunning(opts)

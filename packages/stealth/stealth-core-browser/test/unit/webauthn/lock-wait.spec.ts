@@ -19,6 +19,8 @@ vi.mock('../../../src/lib/cdp/browser.js', () => ({
 }));
 vi.mock('../../../src/lib/managers.js', () => ({
   managerFor: () => ({ ready: async () => undefined, ownsChrome: false }),
+  noteManagerActivity: () => undefined,
+  shutdownIdleAt: async () => undefined,
 }));
 vi.mock('../../../src/lib/cdp/session.js', () => ({
   CdpSession: class {
@@ -51,7 +53,7 @@ const scratch = (): string => {
 describe('authenticate', () => {
   it('reports how long it waited for another authentication to finish', async () => {
     const storeDir = scratch();
-    const lock = join(storeDir, 'auth-1.lock');
+    const lock = join(storeDir, 'auth.lock');
     // Held by a live process: this one.
     writeFileSync(lock, String(process.pid));
     setTimeout(() => unlinkSync(lock), 300);

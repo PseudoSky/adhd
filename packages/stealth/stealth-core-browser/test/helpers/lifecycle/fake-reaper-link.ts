@@ -113,11 +113,11 @@ export class FakeReaperLink implements ReaperLink {
     if (this.conn) void this.hub.rpc(this.conn, 'activity', undefined, true)
   }
 
-  async reapIfIdle(): Promise<ReapOutcome | null> {
+  async reapIfIdle(opts?: { debounce?: boolean }): Promise<ReapOutcome | null> {
     this.reapCalls++
     if (this.broken) throw new Error('fake transport broken')
     if (!this.conn) return null
-    const r = await this.hub.rpc(this.conn, 'reapIfIdle')
+    const r = await this.hub.rpc(this.conn, 'reapIfIdle', opts)
     return (r?.result as ReapOutcome | undefined) ?? null
   }
 

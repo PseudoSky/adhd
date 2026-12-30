@@ -8,7 +8,7 @@
  * both implement it.
  *
  * Link rules (SPEC-single-pass-lifecycle.md 3.4): one held connection per
- * client; `hello{pid, checkHistory}` on connect (registration, not activity);
+ * client; `hello{pid, checkHistory, keepAlive}` on connect (registration, not activity);
  * `activity()` is fire-and-forget and the ONLY activity sender is the
  * manager's `bump()`; re-ensure happens only on `ready()`, on a `bump()` /
  * `withBrowser` settle while the link is down and Chrome is reachable, and on
@@ -51,7 +51,7 @@ export interface ReaperLink {
   /** Fire-and-forget `activity` notification. Never throws. */
   activity(): void
   /** Soft reap through the host (graceMs 0, caller excluded); null when the link is down. */
-  reapIfIdle(): Promise<ReapOutcome | null>
+  reapIfIdle(opts?: ReapRequest): Promise<ReapOutcome | null>
   /** Leave the host registry and close the connection. Best effort, never rejects. */
   release(): Promise<void>
   /** The host `status` answer; null when the link is down. */
@@ -60,6 +60,11 @@ export interface ReaperLink {
   isUp(): boolean
   /** Why the last `ensureAndHello` failed (REAPER_UNAVAILABLE), or null. */
   lastError(): LifecycleError | null
+}
+
+/** `debounce: true` = a timer or an exit asks, not a caller: idle windows of departed clients still hold Chrome. */
+export interface ReapRequest {
+  debounce?: boolean
 }
 
 // ─── The real adapter over the service-proxy transport ───────────────────────
@@ -77,6 +82,8 @@ export interface ProxyReaperLinkConfig {
   stateDir: string
   pid: number
   checkHistory: boolean
+  /** true: this client's Chrome is not to be closed for being idle. */
+  keepAlive?: boolean
   idleTimeoutMs: number
   shutdownGraceMs: number
   orphanWindowMs: number
@@ -244,7 +251,7 @@ export function createProxyReaperLink(cfg: ProxyReaperLinkConfig): ReaperLink {
     })
     current = conn
     // Queued by the dial and delivered as the first frame once the connection is up.
-    const hello = await conn.send({ jsonrpc: '2.0', id: `hello-${++seq}`, method: 'hello', params: { pid: cfg.pid, checkHistory: cfg.checkHistory } })
+    const hello = await conn.send({ jsonrpc: '2.0', id: `hello-${++seq}`, method: 'hello', params: { pid: cfg.pid, checkHistory: cfg.checkHistory, idleTimeoutMs: cfg.idleTimeoutMs, ...(cfg.keepAlive === undefined ? {} : { keepAlive: cfg.keepAlive }) } })
     if (hello.error) {
       drop(conn)
       lastError = lifecycleErrors.reaperUnavailable(
@@ -279,9 +286,9 @@ export function createProxyReaperLink(cfg: ProxyReaperLinkConfig): ReaperLink {
         log(`activity not sent: ${(e as Error).message}`)
       }
     },
-    async reapIfIdle(): Promise<ReapOutcome | null> {
+    async reapIfIdle(opts?: ReapRequest): Promise<ReapOutcome | null> {
       try {
-        const r = await request('reapIfIdle')
+        const r = await request('reapIfIdle', opts)
         return isOk(r) ? (r.result as ReapOutcome) : null
       } catch (e) {
         log(`reapIfIdle not answered: ${(e as Error).message}`)

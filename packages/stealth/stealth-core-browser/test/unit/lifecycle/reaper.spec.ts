@@ -52,7 +52,7 @@ afterEach(() => {
 describe('8468f7b1 [chrome-lifecycle.15] the out-of-process reaper', () => {
   it('a detached reaper closes Chrome after the idle delay', async () => {
     // [fs-204] a CLI run used Chrome, then exited. The reaper process (runChromeReaper), not the CLI, closes the
-    // now-idle Chrome once the delay (shutdownGraceMs after the last client left) has passed — never before.
+    // now-idle Chrome once the CLI's idle timeout has passed — never before, although the grace window is shorter.
     world.chromeUp = true
     type Served = { handler: (r: unknown, c: { connectionId: string }) => Promise<unknown>; onClientConnect: (id: string) => void }
     let served = null as Served | null
@@ -60,14 +60,14 @@ describe('8468f7b1 [chrome-lifecycle.15] the out-of-process reaper', () => {
       served = o as unknown as Served
       return { socketPath: `${STATE_DIR}/r.sock`, close: async () => undefined }
     })
-    const idleDelay = 20_000
+    const idleDelay = 60_000
     await runChromeReaper(
-      { port: WORLD_PORT, stateDir: STATE_DIR, socketPath: `${STATE_DIR}/r.sock`, idleTimeoutMs: 120_000, shutdownGraceMs: idleDelay, orphanWindowMs: 30_000, scope: 'port-occupant' },
+      { port: WORLD_PORT, stateDir: STATE_DIR, socketPath: `${STATE_DIR}/r.sock`, idleTimeoutMs: 120_000, shutdownGraceMs: 20_000, orphanWindowMs: 30_000, scope: 'port-occupant' },
       { logger: () => undefined },
     )
     // The CLI: connect, hello, a search (activity), then exit (release).
     must(served).onClientConnect('cli')
-    await must(served).handler({ jsonrpc: '2.0', id: 1, method: 'hello', params: { pid: 31337 } }, { connectionId: 'cli' })
+    await must(served).handler({ jsonrpc: '2.0', id: 1, method: 'hello', params: { pid: 31337, idleTimeoutMs: idleDelay } }, { connectionId: 'cli' })
     await must(served).handler({ jsonrpc: '2.0', method: 'activity' }, { connectionId: 'cli' })
     await must(served).handler({ jsonrpc: '2.0', id: 2, method: 'release' }, { connectionId: 'cli' })
     await vi.advanceTimersByTimeAsync(idleDelay - 1)

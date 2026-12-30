@@ -194,6 +194,7 @@ export class ChromeManager {
         stateDir: dir,
         pid: process.pid,
         checkHistory: this.checkHistory,
+        keepAlive: this.keepAlive,
         idleTimeoutMs: this.idleTimeoutMs,
         shutdownGraceMs: this.shutdownGraceMs,
         orphanWindowMs: this.orphanWindowMs,
@@ -275,7 +276,8 @@ export class ChromeManager {
       launched = await ensureChromeRunning({ port: this.port, ...(this.userDataDir === undefined ? {} : { profileDir: this.userDataDir }) })
     } catch (err) {
       // A refusal to attach to somebody else's Chrome is not a failed launch: it must not feed the breaker, and its detail survives.
-      if (isLifecycleError(err, 'LAUNCH_FAILED') && err.detail?.['reason'] === 'foreign-profile') throw err
+      const refusal = isLifecycleError(err, 'LAUNCH_FAILED') ? err.detail?.['reason'] : undefined
+      if (refusal === 'foreign-profile' || refusal === 'profile-in-use') throw err
       // A port held by another process is a refusal to launch, not a failed launch: it must not feed the breaker.
       if ((err as { code?: unknown } | null)?.code === 'PORT_HELD_BY_OTHER_PROCESS') throw err
       breaker.recordFailure()
@@ -367,9 +369,19 @@ export class ChromeManager {
    * force-kills a Chrome another session or a human's captcha window is using.
    * Safe for process-exit paths.
    */
-  async shutdownIfIdle(): Promise<void> {
+  async shutdownIfIdle(opts: { explicit?: boolean } = {}): Promise<void> {
     this.idle?.cancel()
-    await this.softReap()
+    await this.softReap(opts.explicit !== true)
+  }
+
+  /**
+   * An explicit request to close this Chrome if idle, from a process that may not have used it yet: it joins the reaper
+   * (which holds the record of who launched Chrome and sees the other clients) and then asks it.
+   */
+  async closeIfIdle(): Promise<void> {
+    this.wire()
+    await this.ensureLink()
+    await this.softReap(false)
   }
 
   /** Leave the reaper registry (the process may live on; its next `ready()` re-registers). Never throws. */
@@ -390,6 +402,11 @@ export class ChromeManager {
     } finally {
       this.bump()
     }
+  }
+
+  /** True when this process started the Chrome it manages (rather than attaching to a running one). */
+  get ownsChrome(): boolean {
+    return this.owned
   }
 
   get isReady(): boolean {
@@ -440,7 +457,7 @@ export class ChromeManager {
     this.idle = new IdleShutdown({
       timeoutMs: this.idleTimeoutMs,
       logger: (m) => this.log(m),
-      onShutdown: () => this.softReap(),
+      onShutdown: () => this.softReap(true),
     })
   }
 
@@ -453,7 +470,7 @@ export class ChromeManager {
    * The soft path (idle fire, `shutdownIfIdle`): the host decides. Keep / wait /
    * no answer re-arm and write nothing; degraded never closes Chrome.
    */
-  private async softReap(): Promise<void> {
+  private async softReap(debounce: boolean): Promise<void> {
     let link = this.link
     if (!link?.isUp()) {
       // One retry of a previously failed ensure, then fail-safe defer (D1).
@@ -470,7 +487,7 @@ export class ChromeManager {
     }
     let out: ReapOutcome | null | 'timeout' = null
     try {
-      out = await withTimeout(link.reapIfIdle(), REAP_IF_IDLE_TIMEOUT_MS)
+      out = await withTimeout(link.reapIfIdle(debounce ? { debounce } : undefined), REAP_IF_IDLE_TIMEOUT_MS)
     } catch (e) {
       this.log(`reapIfIdle failed: ${errorMessage(e)}`)
       out = null

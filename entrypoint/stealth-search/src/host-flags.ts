@@ -138,7 +138,7 @@ export const HOST_FLAGS: readonly FlagSpec[] = [
   { name: 'cdp-host', arg: '<host>', key: 'cdpHost', help: 'Chrome remote-debugging host (a non-loopback host given here is allowed for this run)', shown: DEFAULT_CDP_HOST, parse: nonEmpty },
   { name: 'allow-cdp-hosts', arg: '<list>', key: 'allowCdpHosts', help: 'Comma-separated non-loopback hosts a tool call may address with its host input (loopback only otherwise)', parse: hostList },
   { name: 'cdp-port', arg: '<n>', key: 'cdpPort', help: 'Chrome remote-debugging port', shown: String(DEFAULT_CDP_PORT), parse: port },
-  { name: 'user-data-dir', arg: '<path>', key: 'userDataDir', help: 'Chrome profile directory launchChrome uses when none is given', parse: nonEmpty },
+  { name: 'user-data-dir', arg: '<path>', key: 'userDataDir', help: 'Chrome profile directory every operation uses when none is given', parse: nonEmpty },
   { name: 'transport', arg: '<name>', key: 'transport', help: 'MCP transport: stdio, sse or streaming-http (MCP host)', shown: DEFAULT_TRANSPORT, parse: nonEmpty },
   { name: 'listen-port', arg: '<n>', key: 'listenPort', help: 'Port the sse and streaming-http transports bind (MCP host)', shown: String(DEFAULT_LISTEN_PORT), parse: port },
   { name: 'listen-host', arg: '<addr>', key: 'listenHost', help: 'Address the sse and streaming-http transports bind (MCP host); a non-loopback address needs --allow-remote-listen', shown: DEFAULT_LISTEN_HOST, parse: nonEmpty },
@@ -319,6 +319,17 @@ export function renderCliHelpFlags(): string[] {
  * is passed (the defaults of the table are the defaults of the config), so a flag can never be
  * lost between the parser and the guard.
  */
+/**
+ * The part of the settings every Chrome manager takes. A port or profile left at its default is not passed, so the
+ * profile's running Chrome decides the port.
+ */
+export function managerSettings(s: HostSettings): { cdpPort?: number; userDataDir?: string } {
+  return {
+    ...(s.cdpPort === DEFAULT_CDP_PORT ? {} : { cdpPort: s.cdpPort }),
+    ...(s.userDataDir === undefined ? {} : { userDataDir: s.userDataDir }),
+  }
+}
+
 export function toSearchHostConfig(s: HostSettings): Partial<SearchHostConfig> {
   return {
     dataDir: s.dataDir,

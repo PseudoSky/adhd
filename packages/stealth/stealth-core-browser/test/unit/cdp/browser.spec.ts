@@ -10,6 +10,7 @@
  * cites: 8468f7b1 [tests-unit-core.1] [tests-unit-core.2] [tests-unit-core.3] [tests-unit-core.4]
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { launchLockFor } from '../../helpers/launch-lock.js'
 
 const m = vi.hoisted(() => ({
   execSync: vi.fn(),
@@ -52,7 +53,7 @@ async function loadFresh(): Promise<BrowserModule> {
 const PORT = 9333
 const CHROME = '/fake/bin/chrome'
 const PROFILE = '/fake/profile'
-const LOCK = `/fake/tmp/stealth-chrome-launch-${PORT}.lock`
+const LOCK = launchLockFor('/fake/tmp', PROFILE)
 const HOME_PROFILE = '/fake/home/Library/Application Support/Google/Chrome-CDP'
 
 /**
@@ -286,7 +287,7 @@ describe('8468f7b1 AC2 [tests-unit-core.1] ensureChromeRunning', () => {
     expect(m.spawn).not.toHaveBeenCalled()
   })
 
-  it('takes the exclusive per-port lock, launches, then releases the lock', async () => {
+  it('takes the exclusive per-profile lock, launches, then releases the lock', async () => {
     const { ensureChromeRunning } = await loadFresh()
     m.spawn.mockReturnValue(fakeChild(555))
     // initial check, re-check under lock, launchChrome check: all down; then up while polling

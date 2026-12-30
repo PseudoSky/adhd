@@ -55,6 +55,8 @@ export {
   ensureChromeRunning,
   killChrome,
   isChromeRunning,
+  findProfileChrome,
+  selectLaunchPort,
 } from './browser.js'
 export type { LaunchChromeOptions } from './browser.js'
 

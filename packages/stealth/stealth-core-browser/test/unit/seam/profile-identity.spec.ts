@@ -15,6 +15,7 @@
  * cites: 8468f7b1 [core-seam.6]
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { launchLockFor } from '../../helpers/launch-lock.js'
 
 const m = vi.hoisted(() => ({
   execSync: vi.fn(() => {
@@ -56,6 +57,7 @@ function probeOf(procs: Proc[]): ProcessProbe {
   }
 }
 
+const LOCK = launchLockFor('/tmp', OWN_PROFILE)
 const ownCmd = (dir = OWN_PROFILE): string => `${REAL_CHROME} --remote-debugging-port=${PORT} --user-data-dir=${dir} --no-first-run`
 /** The operator's everyday Chrome: started by hand with only the debugging port, i.e. the default profile. */
 const operatorCmd = `${REAL_CHROME} --remote-debugging-port=${PORT}`
@@ -100,7 +102,7 @@ describe('8468f7b1 [core-seam.6] attach: own Chrome is attached (backlog 7f881aa
   it('ensureChromeRunning attaches to the own Chrome and takes no launch lock', async () => {
     const r = await mod.ensureChromeRunning({ probe: probeOf([{ pid: 4242, cmd: ownCmd() }]), quiet: true })
     expect(r).toEqual({ pid: null, port: PORT, profileDir: OWN_PROFILE })
-    expect(world.fs.existsSync('/tmp/stealth-chrome-launch-9222.lock')).toBe(false)
+    expect(world.fs.existsSync(LOCK)).toBe(false)
   })
 
   it('the profile DevToolsActivePort naming the port proves ownership when no listener command line is readable (probe blind)', async () => {
@@ -128,19 +130,19 @@ describe('8468f7b1 [core-seam.6] attach: a foreign-profile Chrome is refused wit
     // 2. the operator's Chrome appears while this process waits behind a held launch lock
     m.isChromeReachable.mockReset()
     m.isChromeReachable.mockResolvedValueOnce(false).mockResolvedValue(true)
-    const held = world.fs.openSync('/tmp/stealth-chrome-launch-9222.lock', 'wx')
+    const held = world.fs.openSync(LOCK, 'wx')
     const waiting = mod.ensureChromeRunning({ probe, quiet: true })
     const asserted = expect(waiting).rejects.toMatchObject({ code: 'LAUNCH_FAILED', detail: { reason: 'foreign-profile' } })
     await vi.advanceTimersByTimeAsync(300)
     await asserted
     world.fs.closeSync(held)
     // 3. the re-check under the lock sees it
-    world.fs.unlinkSync('/tmp/stealth-chrome-launch-9222.lock')
+    world.fs.unlinkSync(LOCK)
     m.isChromeReachable.mockReset()
     m.isChromeReachable.mockResolvedValueOnce(false).mockResolvedValue(true)
     await expect(mod.ensureChromeRunning({ probe, quiet: true })).rejects.toMatchObject({ detail: { reason: 'foreign-profile' } })
     expect(m.spawn).not.toHaveBeenCalled()
-    expect(world.fs.existsSync('/tmp/stealth-chrome-launch-9222.lock')).toBe(false)
+    expect(world.fs.existsSync(LOCK)).toBe(false)
   })
 
   it('a stale own DevToolsActivePort never outvotes a readable foreign command line (probe evidence wins)', async () => {

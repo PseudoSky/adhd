@@ -14,14 +14,14 @@
  */
 import { describe, expect, it } from 'vitest'
 import { createReaperHost } from '../../../src/lib/lifecycle/reaper-host.js'
-import { makeHost, resultOf } from '../../helpers/lifecycle/host-fixture.js'
+import { IDLE, makeHost, resultOf } from '../../helpers/lifecycle/host-fixture.js'
 
 describe('8468f7b1 [chrome-lifecycle.16] hello / activity / release / disconnect', () => {
   it('hello registers the client under its connectionId with pid and checkHistory, without stamping activity', async () => {
     const h = makeHost()
     h.host.onClientConnect('c1')
     expect(resultOf(await h.call('c1', 'hello', { pid: 4242, checkHistory: false }))).toEqual({ registered: true })
-    expect(h.host.clients()).toEqual([{ id: 'c1', pid: 4242, checkHistory: false, lastActivityAt: null }])
+    expect(h.host.clients()).toEqual([{ id: 'c1', pid: 4242, checkHistory: false, idleTimeoutMs: IDLE, lastActivityAt: null }])
   })
 
   it('a connection that never said hello is not a client', async () => {
@@ -72,7 +72,7 @@ describe('8468f7b1 [chrome-lifecycle.16] hello / activity / release / disconnect
     await h.notify('c1', 'activity')
     const stamped = h.host.clients()[0].lastActivityAt
     await h.call('c1', 'hello', { pid: 1, checkHistory: false })
-    expect(h.host.clients()).toEqual([{ id: 'c1', pid: 1, checkHistory: false, lastActivityAt: stamped }])
+    expect(h.host.clients()).toEqual([{ id: 'c1', pid: 1, checkHistory: false, idleTimeoutMs: IDLE, lastActivityAt: stamped }])
   })
 })
 
@@ -126,7 +126,7 @@ describe('8468f7b1 [chrome-lifecycle.16] host restart', () => {
     const restarted = createReaperHost(first.deps)
     expect(restarted.clients()).toEqual([])
     await restarted.handler({ jsonrpc: '2.0', method: 'activity' }, { connectionId: 'c7' })
-    expect(restarted.clients()).toEqual([{ id: 'c7', pid: null, checkHistory: true, lastActivityAt: first.world.now }])
+    expect(restarted.clients()).toEqual([{ id: 'c7', pid: null, checkHistory: true, idleTimeoutMs: IDLE, lastActivityAt: first.world.now }])
   })
 
   it('the host depends on no file: its deps carry no path, dir or fs', () => {

@@ -137,7 +137,8 @@ pnpm release:commit   # commit the version bumps and published-state.json, then 
 
 Each package publishes as soon as the pending packages it depends on are published, up to twelve at once (`ADHD_RELEASE_PUBLISH_PARALLEL`); only the approval itself takes turns, because one browser answers one at a time. After npm accepts a version it scans it before serving it, usually for a few minutes; the publish task polls until the version is served and only then lets dependents go.
 `pnpm release` keeps its own copy of the CLI in `entrypoint/stealth-search/tmp/approval-cli` (the project's `build`
-empties `dist`) and refreshes it on every run. A single package: `npx nx run <project>:publish`.
+empties `dist`), one directory per state of its sources, so a change to the sources gets a new copy and a running one is
+never replaced. A single package: `npx nx run <project>:publish`.
 
 #### When an approval fails
 

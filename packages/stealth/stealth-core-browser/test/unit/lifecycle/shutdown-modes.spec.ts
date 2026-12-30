@@ -80,16 +80,16 @@ describe('8468f7b1 [chrome-lifecycle.9] shutdown() is forced and local', () => {
 })
 
 describe('8468f7b1 [chrome-lifecycle.9] shutdownIfIdle() goes through the link', () => {
-  it('shutdownIfIdle() asks the host with reapIfIdle and the host reaps a genuinely idle Chrome at once (graceMs 0)', async () => {
+  it('an explicit shutdownIfIdle() asks the host with reapIfIdle and it reaps an unused Chrome at once (graceMs 0)', async () => {
     const hub = makeHub()
     const a = client(hub, 11)
     const b = client(hub, 22)
     await a.manager.ready()
     await b.manager.ready()
-    // B leaves while active: a host TICK would now wait the grace window, the soft path does not.
+    // B leaves while active: a host TICK would now wait out B's idle window, an explicit request does not.
     await b.manager.release()
     await vi.advanceTimersByTimeAsync(1)
-    await a.manager.shutdownIfIdle()
+    await a.manager.shutdownIfIdle({ explicit: true })
     expect(a.link.reapCalls).toBe(1)
     expect(world.chromeUp).toBe(false)
     expect(world.events).toContain('host:close-pages')

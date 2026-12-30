@@ -122,7 +122,7 @@ describe('8468f7b1 [chrome-lifecycle.15] runChromeReaper serves the host', () =>
     expect(must(served).socketPath).toBe(CFG.socketPath)
     must(served).onClientConnect('c1')
     await must(served).handler({ jsonrpc: '2.0', id: 1, method: 'hello', params: { pid: 77, checkHistory: true } }, { connectionId: 'c1' })
-    expect(r.host.clients()).toEqual([{ id: 'c1', pid: 77, checkHistory: true, lastActivityAt: null }])
+    expect(r.host.clients()).toEqual([{ id: 'c1', pid: 77, checkHistory: true, idleTimeoutMs: CFG.idleTimeoutMs, lastActivityAt: null }])
     expect(await must(served).handler({ jsonrpc: '2.0', id: 2, method: 'ping' }, { connectionId: 'c1' })).toEqual({ jsonrpc: '2.0', id: 2, result: 'pong' })
     await r.close()
   })

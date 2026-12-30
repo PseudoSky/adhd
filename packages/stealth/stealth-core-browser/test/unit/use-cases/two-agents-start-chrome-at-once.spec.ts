@@ -2,7 +2,7 @@
  * Ticket 8468f7b1 · criteria [tests-use-cases.1] [tests-use-cases.2] [tests-use-cases.3]
  * Exercises AC5 (O_EXCL launch lock, cross-process coordination) and PA6.3 (no duplicate Chrome trees).
  *
- * Two agents ask for Chrome on the same port in the same instant. Only the holder of the per-port launch lock
+ * Two agents ask for Chrome on the same port in the same instant. Only the holder of the per-profile launch lock
  * spawns; the other waits for that Chrome to appear and attaches to it. A lock left behind by a launcher that
  * died is reclaimed after fifteen seconds.
  * guards: [tests-use-cases.2] the loser waits for the winner’s Chrome and attaches without spawning
@@ -37,9 +37,10 @@ import {
   tempDir,
   type LaunchRig,
 } from '../../helpers/use-cases/scenario-kit.js';
+import { launchLockFor } from '../../helpers/launch-lock.js';
 
 const world = new ChromeWorld(9410);
-const lockPath = join(tmpdir(), `stealth-chrome-launch-${world.port}.lock`);
+let lockPath: string;
 let rig: LaunchRig;
 let dirs: ReturnType<typeof tempDir>;
 let chromePath: string;
@@ -53,6 +54,7 @@ beforeEach(() => {
   writeFileSync(chromePath, '');
   profileDir = join(dirs.dir, 'profile');
   mkdirSync(profileDir, { recursive: true });
+  lockPath = launchLockFor(tmpdir(), profileDir);
   writeFileSync(lockPath, String(process.pid));
   world.up = false;
   world.installFetch();

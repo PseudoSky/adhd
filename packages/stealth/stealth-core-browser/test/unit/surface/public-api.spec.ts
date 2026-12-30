@@ -100,6 +100,7 @@ const MEMBERS: Record<string, string[]> = {
     'createPageTarget',
     'createPageTargetIdleShutdown',
     'ensureChromeRunning',
+    'findProfileChrome',
     'formatResourceUsage',
     'getChromeInfo',
     'getSessionId',
@@ -112,6 +113,7 @@ const MEMBERS: Record<string, string[]> = {
     'listPageTargets',
     'listPageTargetsOnly',
     'rand',
+    'selectLaunchPort',
     'shortPause',
   ],
   storage: [
@@ -182,6 +184,7 @@ const MEMBERS: Record<string, string[]> = {
     'managerFor',
     'openIsolatedPage',
     'ownerRecordPath',
+    'readyManagedChrome',
     'reaperSingletonKey',
     'resolveStateDir',
     'runChromeReaper',
