@@ -6,9 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { computeWaves, runDependencyOrder } = createRequire(import.meta.url)(
-  './release-waves.js',
-);
+const { computeWaves, runDependencyOrder, publishedSince } = createRequire(
+  import.meta.url,
+)('./release-waves.js');
 
 const pkg = (name, ...deps) => ({
   name,
@@ -153,4 +153,17 @@ test('runDependencyOrder: a cycle throws instead of reporting success', async ()
     }),
     /cycle.*a, b/,
   );
+});
+
+test('publishedSince: the packages whose published version changed, including first publishes', () => {
+  const before = {
+    '@adhd/a': { version: '1.0.0' },
+    '@adhd/b': { version: '2.0.0' },
+  };
+  const after = {
+    '@adhd/a': { version: '1.0.1' },
+    '@adhd/b': { version: '2.0.0' },
+    '@adhd/c': { version: '0.1.0' },
+  };
+  assert.deepEqual(publishedSince(before, after), ['@adhd/a', '@adhd/c']);
 });

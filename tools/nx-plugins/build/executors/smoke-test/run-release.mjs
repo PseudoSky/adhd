@@ -107,8 +107,8 @@
  *      not thrown (BUG-003): GATE 2 below runs regardless.
  *   4.5. `sync-global.mjs` (BUG-027): flip stale global CLI link shims and verify the operator's global install is
  *      current. Exit code captured; it feeds the compound verdict.
- *   5. `clean-room-smoke.mjs` (GATE 2) ALWAYS runs after publish, regardless of its outcome. It runs unscoped
- *      (audit §6.3 scoping is a separate fix).
+ *   5. `clean-room-smoke.mjs` (GATE 2) runs after publish, regardless of its outcome, over the packages this run
+ *      published (audit §6.3); skipped, and said so, when there are none.
  *   6. A COMPOUND verdict distinguishes four outcomes:
  *        (a) publish OK, smoke OK, sync-global currency verified -> exit 0
  *        (b) publish partially/fully FAILED but smoke passed     -> exit 1
@@ -143,7 +143,11 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { planRelease } = require('../../lib/release-plan.js');
-const { runDependencyOrder } = require('../../lib/release-waves.js');
+const {
+  runDependencyOrder,
+  publishedSince,
+} = require('../../lib/release-waves.js');
+const { readState } = require('../../lib/published-state.js');
 const { buildApprovalCli } = require('../../lib/npm-web-approval.js');
 
 // `--dry-run`: the same flow, with version/publish in their dry-run modes and no sync-global / smoke. One code path
@@ -447,6 +451,7 @@ async function main() {
   // code captured, never thrown. GATE 2 below must run regardless of what
   // happens here (BUG-003).
   // Dependency-first: a dependency is on the registry before any dependent publishes.
+  const stateBefore = readState(workspaceRoot);
   const publishExit = await publishPending(projectNames, deps, [
     ...(DRY_RUN ? ['--dryRun'] : []),
     ...(CONFIGURATION ? [CONFIGURATION] : []),
@@ -504,15 +509,22 @@ async function main() {
     );
   }
 
-  // GATE 2 — ALWAYS runs, even after a partial/failed publish. Deliberately
-  // NOT scoped to the computed project list (audit §6.3 — a separate, later
-  // fix; out of scope here).
-  const smokeExit = run('GATE 2: clean-room-smoke', 'node', [
-    join(
-      workspaceRoot,
-      'tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs',
-    ),
-  ]);
+  // GATE 2 — runs after a partial or failed publish too, over whatever landed. Scoped to the packages this run
+  // published (audit §6.3); `pnpm check:clean-room-smoke` still smokes everything.
+  const published = publishedSince(stateBefore, readState(workspaceRoot));
+  if (!published.length)
+    console.error(
+      'run-release: GATE 2 (clean-room-smoke) skipped — nothing was published by this run.',
+    );
+  const smokeExit = published.length
+    ? run('GATE 2: clean-room-smoke', 'node', [
+        join(
+          workspaceRoot,
+          'tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs',
+        ),
+        `--packages=${published.join(',')}`,
+      ])
+    : 0;
   const smokeOk = smokeExit === 0;
 
   // Final phase — the release RECEIPT: every task this run executed, grouped

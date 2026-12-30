@@ -728,3 +728,16 @@ test('run-release.mjs: each publish runs alone, without re-running its dependenc
   assert.match(source, /concurrency: PUBLISH_CONCURRENCY/);
   assert.match(source, /if \(gates !== 0\) return gates;/);
 });
+
+test('run-release.mjs: GATE 2 smokes what this run published, found from published-state, and says so when nothing was', () => {
+  assert.match(
+    source,
+    /const stateBefore = readState\(workspaceRoot\);[\s\S]*await publishPending\(/,
+  );
+  assert.match(
+    source,
+    /publishedSince\(stateBefore, readState\(workspaceRoot\)\)/,
+  );
+  assert.match(source, /`--packages=\$\{published\.join\(','\)\}`/);
+  assert.match(source, /nothing was published by this run/);
+});

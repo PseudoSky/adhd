@@ -279,7 +279,7 @@ Asserts every intra-`@adhd/*` dependency range in the about-to-publish set resol
 pnpm run check:clean-room-smoke
 ```
 
-For each publishable `bin`-shipping entrypoint (`agent-mcp`, `apigen-cli`, `backlog`, `decompile-cli`), `npm install <name>@latest` from the real registry into an ephemeral dir, then a bin smoke — in parallel, cleaned up after. Runs as the last step of `pnpm release`. Script: `tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs`; tests: `clean-room-smoke.spec.mjs`.
+For each publishable `bin`-shipping entrypoint (`agent-mcp`, `apigen-cli`, `backlog`, `decompile-cli`), `npm install <name>@latest` from the real registry into an ephemeral dir, then a bin smoke — in parallel, cleaned up after. As the last step of `pnpm release` it smokes only the packages that run published (`--packages=<npm names>`, taken from the change in `published-state.json`), also after a partial publish, and reports itself skipped when nothing was published; `pnpm run check:clean-room-smoke` smokes everything. Script: `tools/nx-plugins/build/executors/smoke-test/clean-room-smoke.mjs`; tests: `clean-room-smoke.spec.mjs`.
 
 <details>
 <summary>Retired: the former <code>nx release</code> workflow (kept for reference only — do not use)</summary>

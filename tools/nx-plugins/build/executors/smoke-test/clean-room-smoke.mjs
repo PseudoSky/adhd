@@ -1184,16 +1184,35 @@ export async function smokeOneEntrypoint(entrypoint, opts = {}) {
  *
  * @param {{ workspaceRoot?: string, registryUrl?: string, concurrency?: number, classify?: typeof classifyPublishableTargets }} [opts]
  */
+/** `--packages=a,b` limits the smoke to those npm names; without it everything publishable is smoked. */
+export function parsePackagesArg(argv) {
+  const arg = argv.find((a) => a.startsWith('--packages='));
+  if (arg === undefined) return undefined;
+  const names = arg.slice('--packages='.length).split(',').filter(Boolean);
+  if (!names.length) throw new Error('clean-room-smoke: --packages is empty; omit it to smoke everything');
+  return names;
+}
+
 export async function runCleanRoomSmoke(opts = {}) {
   const root = opts.workspaceRoot || workspaceRoot;
   const classify = opts.classify || classifyPublishableTargets;
   const { binTargets, libraryTargets } = classify(root);
   const concurrency = opts.concurrency || SMOKE_CONCURRENCY;
 
+  const smoke = opts.smoke || ((kind, t) => (kind === 'bin' ? smokeOneEntrypoint(t, opts) : smokeOneLibrary(t, opts)));
+  const wanted = opts.packages && new Set(opts.packages);
   const jobs = [
-    ...binTargets.map((t) => ({ target: t, run: () => smokeOneEntrypoint(t, opts) })),
-    ...libraryTargets.map((t) => ({ target: t, run: () => smokeOneLibrary(t, opts) })),
-  ];
+    ...binTargets.map((target) => ({ kind: 'bin', target })),
+    ...libraryTargets.map((target) => ({ kind: 'library', target })),
+  ]
+    .filter(({ target }) => !wanted || wanted.has(target.name))
+    .map(({ kind, target }) => ({ target, run: () => smoke(kind, target) }));
+  const known = new Set([...binTargets, ...libraryTargets].map((t) => t.name));
+  for (const name of wanted || []) {
+    if (known.has(name)) continue;
+    const reason = 'listed in --packages but not a publishable package of this workspace';
+    jobs.push({ target: { name }, run: async () => ({ name, kind: 'unknown', ok: false, stage: 'discovery', reason }) });
+  }
   const results = await mapWithConcurrency(jobs, concurrency, (job) => job.run());
 
   const coverageGap = computeCoverageGap(root, binTargets, libraryTargets);
@@ -1204,7 +1223,7 @@ export async function runCleanRoomSmoke(opts = {}) {
 async function main() {
   const asJson = process.argv.includes('--json');
   const t0 = Date.now();
-  const { ok, binTargets, libraryTargets, results, coverageGap } = await runCleanRoomSmoke();
+  const { ok, binTargets, libraryTargets, results, coverageGap } = await runCleanRoomSmoke({ packages: parsePackagesArg(process.argv) });
   const elapsedMs = Date.now() - t0;
 
   if (asJson) {
@@ -1230,7 +1249,9 @@ async function main() {
     }
     console.error(
       ok
-        ? '\nclean-room-smoke: OK — every publishable package installed from the real registry and (bin) started cleanly / (library) loaded without throwing; 100% coverage confirmed.'
+        ? parsePackagesArg(process.argv)
+          ? '\nclean-room-smoke: OK — every listed package installed from the real registry and started or loaded.'
+          : '\nclean-room-smoke: OK — every publishable package installed from the real registry and (bin) started cleanly / (library) loaded without throwing; 100% coverage confirmed.'
         : '\nclean-room-smoke: FAILED.'
     );
   }

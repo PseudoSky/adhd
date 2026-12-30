@@ -108,4 +108,11 @@ function runDependencyOrder({ deps, concurrency, start }) {
   });
 }
 
-module.exports = { computeWaves, runDependencyOrder };
+/** Package names whose published version differs between two published-state snapshots. */
+function publishedSince(before, after) {
+  return Object.keys(after)
+    .filter((name) => before[name]?.version !== after[name].version)
+    .sort();
+}
+
+module.exports = { computeWaves, runDependencyOrder, publishedSince };
