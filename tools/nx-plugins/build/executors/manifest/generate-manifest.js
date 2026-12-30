@@ -263,7 +263,8 @@ function assertMatchingModuleType(manifest, sourcePkg) {
   }
 }
 
-const { existsSync: _existsSync, readFileSync: _readFileSync, writeFileSync: _writeFileSync, copyFileSync: _copyFileSync } = require('node:fs');
+const { existsSync: _existsSync, readFileSync: _readFileSync } = require('node:fs');
+const { writeFileIfChanged, syncCopy } = require('../../../lib/sync-file');
 const { join: _join } = require('node:path');
 
 /**
@@ -366,9 +367,9 @@ async function writeDistManifest(context, pkgRoot, distDir) {
   assertResolvedInternalDeps(manifest, versionMap);
   // BUG-020 tripwire — see assertMatchingModuleType's own doc comment.
   assertMatchingModuleType(manifest, sourcePkg);
-  _writeFileSync(_join(distDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
+  writeFileIfChanged(_join(distDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   const srcChangelog = _join(pkgRoot, 'CHANGELOG.md');
-  if (_existsSync(srcChangelog)) _copyFileSync(srcChangelog, _join(distDir, 'CHANGELOG.md'));
+  if (_existsSync(srcChangelog)) syncCopy(srcChangelog, _join(distDir, 'CHANGELOG.md'));
   return manifest;
 }
 

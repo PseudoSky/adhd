@@ -16,7 +16,8 @@
  * In-tree ({projectRoot}/dist), never the old workspace-root dist/{projectRoot} — per
  * the pnpm/in-source-dist migration.
  */
-const { existsSync, mkdirSync, copyFileSync, cpSync, readFileSync, statSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync } = require('node:fs');
+const { syncCopy } = require('../../../lib/sync-file');
 const { join, dirname, basename } = require('node:path');
 const { withMetrics } = require('../../../lib/metrics');
 async function run(options, context)
@@ -34,17 +35,9 @@ async function run(options, context)
       if (!existsSync(from)) continue;
       const to = join(out, basename(f));
       mkdirSync(dirname(to), { recursive: true });
-      if (statSync(from).isDirectory()) {
-        // Directory asset (e.g. a top-level "drizzle" migrations folder) — the build's own
-        // tsc "assets" glob may already have copied it into dist under the same name, so this
-        // is a deliberate, idempotent re-sync rather than a redundant no-op: cpSync recursively
-        // overwrites file-for-file instead of copyFileSync's file-only semantics, which throws
-        // EISDIR the moment the destination is a directory (BUG: agent-store-tools/agent-mcp
-        // publish both have a top-level "drizzle" dir and failed here before this fix).
-        cpSync(from, to, { recursive: true });
-      } else {
-        copyFileSync(from, to);
-      }
+      // Re-runs of this copy overlap tasks that pack dist/ (see lib/sync-file.js). A directory asset (e.g.
+      // "drizzle") may already exist in dist from the build's own glob, so the sync is file by file.
+      syncCopy(from, to);
       console.log('asset ' + f + ' -> ' + projRoot + '/dist/' + basename(f));
     }
     rec.phase('copyAssets');
