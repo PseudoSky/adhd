@@ -48,10 +48,10 @@
     "publishedFromRef": "ce9046da8f459740b009e0e374d602443f9390ae"
   },
   "@adhd/agent-mcp": {
-    "version": "2.3.22",
-    "normalizedHash": "sha256:73af4df2effa36583e1352b0cb98844a4cd27be04e5816dc3aced425db1f1b59",
-    "publishedIntegrity": "sha512-JO4h39funZoKo00VZEim18N15kYgaFgxrufDbMz2YoT6u42hb2mNg8A2reSvnazyCjaTHs46KnPo+dHQXeut5w==",
-    "publishedFromRef": "ce9046da8f459740b009e0e374d602443f9390ae"
+    "version": "2.3.23",
+    "normalizedHash": "sha256:20ae730669cc1821526f9c7b09fffde2d6e91fa27fab7d79a5efd2cccaa0ae2b",
+    "publishedIntegrity": "sha512-javhzgE2rUsVxntqmhk8yc/KcYe81t8TRhwG38mN+Vssw+wBZG2MBL3f9/HkAhuYWuvxaq966WezaosP42L+/Q==",
+    "publishedFromRef": "6221d92db16a1db1bffe027a9a1152fc82f185df"
   },
   "@adhd/agent-plugin-budget": {
     "version": "0.2.11",

@@ -1,3 +1,16 @@
+## 2.3.23 (2026-12-30)
+
+### 🩹 Fixes
+
+- **release:** sync pnpm globals with the matching pnpm; keep local paths out of the agent-mcp bundle ([6221d92db](https://github.com/PseudoSky/adhd/commit/6221d92db))
+- **ci:** preserve pipeline input and verify sandbox isolation ([9c4322485](https://github.com/PseudoSky/adhd/commit/9c4322485))
+- **ci:** align Linux sandbox test prerequisites and assertions ([37a3e4850](https://github.com/PseudoSky/adhd/commit/37a3e4850))
+
+### ❤️ Thank You
+
+- pseudosky
+- Sky
+
 ## 2.3.22 (2026-12-28)
 
 ### 🩹 Fixes
