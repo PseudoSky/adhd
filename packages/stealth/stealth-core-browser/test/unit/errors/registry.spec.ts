@@ -4,7 +4,7 @@
  * classifier (ENOENT, EADDRINUSE).
  * Ticket 8468f7b1 · [prod-errors.1] [prod-errors.2] [prod-errors.8] · PA5.1 / PA5.4.
  * Pure: no I/O.
- * guards: names exactly the 36 failure modes: 5 environment, 14 library, 8 capture, 3 fingerprint, 6 lifecycle, in that order
+ * guards: names exactly the 40 failure modes: 5 environment, 14 library, 8 capture, 3 fingerprint, 6 lifecycle, 4 webauthn, in that order
  * tier: S
  * cites: 8468f7b1 [prod-errors.1] [prod-errors.2] [prod-errors.8]
  */
@@ -23,13 +23,14 @@ const LIBRARY = [
   'OPERATION_ABORTED', 'SELECTOR_TIMEOUT',
 ]
 const FINGERPRINT = ['FINGERPRINT_UNAVAILABLE', 'FINGERPRINT_PROFILE_UNKNOWN', 'FINGERPRINT_FAILED']
+const WEBAUTHN = ['WEBAUTHN_URL_REFUSED', 'WEBAUTHN_BUSY', 'PASSKEY_STORE_FAILED', 'PASSKEY_IMPORT_FAILED']
 
 describe('8468f7b1 [prod-errors.1] the ERROR_CODES registry (PA5.1)', () => {
-  it('names exactly the 36 failure modes: 5 environment, 14 library, 8 capture, 3 fingerprint, 6 lifecycle, in that order', () => {
-    expect([...ERROR_CODES]).toEqual([...ENVIRONMENT, ...LIBRARY, ...CAPTURE_ERROR_CODES, ...FINGERPRINT_ERROR_CODES, ...LIFECYCLE_ERROR_CODES])
+  it('names exactly the 40 failure modes: 5 environment, 14 library, 8 capture, 3 fingerprint, 6 lifecycle, 4 webauthn, in that order', () => {
+    expect([...ERROR_CODES]).toEqual([...ENVIRONMENT, ...LIBRARY, ...CAPTURE_ERROR_CODES, ...FINGERPRINT_ERROR_CODES, ...LIFECYCLE_ERROR_CODES, ...WEBAUTHN])
     expect(FINGERPRINT_ERROR_CODES).toEqual(FINGERPRINT)
-    expect(ERROR_CODES).toHaveLength(36)
-    expect(new Set(ERROR_CODES).size).toBe(36)
+    expect(ERROR_CODES).toHaveLength(40)
+    expect(new Set(ERROR_CODES).size).toBe(40)
   })
 
   it.each(ERROR_CODES)('%s carries its code and a remediation message that names a next step', (code) => {

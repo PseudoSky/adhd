@@ -70,9 +70,13 @@ export function nodeTooOldError(version: string): StealthSearchError {
   return searchError('NODE_TOO_OLD', `Node.js ${version} is too old; stealth-search needs Node.js 22.5 or newer`, { detail: { version } })
 }
 
+const KEPT_CORE_CODES: ReadonlySet<string> = new Set(['WEBAUTHN_URL_REFUSED', 'WEBAUTHN_BUSY', 'PASSKEY_STORE_FAILED', 'PASSKEY_IMPORT_FAILED', 'NAVIGATION_FAILED'])
+
 /** Any thrown value as a typed search error: a typed error stays itself, anything else becomes HOST_BOOT_FAILED. */
 export function asHostError(e: unknown): StealthSearchError {
   if (e instanceof StealthSearchError) return e
+  // A core failure of `auth` or `importPasskeys` keeps its own code, message and exit status.
+  if (e instanceof StealthCoreBrowserError && KEPT_CORE_CODES.has(e.code)) return e as unknown as StealthSearchError
   if (e !== null && typeof e === 'object' && isSearchErrorCode((e as { code?: unknown }).code)) {
     const t = e as { code: SearchErrorCode; message?: unknown; detail?: Record<string, unknown> }
     return new StealthSearchError(t.code, typeof t.message === 'string' ? t.message : String(t.code), { cause: e, ...(t.detail ? { detail: t.detail } : {}) })

@@ -8,10 +8,6 @@
       "description": "Pack and report only; publish nothing.",
       "default": false
     },
-    "otp": {
-      "type": "string",
-      "description": "npm one-time password (2FA)."
-    },
     "tag": {
       "type": "string",
       "description": "npm dist-tag to publish under (default: latest)."

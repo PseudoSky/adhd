@@ -58,6 +58,7 @@ const ROOT_EXPORTS = [
   'parsers',
   'shutdownChrome',
   'storage',
+  'webauthn',
 ];
 
 const MEMBERS: Record<string, string[]> = {

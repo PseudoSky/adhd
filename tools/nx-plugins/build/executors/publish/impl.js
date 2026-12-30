@@ -79,19 +79,15 @@
  * is still audit-logged; a FORCE flag with no reason is still refused (explicit
  * misuse), with the one-line fix printed.
  *
- * OTP / AUTH: `--otp=<code>`, else `NPM_CONFIG_OTP` / `npm_config_otp`, is handed
- * to npm via the ENVIRONMENT (`npm_config_otp`) — never argv, so it is not in
- * `ps` or the metrics label, and it is never logged. An EOTP / 401 / 403-2FA
- * failure fails fast (nx stops the graph) with `describeAuthFailure`'s
- * actionable message. An interactive prompt is not relied on: nx runs tasks
- * without a usable TTY for npm's prompt.
+ * AUTH / 2FA: there is no one-time-password option. When stealth-search is built, npm's web approval link is
+ * answered with a stored passkey (`lib/npm-web-approval.js`). Without it (CI), npm runs with its token, and an
+ * EOTP / 401 / 403-2FA failure fails fast with `describeAuthFailure`'s message.
  *
  * Versioning model: the source package.json `version` IS the release
  * version — bump it (via `version`) to cut a new release.
  *
  * Options (forwarded from `nx run-many -t publish --<opt>=<val>`):
  *   --dryRun         pack + report, publish nothing (cache is NOT written)
- *   --otp=<code>     npm one-time password (2FA); or NPM_CONFIG_OTP in the environment
  *   --tag=<dist-tag> publish under a dist-tag (default: latest)
  *   --access=<a>     npm access (default: public)
  */
@@ -110,6 +106,7 @@ const { verifyVersionRetrievable } = require('../../lib/publish-verify');
 const { unpublishedInternalDeps, formatUnpublished } = require('../../lib/internal-deps-published');
 const { reconcilePackage } = require('../reconcile/reconcile-core');
 const { withMetrics } = require('../../../lib/metrics');
+const { approvalCli, runNpmWithApproval } = require('../../lib/npm-web-approval');
 
 function sh(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: 'utf8', ...opts });
@@ -251,12 +248,11 @@ async function writeThroughCache(root, name, version, distDir, workDir, rec) {
 
 /**
  * Actionable guidance when `npm publish` fails for an AUTH reason, or null when
- * the failure is not auth-related. Never includes (and never receives) the OTP
- * or any token value — it only inspects npm's stderr for the failure class.
+ * the failure is not auth-related. Never includes (and never receives) any
+ * token value — it only inspects npm's stderr for the failure class.
  *
- * npm demands an OTP in three observed shapes: `EOTP` / "one-time password",
- * a 401 with `www-authenticate: OTP`, and the 403 "Two-factor authentication or
- * granular access token with bypass 2fa enabled is required to publish".
+ * npm asks for 2FA in three observed shapes: `EOTP`, a 401 with `www-authenticate: OTP`, and the 403
+ * "Two-factor authentication or granular access token with bypass 2fa enabled is required to publish".
  *
  * @param {string} stderr npm's stderr
  * @param {string} projectName nx project name (used to print the exact re-run line)
@@ -266,10 +262,9 @@ function describeAuthFailure(stderr, projectName) {
   const text = String(stderr || '');
   if (/EOTP|one-time password|two-factor authentication|bypass 2fa|\botp\b/i.test(text)) {
     return (
-      `npm requires a one-time password (2FA) to publish. Fix: re-run with the OTP in the environment — ` +
-      `NPM_CONFIG_OTP=<code> npx nx run ${projectName}:publish (or --otp=<code>; the value is handed to npm via ` +
-      `the environment and is never logged). An OTP is single-use and ~30s lived: for several packages use ` +
-      `--parallel=1, or publish with an npm automation / granular token that bypasses 2FA (NODE_AUTH_TOKEN or ~/.npmrc).`
+      `npm needs this publish approved (2FA). The approval is answered with a stored passkey when stealth-search is ` +
+      `built: npx nx run stealth-search:build-bin, register a passkey with \`stealth-search auth\`, then re-run ` +
+      `npx nx run ${projectName}:publish. See PUBLISHING.md.`
     );
   }
   if (/ENEEDAUTH|E401|need auth|must be logged in|not logged in|authentication required/i.test(text)) {
@@ -440,19 +435,17 @@ async function run(options, context) {
     const args = ['publish', distDir, '--access', access];
     if (options.tag) args.push('--tag', String(options.tag));
     if (options.dryRun) args.push('--dry-run');
-    // OTP goes to npm through the ENVIRONMENT (`npm_config_otp`), never argv:
-    // argv is visible in `ps` and is echoed into the metrics label below.
-    // Precedence: --otp task option, then NPM_CONFIG_OTP, then npm_config_otp.
-    const otp = options.otp || process.env.NPM_CONFIG_OTP || process.env.npm_config_otp;
-    const npmEnv = { ...process.env };
-    if (otp) npmEnv.npm_config_otp = String(otp);
+    // Built CLI that answers npm's web approval link with a stored passkey; null leaves npm run as before.
+    const cli = options.dryRun ? null : approvalCli(context.root);
 
     console.error(`publish: ${name}@${version}${options.dryRun ? ' [dry-run]' : ''} from ${relative(context.root, distDir)}`);
     // stdout stays inherited (a human watching a real publish sees npm's own
     // progress live); stderr is piped so a failure can be inspected here to
     // distinguish "genuinely failed" from "version already exists" and from
     // auth failures — and is echoed to our own stderr afterward either way.
-    const res = rec.time(`npm ${args.join(' ')}`, () => sh('npm', args, { stdio: ['inherit', 'inherit', 'pipe'], env: npmEnv }));
+    const res = cli
+      ? await runNpmWithApproval(args, { cli })
+      : rec.time(`npm ${args.join(' ')}`, () => sh('npm', args, { stdio: ['inherit', 'inherit', 'pipe'] }));
     rec.network('npm publish');
     if (res.stderr) process.stderr.write(res.stderr);
     const workDir = join(context.root, 'tmp', 'nx-build-publish', context.projectName);

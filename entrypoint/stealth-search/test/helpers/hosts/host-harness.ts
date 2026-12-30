@@ -71,9 +71,11 @@ export const SAMPLES: Record<(typeof OPERATION_NAMES)[number], unknown> = {
   shutdownChrome: { ok: true, running: false },
   listPageTargets: { targets: [{ id: 'tab-1', type: 'page', url: 'https://example.com/' }] },
   checkChromeActivity: { activePages: 0, pageTargets: [] },
+  auth: { outcome: 'signed', rpIds: ['example.com'], finalUrl: 'https://example.com/done' },
+  importPasskeys: { format: 'cdp', added: 1, updated: 0, rpIds: ['example.com'], skipped: [] },
 }
 
-/** Eleven fake verbs; each answers its SAMPLES document unless overridden. */
+/** One fake per operation; each answers its SAMPLES document unless overridden. */
 export function fakeVerbs(spy: SpyFactory, overrides: Partial<Record<(typeof OPERATION_NAMES)[number], (...args: never[]) => unknown>> = {}): FakeVerbs {
   const out: Record<string, (...args: never[]) => unknown> = {}
   for (const name of OPERATION_NAMES) {

@@ -1,0 +1,119 @@
+'use strict';
+/**
+ * Runs an npm command and, when npm asks for the account to be approved on the web, answers the link with a stored
+ * passkey through `stealth-search auth`. Without that CLI there is nothing to answer with, and callers run npm as usual.
+ */
+const { spawn, spawnSync } = require('node:child_process');
+const { cpSync, existsSync, renameSync, rmSync } = require('node:fs');
+const { join } = require('node:path');
+
+const SHIM = join(__dirname, 'npm-force-tty.cjs');
+// npm's security-key page needs this button pressed before it asks for the key. Override if npm redesigns the page.
+const DEFAULT_CLICK = '#main > div:nth-of-type(2) > section:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)';
+const LINK = /Authenticate your account at:\s+(https?:\/\/\S+)/;
+const APPROVE_TIMEOUT_MS = 120000;
+
+const PROJECT = 'entrypoint/stealth-search';
+// A private copy of the CLI: the project's own `build` empties its dist, which a release runs just before publishing.
+const SNAPSHOT = `${PROJECT}/tmp/approval-cli`;
+
+const inCi = (env) => Boolean(env.CI) && env.CI !== 'false';
+
+/**
+ * Compile the CLI into the snapshot. The project and its dependencies must already be built: the CLI reads the
+ * declarations and package.json that \`build\` leaves in dist, so the snapshot starts as a copy of it. Written beside the target and
+ * renamed, so a publish running in parallel never sees half a copy. @returns {boolean}
+ */
+function buildApprovalCli(workspaceRoot, env = process.env) {
+  const dist = join(workspaceRoot, PROJECT, 'dist');
+  if (inCi(env) || !existsSync(join(dist, 'api.d.ts'))) return false;
+  const final = join(workspaceRoot, SNAPSHOT);
+  const next = `${final}.${process.pid}`;
+  const run = (args) => spawnSync(process.execPath, args, { cwd: workspaceRoot, stdio: ['ignore', 'inherit', 'inherit'] }).status === 0;
+  rmSync(next, { recursive: true, force: true });
+  cpSync(dist, next, { recursive: true });
+  const built =
+    run(['node_modules/typescript/bin/tsc', '-p', `${PROJECT}/tsconfig.build-bin.json`, '--outDir', next, '--rootDir', PROJECT, '--baseUrl', PROJECT, '--composite', 'false', '--noEmitOnError']) &&
+    run([`${PROJECT}/scripts/bake-operations.mjs`, next]);
+  if (built) {
+    rmSync(final, { recursive: true, force: true });
+    try {
+      renameSync(next, final);
+    } catch {
+      // Another publish put its copy there first; that one serves.
+    }
+  }
+  rmSync(next, { recursive: true, force: true });
+  return existsSync(join(final, 'bin/cli.js'));
+}
+
+/** The CLI that answers approval links, building it if absent; null when there is none. Local releases only. */
+function approvalCli(workspaceRoot, env = process.env) {
+  if (inCi(env)) return null;
+  if (env.ADHD_NPM_APPROVE_CLI) return existsSync(env.ADHD_NPM_APPROVE_CLI) ? env.ADHD_NPM_APPROVE_CLI : null;
+  const cli = join(workspaceRoot, SNAPSHOT, 'bin/cli.js');
+  return existsSync(cli) || buildApprovalCli(workspaceRoot, env) ? cli : null;
+}
+
+function answer(cli, url, env) {
+  const args = [cli, 'auth', url, '--click', env.ADHD_NPM_APPROVE_CLICK || DEFAULT_CLICK, '--timeout-ms', String(APPROVE_TIMEOUT_MS)];
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (e) => resolve({ ok: false, detail: e.message }));
+    child.on('close', () => {
+      let result;
+      try {
+        result = JSON.parse(out);
+      } catch {
+        return resolve({ ok: false, detail: err.trim().slice(-600) || 'auth printed no result' });
+      }
+      if (result.outcome === 'signed') return resolve({ ok: true });
+      // The page's buttons and their selectors are what ADHD_NPM_APPROVE_CLICK needs if npm's page differs.
+      const controls = ((result.page && result.page.controls) || []).map((c) => `\n  ${c.text}: ${c.selector}`).join('');
+      resolve({ ok: false, detail: `${result.outcome}: ${result.hint || ''} (page: ${(result.page && result.page.title) || result.finalUrl})${controls}` });
+    });
+  });
+}
+
+/** @returns {Promise<{status: number, stderr: string}>} the shape of the spawnSync result the executor reads */
+function runNpmWithApproval(args, { cli, env = process.env }) {
+  const npmEnv = {
+    ...env,
+    npm_config_browser: 'false',
+    npm_config_color: 'false',
+    npm_config_progress: 'false',
+    NODE_OPTIONS: `${env.NODE_OPTIONS || ''} --require "${SHIM}"`.trim(),
+  };
+  return new Promise((resolve) => {
+    const npm = spawn('npm', args, { stdio: ['ignore', 'pipe', 'pipe'], env: npmEnv });
+    let stdout = '';
+    let stderr = '';
+    let approval = null;
+    npm.stdout.on('data', (d) => {
+      process.stdout.write(d);
+      stdout += d;
+      const link = !approval && LINK.exec(stdout);
+      if (!link) return;
+      console.error('publish: npm asked for approval; answering it with the stored passkey');
+      // auth runs with the caller's environment, not npm's.
+      approval = answer(cli, link[1], env).then((r) => {
+        // npm polls its link for as long as it is allowed to; an unanswered one would hang the release.
+        if (!r.ok) npm.kill();
+        return r;
+      });
+    });
+    npm.stderr.on('data', (d) => (stderr += d));
+    npm.on('error', (e) => resolve({ status: 1, stderr: e.message }));
+    npm.on('close', async (code) => {
+      const r = approval ? await approval : null;
+      if (r && !r.ok) stderr += `\npublish: the passkey approval failed: ${r.detail}\n`;
+      resolve({ status: code === null ? 1 : code, stderr });
+    });
+  });
+}
+
+module.exports = { approvalCli, buildApprovalCli, runNpmWithApproval, DEFAULT_CLICK };

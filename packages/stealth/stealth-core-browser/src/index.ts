@@ -16,6 +16,7 @@ export * as lifecycle from './lib/lifecycle/index.js'
 export * as recording from './lib/recording/index.js'
 export * as fingerprint from './lib/fingerprint/index.js'
 export * as endpoint from './lib/endpoint.js'
+export * as webauthn from './lib/webauthn/index.js'
 
 export * from './api.js'
 export * from './errors.js'

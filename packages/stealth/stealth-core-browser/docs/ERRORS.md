@@ -83,3 +83,12 @@ The codes below are listed in the order of `ERROR_CODES`.
 | `LAUNCH_CIRCUIT_OPEN` | 63 | Three launches failed within 60 s; the breaker refuses until detail.retryAfterMs has passed. | Fix the launch error and retry after retryAfterMs. |
 | `REAPER_UNAVAILABLE` | 64 | The idle reaper for the port could not be started. | Use a private state directory (mode 0700, own user) so the reaper can start. |
 | `ISOLATED_CONTEXT_FAILED` | 65 | Opening an isolated page failed; the context was disposed. | Check that Chrome is reachable and retry opening the page. |
+
+## WebAuthn
+
+| Code | Exit | When | Next step |
+|---|---|---|---|
+| `WEBAUTHN_URL_REFUSED` | 80 | The URL is not https, nor http on loopback. | Pass an https URL, or an http URL on localhost. |
+| `WEBAUTHN_BUSY` | 81 | Another authentication held the lock for too long. | Wait for the other authentication to finish, or remove the lock file if its process is gone. |
+| `PASSKEY_STORE_FAILED` | 82 | The passkey store or its key could not be read or written. | Check the permissions of the store directory and key file, and that the key is the one the store was written with. |
+| `PASSKEY_IMPORT_FAILED` | 83 | The import file could not be read or is not a supported export. | Export the passkeys as unencrypted JSON (CDP credential list, Bitwarden or CXF) and retry. |

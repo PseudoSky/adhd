@@ -452,7 +452,7 @@ test('run-release.mjs: ALL version waves settle before GATE 1, and GATE 1 runs o
 test('run-release.mjs: --dry-run shares the real code path, runs version/publish in dry-run mode, and skips sync-global and the smoke', () => {
   assert.match(source, /process\.argv\.includes\('--dry-run'\)/);
   assert.match(source, /process\.env\.ADHD_NX_VERSION_DRY_RUN = '1'/);
-  assert.match(source, /runWaves\('publish', 'publish', waves, \[\.\.\.\(DRY_RUN \? \['--dryRun'\] : \[\]\), \.\.\.\(CONFIGURATION \? \[CONFIGURATION\] : \[\]\)\]\)/);
+  assert.match(source, /runWaves\('publish', 'publish', waves, \[\.\.\.oneApprovalAtATime, \.\.\.\(DRY_RUN \? \['--dryRun'\] : \[\]\), \.\.\.\(CONFIGURATION \? \[CONFIGURATION\] : \[\]\)\]\)/);
   const dryExit = source.indexOf('if (DRY_RUN) {', source.indexOf("runWaves('publish', 'publish', waves"));
   const sync = source.indexOf("run('sync-global (global CLI shims -> published artifacts)'");
   assert.ok(dryExit !== -1 && dryExit < sync, 'the dry-run exit must come before sync-global and the smoke');
@@ -484,4 +484,15 @@ test('run-release.mjs: --configuration=<name> is forwarded to every publish wave
   assert.match(source, /const CONFIGURATION = \(process\.argv\.find\(\(a\) => a\.startsWith\('--configuration='\)\)/);
   const uses = source.match(/CONFIGURATION \? \[CONFIGURATION\]/g) || [];
   assert.equal(uses.length, 1, 'CONFIGURATION must be forwarded only on the publish waves');
+});
+
+// --- Passkey approval: local publishes run one at a time ---
+test('run-release.mjs: a local (non-CI, non-dry-run) publish wave runs with --parallel=1', () => {
+  const decl = source.match(/const oneApprovalAtATime = (.*);/);
+  assert.ok(decl, 'expected the publish phase to decide its parallelism');
+  const argsFor = (DRY_RUN, env) => new Function('DRY_RUN', 'process', `return ${decl[1]};`)(DRY_RUN, { env });
+  assert.deepEqual(argsFor(false, {}), ['--parallel=1']);
+  assert.deepEqual(argsFor(false, { CI: 'true' }), []);
+  assert.deepEqual(argsFor(true, {}), []);
+  assert.match(source, /runWaves\('publish', 'publish', waves, \[\.\.\.oneApprovalAtATime,/);
 });

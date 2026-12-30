@@ -196,8 +196,12 @@ describe('scope isolation — real Environment instances, real temp filesystem r
   it('buildBacklogEnv namespace precedence: explicit param wins over an ambient leaked ADHD_ROOT/ADHD_BACKLOG_SCOPE, landing under backlog/test/… not backlog/production/…', () => {
     const prevRoot = process.env['ADHD_ROOT'];
     const prevScope = process.env['ADHD_BACKLOG_SCOPE'];
+    // A direct `db.path` redirect wins over every namespace, so an inherited one
+    // would make this test report the caller's store instead of the namespace's.
+    const prevDbPath = process.env['ADHD_BACKLOG_DATABASE_PATH'];
     let strayRoot: string | undefined;
     try {
+      delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
       // Simulate exactly the kind of leaked ambient state this task's own
       // brief describes: a stray ADHD_ROOT + scope var already set in the
       // process's own env, NOT passed as an explicit function parameter.
@@ -231,6 +235,9 @@ describe('scope isolation — real Environment instances, real temp filesystem r
       else process.env['ADHD_ROOT'] = prevRoot;
       if (prevScope === undefined) delete process.env['ADHD_BACKLOG_SCOPE'];
       else process.env['ADHD_BACKLOG_SCOPE'] = prevScope;
+      if (prevDbPath === undefined)
+        delete process.env['ADHD_BACKLOG_DATABASE_PATH'];
+      else process.env['ADHD_BACKLOG_DATABASE_PATH'] = prevDbPath;
       if (strayRoot) rmSync(strayRoot, { recursive: true, force: true });
     }
   });

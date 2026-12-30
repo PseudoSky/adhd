@@ -2,7 +2,7 @@
 
 > Search and read the web through your own Chrome, as a CLI or MCP server, with typed errors and a tripwire.
 
-Twelve providers, eleven operations, two bins: `stealth-search` and `stealth-search-mcp`. Ask for hits from DuckDuckGo, GitHub, npm, arXiv and more, or read any URL as markdown. The work runs in a real Chrome profile that you own, on your machine.
+Twelve providers, eleven operations (plus two command-line passkey commands), two bins: `stealth-search` and `stealth-search-mcp`. Ask for hits from DuckDuckGo, GitHub, npm, arXiv and more, or read any URL as markdown. The work runs in a real Chrome profile that you own, on your machine.
 
 Install with `pnpm add @adhd/stealth-search`. Node.js 22.5 or newer. macOS is the supported platform.
 
@@ -70,6 +70,36 @@ After `pnpm add`, the bins live in `node_modules/.bin`. Use an absolute path, or
 Every MCP tool takes its input wrapped in `data`. A `tools/call` for a DuckDuckGo search looks like this:
 
 `{"method":"tools/call","params":{"name":"stealth_search","arguments":{"data":{"provider":"duckduckgo","query":"headless chrome detection","qualifier":"site:developer.chrome.com"}}}}`
+
+## Passkeys (WebAuthn)
+
+`auth` opens any https (or localhost) page that asks for a passkey and answers it with a virtual authenticator. It uses
+the same Chrome profile and port as search and `launchChrome`. Both commands are command line only; the MCP
+server does not offer them.
+
+The full capture, import, troubleshooting and security guide is [docs/PASSKEYS.md](docs/PASSKEYS.md).
+
+- **Register once:** `stealth-search auth <url> --visibility foreground`. Sign in, add a security key, finish every step the site asks for, then close the window.
+  Stay in the tab that opens: a new tab or popup has no virtual key. The store is checked before the window opens, the
+  key is saved as soon as it is created, and `registered` is reported only once it is on disk. Then check that the site
+  lists it: the tool cannot see whether the site kept it.
+- **Use it:** `stealth-search auth <url>`. Add `--click <selector>` if the page needs a button press first.
+- **Import:** `stealth-search importPasskeys <file>` reads an unencrypted CDP credential list, Bitwarden JSON export or
+  FIDO CXF document. Delete the export afterwards.
+
+The outcome is `registered`, `signed`, `needs_action` or `closed`. `needs_action` returns after the deadline
+(`--timeout-ms`) with the page's visible fields, buttons and text, so you can see what to click or fill. Field values are
+never returned, and that page text is untrusted content. `signed` means the browser answered; it does not prove the site
+accepted the answer.
+
+While `auth` runs, the tab sees only the virtual authenticator: a hardware key or Touch ID does not work in that window.
+If signing in needs one of those, sign in first with
+`stealth-search launchChrome`.
+
+**Security.** The sites you sign in to for `auth` are signed in for every other operation too, so a page read with
+`search` or `fetch` in the browser can be read as you. Whoever can run `auth` as you can approve requests for every site you registered, including a request
+someone else started and sent you as a link. Passkeys are stored encrypted in `~/.adhd/stealth-browser/webauthn`, but the
+key sits beside the data unless you move it with `--key-file`, and neither protects against programs running as you.
 
 ## Features
 

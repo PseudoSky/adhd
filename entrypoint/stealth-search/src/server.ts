@@ -50,7 +50,7 @@ import { tracingPlugin } from './tracing.js'
 /** The apigen namespace of every operation (first segment of every MCP tool name). */
 export const STEALTH_NAMESPACE = 'stealth'
 
-/** The eleven operations, in `--help` order. */
+/** The operations, in `--help` order. */
 export const OPERATION_NAMES = [
   'search',
   'listProviders',
@@ -58,6 +58,8 @@ export const OPERATION_NAMES = [
   'tripwireStatus',
   'clearTripwire',
   'getPageContext',
+  'auth',
+  'importPasskeys',
   'chromeStatus',
   'launchChrome',
   'shutdownChrome',
@@ -83,7 +85,15 @@ export const OPERATION_DESCRIPTIONS: Readonly<Record<OperationName, string>> = {
   shutdownChrome: 'Soft-shutdown the managed Chrome: close it only when it is genuinely idle, deferring to other sessions and open web pages.',
   listPageTargets: 'List the open page targets (tabs) of the controlled Chrome with their target ids and URLs.',
   checkChromeActivity: 'Check whether Chrome is in use right now: open web pages and the most recent history visit, to avoid disturbing a human session.',
+  auth: 'Open a page that asks for a passkey (WebAuthn) and answer it with a stored one. To capture a new passkey: run auth <url> --visibility foreground, sign in, add a security key in the site settings, finish every step the site asks for, then close the window. Stay in the tab that opens (a new tab or popup has no virtual key, and Touch ID or hardware keys do not work there). Outcome registered means the key is saved; check the site lists it. When no passkey is used in time, returns the page fields and buttons.',
+  importPasskeys: 'Save the passkeys of an unencrypted export (CDP credential list, Bitwarden JSON or CXF) into the encrypted passkey store.',
 }
+
+/**
+ * Served by the command line and never as MCP tools: an agent that reads web pages must not be able to be talked into
+ * approving a link or importing a key file through a tool call.
+ */
+export const CLI_ONLY_OPERATIONS: readonly OperationName[] = ['auth', 'importPasskeys']
 
 /** Operations whose input the composed schema REQUIRES, so a call that omits it is rejected before the function runs. */
 const EXPLICIT_INPUT_OPERATIONS: readonly OperationName[] = ['launchChrome']
@@ -368,6 +378,18 @@ export async function buildStealthSearchPackage(options: BuildPackageOptions = {
     operations,
     surface,
     toolDescriptions,
+  }
+}
+
+/** The package as the MCP host serves it: the command-line-only operations are removed from every part of it. */
+export function withoutCliOnly(built: StealthSearchPackage): StealthSearchPackage {
+  const hidden = new Set<string>(CLI_ONLY_OPERATIONS)
+  const keep = <T,>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([name]) => !hidden.has(name)))
+  return {
+    pkg: { ...built.pkg, schemas: keep(built.pkg.schemas), ...(built.pkg.fns ? { fns: keep(built.pkg.fns) } : {}) },
+    operations: built.operations.filter((op) => !hidden.has(operationName(op))),
+    surface: built.surface.filter((s) => !hidden.has(s.operation)),
+    toolDescriptions: keep(built.toolDescriptions),
   }
 }
 
@@ -735,7 +757,7 @@ export async function startMcpHost(settings: HostSettings, deps: McpHostDeps = {
   const build = deps.build ?? buildStealthSearchPackage
   let built: StealthSearchPackage
   try {
-    built = await build({ cacheFile: join(settings.dataDir, 'cache', 'operations.json') })
+    built = withoutCliOnly(await build({ cacheFile: join(settings.dataDir, 'cache', 'operations.json') }))
   } catch (e) {
     // A failed build must not leave hooks, listeners and a pid behind for an in-process retry.
     uninstall()

@@ -142,6 +142,7 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { planRelease } = require('../../lib/release-plan.js');
+const { buildApprovalCli } = require('../../lib/npm-web-approval.js');
 
 // `--dry-run`: the same flow, with version/publish in their dry-run modes and no sync-global / smoke. One code path
 // for `pnpm release` and `pnpm release:dry`, so the dry run cannot drift from the real one.
@@ -286,6 +287,11 @@ function main() {
       return;
     }
 
+    // Local releases approve each publish with a passkey (see PUBLISHING.md). Refresh that CLI from current source; in
+    // CI and dry runs this does nothing. A failure leaves npm to run as before and report why it could not publish.
+    if (!DRY_RUN && !process.env.CI && run('approval CLI libraries', 'pnpm', ['nx', 'run', 'stealth-search:build']) === 0) {
+      if (!buildApprovalCli(workspaceRoot)) console.error('run-release: the passkey approval CLI did not build');
+    }
   }
 
   // Version phase, in dependency waves over the pending set, BEFORE GATE 1 (DEBT-RELEASE-GATE1-STALE-DISK-VERSION-001:
@@ -319,7 +325,10 @@ function main() {
   // code captured, never thrown. GATE 2 below must run regardless of what
   // happens here (BUG-003).
   // Publish waves: a dependency is on the registry before any dependent publishes. A failed wave stops the rest.
-  const publishExit = runWaves('publish', 'publish', waves, [...(DRY_RUN ? ['--dryRun'] : []), ...(CONFIGURATION ? [CONFIGURATION] : [])]);
+  // A local publish asks the operator's passkey to approve it, one browser at a time. Publishing a wave one package
+  // at a time keeps a large wave from timing out while it queues for that browser. CI and dry runs ask for nothing.
+  const oneApprovalAtATime = !DRY_RUN && !process.env.CI ? ['--parallel=1'] : [];
+  const publishExit = runWaves('publish', 'publish', waves, [...oneApprovalAtATime, ...(DRY_RUN ? ['--dryRun'] : []), ...(CONFIGURATION ? [CONFIGURATION] : [])]);
   const publishOk = publishExit === 0;
 
   if (PUBLISH_ONLY) {

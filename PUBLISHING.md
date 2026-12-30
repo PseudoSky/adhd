@@ -81,7 +81,64 @@ Consequences for releasing:
 ## Prerequisites
 
 - `npm login` — confirm with `npm whoami`
-- npm account must have 2FA enabled; use an **automation token** for CI (bypasses OTP), or have your authenticator app ready for local publishes
+- npm account must have 2FA enabled. Local publishes are approved with a **passkey** (below); CI publishes with its `NPM_TOKEN`
+
+### Passkey approval (local publishes)
+
+npm asks for every publish to be approved on the web. Locally, the `publish` task hands npm's approval link to
+`stealth-search auth`, which answers it with a passkey captured once on this machine. No terminal, typing or one-time
+code is needed. How passkeys, capture and `auth` work: [the stealth-search passkey guide](entrypoint/stealth-search/docs/PASSKEYS.md).
+
+This is **local only**. With `CI` set it is off, and CI is not set up for it.
+
+#### One-time capture for npm
+
+1. Build the CLI: `npx nx run stealth-search:build-bin`.
+2. Capture the passkey:
+
+   ```bash
+   node entrypoint/stealth-search/dist/bin/cli.js auth https://www.npmjs.com/login --visibility foreground --timeout-ms 900000
+   ```
+
+3. In the window: sign in to npm, open your account's two-factor authentication settings, add a **security key**, finish
+   every step, then close the window. The command reports `registered` with `npmjs.com` in `rpIds`.
+4. Check that npm lists the new key.
+
+The browser profile must stay signed in to npm. If it is signed out, `auth` reports `needs_action` with a password
+field: repeat step 2 and sign in.
+
+#### Check it works
+
+Run `npm login --auth-type=web`, copy the URL it prints, and in a second terminal:
+
+```bash
+node entrypoint/stealth-search/dist/bin/cli.js auth '<that URL>' \
+  --click '#main > div:nth-of-type(2) > section:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)'
+npm whoami
+```
+
+#### Release locally
+
+```bash
+npm whoami            # an npm session is still required; the passkey only approves each publish
+pnpm release:pending  # what will be released
+pnpm release:dry      # asks for no approval
+pnpm release          # approves each publish with the passkey
+pnpm release:commit   # commit the version bumps and published-state.json, then push
+```
+
+A local release publishes one package at a time within each wave, because one browser answers one approval at a time.
+`pnpm release` keeps its own copy of the CLI in `entrypoint/stealth-search/tmp/approval-cli` (the project's `build`
+empties `dist`) and refreshes it on every run. A single package: `npx nx run <project>:publish`.
+
+#### When an approval fails
+
+The publish task stops npm and prints the outcome, a hint and the page's buttons with their selectors.
+
+| Variable | Use |
+| --- | --- |
+| `ADHD_NPM_APPROVE_CLICK` | CSS selector of npm's security-key button, if npm redesigns the page. |
+| `ADHD_NPM_APPROVE_CLI` | A different built CLI. |
 
 ---
 
@@ -94,7 +151,6 @@ pnpm release:pending             # the projects that need a release, from git + 
 pnpm release:dry                 # the same flow as `pnpm release` with version/publish in dry-run mode (writes/publishes nothing)
 pnpm release                     # build + version changed packages + publish everything not on npm
 npx nx run-many -t version --bump=minor    # bump changed packages minor instead of patch
-npx nx run-many -t publish --otp=123456    # supply an npm one-time password (2FA)
 npx nx run-many -t publish --projects=agent-mcp,apigen-cli   # a subset
 npx nx run apigen-cli:publish              # a single package
 
@@ -148,7 +204,7 @@ Exit code is the gate: `0` = everything versioned/published or skipped; non-zero
 
 **Versioning model:** automatic, registry-driven. A package bumps only when its own built artifact differs from what's published (external-dep/metadata/code changes count; a dependency's version moving does **not** — caret ranges absorb that at install time). Brand-new packages publish at their current version. To force a level, `--bump=minor|major`; to version one package, `nx run <project>:version`.
 
-> **OTP + parallelism:** `nx run-many` publishes in parallel. If your npm 2FA rejects a reused OTP across parallel publishes, serialize with `--parallel=1` (or use an npm **automation token**, which needs no OTP).
+> **Approval + parallelism:** one browser answers one approval at a time, so a local `pnpm release` publishes a wave one package at a time.
 
 > **Related, but not a publish step — `lint` is now self-healing for dependency-range drift**
 > (BUILD-TOOLING-VERSION-SYNC-DEPS-001). Every project's `lint` target `dependsOn: ["sync-deps"]`
@@ -340,7 +396,7 @@ npx nx build <name> && npx nx test <name>
 # files:["dist","CHANGELOG.md"] + npm's always-included README — so publish the
 # project dir itself, NOT a repo-root dist path:
 npm publish <projectRoot> --access public   # e.g. packages/agent/agent-base-types
-# If prompted for OTP: add --otp=<code>
+# npm asks for approval on the web; see "Passkey approval" above
 ```
 
 </details>
@@ -495,8 +551,8 @@ the registry first (identical to what npm holds -> successful no-op; built conte
 differs or never published -> publish; same version but different content with no
 bump -> fails loudly telling you to run `nx run <p>:version`). The release manifest
 is now only an advisory scope note on a real publish; scoping a release (cost) and ordering it is
-`run-release.mjs`'s job via `planRelease`. OTP: `NPM_CONFIG_OTP=<code> npx nx run <p>:publish`
-(or `--otp=<code>`) is passed to npm through the environment, never logged. That required shape is asserted by
+`run-release.mjs`'s job via `planRelease`. A local publish is approved with a passkey
+([Passkey approval](#passkey-approval-local-publishes)); no one-time code is accepted. That required shape is asserted by
 `tools/nx-plugins/build/ci-publish-wiring.spec.mjs`.
 
 `tools/nx-plugins/build/executors/publish/release-publish.mjs` is RETIRED — its own
@@ -573,7 +629,7 @@ see `BUG-BACKLOG-MCP-CLI-SPLIT-BRAIN-001`. When verifying a fix, state which bin
 | Error                                                                                                                              | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `You cannot publish over the previously published versions`                                                                        | `version`'s bump decision should have caught this — `isPublished(name, version)` in `publish/impl.js` also independently no-op-skips anything already on the registry, so this means the two disagree. Check `npm view @adhd/<name> versions` against the source `package.json` version; if they already match, `publish` should have skipped it silently (`already on npm — skipping`) rather than erroring — investigate why it tried to publish at all.                                                                                                                                                                                                                                                                                                      |
-| `EOTP`                                                                                                                             | Need OTP from authenticator app (`nx run <project>:publish --otp=<code>`), or switch to an npm **automation token** (bypasses OTP).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `EOTP`                                                                                                                             | npm wants the publish approved and nothing answered. Locally, capture the passkey and build the CLI ([Passkey approval](#passkey-approval-local-publishes)); CI uses an npm **automation token**. |
 | `E401 Unauthorized`                                                                                                                | Run `npm login` first (`npm whoami` to confirm).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `version: no built dist at .../dist — this target dependsOn build.`                                                                | `version` (and `dist-manifest`, `assets`) all `dependsOn: ["build"]` — if you invoke one directly without the graph resolving its dependencies (rare; `nx run <project>:version` normally pulls `build` in automatically), run `npx nx build <project>` first and check for a real build error.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `assets: no dist for <project> (build first)`                                                                                      | Same as above — `assets` also `dependsOn: ["build"]`; the target ran before a dist existed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |

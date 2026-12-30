@@ -1,8 +1,8 @@
 /**
- * guards: the eleven-verb surface gains an extra export, a multi-argument verb, a chromePath or extraArgs option, or returns a cookie value
+ * guards: the thirteen-verb surface gains an extra export, a multi-argument verb, a chromePath or extraArgs option, or returns a cookie value
  * tier: S
  * cites: ticket 8468f7b1 [search-verbs.1] [search-verbs.2] [search-verbs.3]
- * The eleven-verb surface: exactly the eleven function exports, every verb takes at most one JSON input
+ * The thirteen-verb surface: exactly the thirteen function exports, every verb takes at most one JSON input
  * object, `SearchInput` carries the enums and no optional boolean, `launchChrome` has no `chromePath` or
  * `extraArgs`, and `getPageContext` returns cookie names and counts but never a value.
  *
@@ -33,7 +33,7 @@ import { hitlResponse, makeFakeCore, response, scriptedEngine } from '../../help
 const srcDir = path.resolve(__dirname, '..', '..', '..', 'src')
 const read = (rel: string): string => fs.readFileSync(path.join(srcDir, rel), 'utf8')
 
-const ELEVEN = ['search', 'listProviders', 'describeProvider', 'tripwireStatus', 'clearTripwire', 'chromeStatus', 'launchChrome', 'shutdownChrome', 'listPageTargets', 'checkChromeActivity', 'getPageContext']
+const ALL = ['search', 'listProviders', 'describeProvider', 'tripwireStatus', 'clearTripwire', 'chromeStatus', 'launchChrome', 'shutdownChrome', 'listPageTargets', 'checkChromeActivity', 'getPageContext', 'auth', 'importPasskeys']
 
 beforeEach(() => {
   core.getPageContext.mockReset()
@@ -44,18 +44,18 @@ afterEach(() => {
   configureSearch()
 })
 
-describe('api exports exactly the eleven tools, each taking at most one input object [search-verbs.2]', () => {
-  it('the function exports are exactly the eleven tools: no shutdownSearchChrome, no providerUsage', () => {
+describe('api exports exactly the thirteen tools, each taking at most one input object [search-verbs.2]', () => {
+  it('the function exports are exactly the thirteen tools: no shutdownSearchChrome, no providerUsage', () => {
     const fns = Object.entries(api)
       .filter(([, v]) => typeof v === 'function')
       .map(([k]) => k)
       .sort()
-    expect(fns).toEqual([...ELEVEN].sort())
+    expect(fns).toEqual([...ALL].sort())
     expect(fns).not.toContain('shutdownSearchChrome')
     expect(fns).not.toContain('providerUsage')
   })
 
-  it.each(ELEVEN)('%s takes at most one JSON input object (arity <= 1)', (name) => {
+  it.each(ALL)('%s takes at most one JSON input object (arity <= 1)', (name) => {
     const fn = (api as unknown as Record<string, (...a: unknown[]) => unknown>)[name]
     expect(typeof fn).toBe('function')
     expect(fn?.length).toBeLessThanOrEqual(1)

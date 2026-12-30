@@ -59,6 +59,11 @@ export const ERROR_CODES = [
   'LAUNCH_CIRCUIT_OPEN',
   'REAPER_UNAVAILABLE',
   'ISOLATED_CONTEXT_FAILED',
+  // webauthn
+  'WEBAUTHN_URL_REFUSED',
+  'WEBAUTHN_BUSY',
+  'PASSKEY_STORE_FAILED',
+  'PASSKEY_IMPORT_FAILED',
 ] as const
 
 /** One member of `ERROR_CODES`. */
@@ -110,6 +115,10 @@ const REMEDIATION: Record<ErrorCode, string> = {
   LAUNCH_CIRCUIT_OPEN: 'Fix the launch error and retry after retryAfterMs.',
   REAPER_UNAVAILABLE: 'Use a private state directory (mode 0700, own user) so the reaper can start.',
   ISOLATED_CONTEXT_FAILED: 'Check that Chrome is reachable and retry opening the page.',
+  WEBAUTHN_URL_REFUSED: 'Pass an https URL, or an http URL on localhost.',
+  WEBAUTHN_BUSY: 'Wait for the other authentication to finish, or remove the lock file if its process is gone.',
+  PASSKEY_STORE_FAILED: 'Check the permissions of the store directory and key file, and that the key is the one the store was written with.',
+  PASSKEY_IMPORT_FAILED: 'Export the passkeys as unencrypted JSON (CDP credential list, Bitwarden or CXF) and retry.',
 }
 
 /** The process exit status a host uses for each code (0 and 1 are left to the host). */
@@ -150,6 +159,10 @@ const EXIT_CODES: Record<ErrorCode, number> = {
   LAUNCH_CIRCUIT_OPEN: 63,
   REAPER_UNAVAILABLE: 64,
   ISOLATED_CONTEXT_FAILED: 65,
+  WEBAUTHN_URL_REFUSED: 80,
+  WEBAUTHN_BUSY: 81,
+  PASSKEY_STORE_FAILED: 82,
+  PASSKEY_IMPORT_FAILED: 83,
 }
 
 /** True when `code` is a registry code. */

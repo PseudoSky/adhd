@@ -137,6 +137,8 @@ A remote Chrome is allowed once, by the host process, never by a verb input ([ex
 endpoint.configureEndpointPolicy({ allowHosts: [remoteHost] })
 ```
 
+The `webauthn` namespace answers or registers passkeys on a dedicated Chrome profile (`webauthn.authenticate`) and imports them (`webauthn.importPasskeyFile`); see the passkeys section of the [`@adhd/stealth-search` README](../../../entrypoint/stealth-search/README.md).
+
 ## Stability
 
 The package is 0.x. Only the six verbs and their types are stable. The root namespaces `cdp`, `storage`, `capture`, `parsers`, `chromeManager`, `lifecycle`, `recording`, `endpoint` and `fingerprint` are experimental until 1.0, so their members may change in a minor release. There is no legacy subpath: everything is imported from `@adhd/stealth-core-browser`.

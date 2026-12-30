@@ -2,7 +2,7 @@
  * guards: the apigen package misses a verb, mis-inlines a $ref, or the operations cache is stale or rebuilt needlessly
  * tier: S
  * cites: ticket 8468f7b1 [audit-fixes.1] [search-hosts.4] [search-hosts.7] [search-hosts.8] [search-hosts.16] [resolve-findings.4]
- * The apigen package of the eleven verbs both hosts serve: extraction from `src/api.ts`, $ref
+ * The apigen package of the thirteen verbs both hosts serve: extraction from `src/api.ts`, $ref
  * resolution inside each schema, naming, descriptions, the launchChrome hardening and the operations cache. Ticket
  * 8468f7b1 · plan state search-hosts.
  *
@@ -23,7 +23,7 @@ import { API_SOURCE, BUILD_TIMEOUT_MS, fakeVerbs, packageFor } from '../../helpe
 const scratch = mkdtempSync(join(tmpdir(), 'stealth-search-package-spec-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 
-describe('the package of the eleven verbs [search-hosts.4] [search-hosts.8]', () => {
+describe('the package of the thirteen verbs [search-hosts.4] [search-hosts.8]', () => {
   let built: StealthSearchPackage
   // One build shared by the whole block, made before any test runs, so every test passes in isolation.
   beforeAll(async () => {
@@ -31,7 +31,7 @@ describe('the package of the eleven verbs [search-hosts.4] [search-hosts.8]', ()
   }, BUILD_TIMEOUT_MS)
 
   it(
-    'extracts exactly the eleven verbs of src/api.ts, in help order, with whole-verb MCP names stealth_<verb> and the apigen CLI route `stealth <verb>` (the host takes the bare verb)',
+    'extracts exactly the thirteen verbs of src/api.ts, in help order, with whole-verb MCP names stealth_<verb> and the apigen CLI route `stealth <verb>` (the host takes the bare verb)',
     async () => {
       expect(built.surface.map((s) => s.operation)).toEqual([...OPERATION_NAMES])
       expect(built.surface.map((s) => s.mcpTool)).toEqual(OPERATION_NAMES.map((n) => `stealth_${n}`))
@@ -121,8 +121,8 @@ describe('the operations cache [search-hosts.16]', () => {
       const cacheFile = join(scratch, 'cache', 'operations.json')
       const first = await buildStealthSearchPackage({ apiSource: API_SOURCE, verbs: fakeVerbs(vi.fn), cacheFile })
       const cached = JSON.parse(readFileSync(cacheFile, 'utf8')) as { key: string; operations: Array<{ id: string }> }
-      expect(cached.operations).toHaveLength(11)
-      expect(first.surface).toHaveLength(11)
+      expect(cached.operations).toHaveLength(13)
+      expect(first.surface).toHaveLength(13)
       // A hit: keep the key, mark the first operation, and see the mark come back.
       const marked = cached.operations.map((o, i) => (i === 0 ? { ...o, marked: true } : o))
       writeFileSync(cacheFile, JSON.stringify({ key: cached.key, operations: marked }))
@@ -135,7 +135,7 @@ describe('the operations cache [search-hosts.16]', () => {
       expect((JSON.parse(readFileSync(cacheFile, 'utf8')) as { key: string }).key).toBe(cached.key)
       // A corrupt cache is a miss, not a failure.
       writeFileSync(cacheFile, '{not json')
-      expect((await buildStealthSearchPackage({ apiSource: API_SOURCE, verbs: fakeVerbs(vi.fn), cacheFile })).surface).toHaveLength(11)
+      expect((await buildStealthSearchPackage({ apiSource: API_SOURCE, verbs: fakeVerbs(vi.fn), cacheFile })).surface).toHaveLength(13)
     },
     BUILD_TIMEOUT_MS
   )
