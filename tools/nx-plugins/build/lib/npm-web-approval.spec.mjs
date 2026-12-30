@@ -158,7 +158,7 @@ test('no CLI, or a CI run, means no approval', () => {
   );
 });
 
-test('a CLI snapshot older than the built project is rebuilt; with no build, it is kept', () => {
+test('the CLI snapshot follows the sources, not the build output a release keeps writing', () => {
   const root = mkdtempSync(join(tmpdir(), 'npm-approval-snapshot-'));
   try {
     const put = (path, text) => {
@@ -166,29 +166,41 @@ test('a CLI snapshot older than the built project is rebuilt; with no build, it 
       writeFileSync(join(root, path), text);
     };
     const project = 'entrypoint/stealth-search';
-    // Stands in for tsc: the compiled CLI carries whatever the built project holds now, and counts the compiles.
+    // Stands in for tsc: the compiled CLI carries the source as it is now, and counts the compiles.
     put(
       'node_modules/typescript/bin/tsc',
       `const fs = require('node:fs');
        const out = process.argv[process.argv.indexOf('--outDir') + 1];
        fs.mkdirSync(out + '/bin', { recursive: true });
-       fs.copyFileSync('${project}/dist/api.d.ts', out + '/bin/cli.js');
+       fs.copyFileSync('${project}/src/api.ts', out + '/bin/cli.js');
        fs.appendFileSync('compiles', '.');`,
     );
     put(`${project}/scripts/bake-operations.mjs`, '');
-    put(`${project}/dist/api.d.ts`, 'first');
-    const read = () => readFileSync(approvalCli(root, {}), 'utf8');
+    put(`${project}/src/api.ts`, 'first');
+    put(`${project}/dist/api.d.ts`, 'declarations');
+    const compiles = () => readFileSync(join(root, 'compiles'), 'utf8').length;
 
-    assert.equal(read(), 'first');
-    assert.equal(read(), 'first');
-    assert.equal(readFileSync(join(root, 'compiles'), 'utf8'), '.');
+    const first = approvalCli(root, {});
+    assert.equal(readFileSync(first, 'utf8'), 'first');
 
-    put(`${project}/dist/api.d.ts`, 'second');
-    assert.equal(read(), 'second');
+    // What build-bin, the bake and dist-manifest write after the snapshot was taken.
+    put(`${project}/dist/bin/cli.js`, 'bin');
+    put(`${project}/dist/operations.baked.json`, '{}');
+    put(`${project}/dist/package.json`, '{"version":"2"}');
+    assert.equal(approvalCli(root, {}), first);
+    assert.equal(compiles(), 1);
 
-    // A release empties dist while it builds: the snapshot is what answers then.
+    put(`${project}/src/api.ts`, 'second');
+    const second = approvalCli(root, {});
+    assert.equal(readFileSync(second, 'utf8'), 'second');
+    // A publish may still be running the earlier one.
+    assert.equal(readFileSync(first, 'utf8'), 'first');
+
+    // A release empties dist while it builds: the newest snapshot is what answers then.
+    put(`${project}/src/api.ts`, 'third');
     rmSync(join(root, project, 'dist'), { recursive: true });
-    assert.equal(read(), 'second');
+    assert.equal(approvalCli(root, {}), second);
+    assert.equal(compiles(), 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
