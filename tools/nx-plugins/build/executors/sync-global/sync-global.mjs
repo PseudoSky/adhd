@@ -750,6 +750,8 @@ export async function contentGate({ pkg, distDir, workspaceRoot, reconcilePkg = 
   };
 }
 
+const REGISTRY_POLL_MS = 15_000;
+
 /** Default registry gate: `npm view <name>@<version> version`. Non-zero exit (not found) -> ''. */
 async function defaultNpmView(name, version) {
   const res = spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8', timeout: 60_000 });
@@ -929,6 +931,8 @@ export async function syncGlobalShims({
   dryRun = false,
   roots = undefined,
   npmView = defaultNpmView,
+  registryWaitMs = 600_000,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   install = undefined,
   pnpmAdd = undefined,
   globalDir = undefined,
@@ -1125,6 +1129,19 @@ export async function syncGlobalShims({
       published = await view(pkg.name, pkg.version);
     } catch (err) {
       throw new Error(`sync-global: registry check for ${pkg.name}@${pkg.version} failed (npm view spawn error): ${err.message}`);
+    }
+    // published-state records this version, so it WAS published: npm just has not
+    // listed it yet (processing can take minutes). Wait rather than skip.
+    const weShippedIt = readState(workspaceRoot)[pkg.name]?.version === pkg.version;
+    for (let waited = 0; weShippedIt && published !== pkg.version && waited < registryWaitMs; waited += REGISTRY_POLL_MS) {
+      console.error(`sync-global: ${pkg.name}@${pkg.version} is published but not listed yet — waiting (${waited / 1000}s)`);
+      await sleep(REGISTRY_POLL_MS);
+      published = await view(pkg.name, pkg.version);
+    }
+    if (weShippedIt && published !== pkg.version) {
+      console.error(`sync-global: ERROR ${pkg.name}@${pkg.version} @ ${root.label}: published but still not listed after ${registryWaitMs / 1000}s — global CLI is STALE; re-run pnpm release:sync-global`);
+      summary.push({ ...rowBase, bins: staleBins, action: 'refused', verified: false, installedVersion });
+      continue;
     }
     if (published !== pkg.version) {
       console.error(

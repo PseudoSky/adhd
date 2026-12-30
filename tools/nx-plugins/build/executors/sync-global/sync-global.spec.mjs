@@ -299,6 +299,7 @@ test('syncGlobalShims: dry-run prints WOULD and does NOT modify the shim (conten
 
 test('syncGlobalShims: version not on registry -> SKIP (pnpm add never called, shim untouched)', async () => {
   const f = makeFixture();
+  writeFileSync(join(f.workspaceRoot, 'published-state.json'), '{}'); // never published
   try {
     let addCalls = 0;
     const summary = await syncGlobalShims({
@@ -1492,4 +1493,28 @@ test('resolvePnpmBinary picks the PATH pnpm whose major linked the global tree, 
   const versionOf = (bin) => (bin.includes('v10') ? '10.11.1' : '8.15.9');
   assert.equal(resolvePnpmBinary(join(root, 'mods'), env, versionOf), join(root, 'v10', 'pnpm'));
   assert.equal(resolvePnpmBinary(join(root, 'absent'), env, versionOf), 'pnpm');
+});
+
+test('syncGlobalShims: a version published-state records but npm does not list yet is waited for, and fails if it never appears', async () => {
+  const f = makeFixture();
+  try {
+    const name = JSON.parse(readFileSync(join(f.workspaceRoot, 'published-state.json'), 'utf8'));
+    const [pkgName, entry] = Object.entries(name)[0];
+    let views = 0;
+    const summary = await syncGlobalShims({
+      workspaceRoot: f.workspaceRoot,
+      pnpmGlobalBinDir: f.pnpmGlobalBinDir,
+      npmView: async () => (views++, ''),
+      sleep: async () => {},
+      registryWaitMs: 45_000,
+      pnpmAdd: async () => ({ ok: true }),
+      globalDir: f.pnpmGlobalDir,
+    });
+    assert.ok(pkgName && entry.version);
+    assert.equal(views, 4, 'one check plus three polls');
+    assert.equal(summary[0].action, 'refused');
+    assert.equal(computeExitCode(summary), 1);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
 });
