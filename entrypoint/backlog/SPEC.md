@@ -2646,11 +2646,16 @@ interface IIssueFilter {
 ```
 plain (cheap, always included when requested):
   uid, title, kind, status, priority, project, component,
-  createdAt, updatedAt, assignee, author, closedAt, gitContext
+  createdAt, updatedAt, assignee, claimedBy, claimedAt, author, closedAt, gitContext
 pseudo (opt-in only — never in the default card, each costs a real extra read):
   body, citations, notes, auditTrail, blockers, related,
   _score, _vector
 ```
+
+Request `claimedBy` and `claimedAt` on `get` or `query` to read the stored
+lease holder and last claim or renewal time (§6.3.5). Each field is optional
+and omitted when unset or released. A stored lease can be stale. These fields
+are independent of `assignee` and do not change the default card.
 
 `closedAt` is classified `plain`, not `pseudo`: it is a scalar key inside the
 SAME `issue.meta.metadata` JSON blob `assignee` already lives in (§6.3.4),
